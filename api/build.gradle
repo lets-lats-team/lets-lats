@@ -19,6 +19,8 @@ repositories {
 
 dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
+	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1'
 	compileOnly 'org.projectlombok:lombok'
 	annotationProcessor 'org.projectlombok:lombok'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
@@ -29,4 +31,6 @@ dependencies {
 
 tasks.named('test') {
 	useJUnitPlatform()
+	// 계약 시험이 openapi.json을 다시 쓴다. 출력으로 선언해야 파일만 지웠을 때 test가 건너뛰지 않는다
+	outputs.file('openapi.json')
 }
