@@ -1,0 +1,33 @@
+package com.latser.analysis;
+
+import com.latser.common.Nullable;
+import com.latser.common.Examples;
+import com.latser.common.Scope;
+import jakarta.validation.constraints.NotBlank;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Schema(description = "A03 분석 시작. layerRoles가 없으면 레이어 목록과 초기 제안까지만 만들고 REVIEW(stage LAYER_ROLES)로 끝난다. "
+        + "pipingMode가 없으면 NEW_ROUTE다. layerRoles는 레이어 이름 → 역할이다. 같은 requestId에 같은 입력이면 기존 분석을 돌려준다")
+public record CreateAnalysisRequest(
+        @Schema(description = "도면 문서 ID", example = Examples.DOCUMENT_ID) @NotNull UUID drawingId,
+        @Schema(description = "선택 문서 ID(내역서, 시방서, 공고문)", example = "[\"" + Examples.DOCUMENT_ID_2 + "\"]") @Nullable
+        List<@NotNull UUID> documentIds,
+        @Nullable @Valid Scope scope,
+        @Nullable DrawingUnit unit,
+        @Schema(description = "축척 분모. 100이면 1/100", example = "100") @Nullable
+        @DecimalMin(value = "0", inclusive = false) Double scale,
+        @Nullable PipingMode pipingMode,
+        @Schema(description = "층 수", example = "4") @Nullable @Min(1) Integer floorCount,
+        @Schema(description = "층고(m)", example = "3.6") @Nullable
+        @DecimalMin(value = "0", inclusive = false) Double floorHeightM,
+        @Nullable Map<@NotBlank String, @NotNull LayerRole> layerRoles,
+        @Schema(example = Examples.REQUEST_ID) @NotNull UUID requestId) {
+}

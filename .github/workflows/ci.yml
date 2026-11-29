@@ -24,3 +24,13 @@ jobs:
       # Windows에서 커밋하면 실행 권한이 빠질 수 있다
       - run: chmod +x gradlew
       - run: ./gradlew test --console=plain
+      # 시험이 openapi.json을 다시 쓴다. 저장소 파일과 다르면 계약 변경을 빠뜨린 것이다
+      - name: API 계약 파일이 최신인지 확인
+        run: git ls-files --error-unmatch openapi.json && git diff --exit-code openapi.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: 계약에서 TypeScript 타입 생성과 컴파일 확인
+        run: |
+          npx --yes openapi-typescript@7.13.0 openapi.json -o src/test/typescript/api.d.ts
+          npx --yes -p typescript@7.0.2 tsc --noEmit --strict src/test/typescript/contract-smoke.ts
