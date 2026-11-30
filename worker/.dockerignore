@@ -1,0 +1,4 @@
+# 이미지 빌드에 쓰지 않는 로컬 파일
+.venv/
+**/__pycache__/
+.pytest_cache/
