@@ -193,12 +193,16 @@ class RoleModule(Protocol):
 
 
 _SPACES = re.compile(r"\s+")
-_DIAMETER = str.maketrans({c: "Ø" for c in "φøΦ∅ϕ"})
+# 전각 영숫자와 기호(U+FF01~U+FF5E, U+FFE0~U+FFE6)는 반각으로, 전각 공백은 공백으로. ①이나 ㎜ 같은 다른 호환 문자는 그대로 둔다
+_HALF_WIDTH = ({cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
+               | dict(zip(range(0xFFE0, 0xFFE7), map(ord, "¢£¬¯¦¥₩"))))
+_TEXT_TABLE = str.maketrans(_HALF_WIDTH | {ord(c): "Ø" for c in "φøΦ∅ϕ"})
 
 
 def normalize_text(s: str) -> str:
-    """전각→반각, 지름 기호 통일, 줄바꿈을 포함한 연속 공백을 하나로, 앞뒤 공백 제거."""
-    return _SPACES.sub(" ", unicodedata.normalize("NFKC", s).translate(_DIAMETER)).strip()
+    """정준 결합(NFC), 전각→반각, 지름 기호 통일, 줄바꿈을 포함한 연속 공백을 하나로, 앞뒤 공백 제거.
+    호환 분해(NFKC)는 하지 않는다. 원문 그대로 인용해야 하므로(D-021) ㎜와 mm는 다른 글자다."""
+    return _SPACES.sub(" ", unicodedata.normalize("NFC", s).translate(_TEXT_TABLE)).strip()
 
 
 _UNIT_BY_KEY = {u.lower(): u for u in UNITS}
