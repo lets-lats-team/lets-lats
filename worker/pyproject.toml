@@ -1,0 +1,23 @@
+[project]
+name = "latser-worker"
+version = "0.1.0"
+description = "Let's LATS 워커: 도면 판독, 문서 대조, AI 역할, SHD 출력"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "jsonschema>=4.26.0",
+    "pydantic>=2.14.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+# 역할 담당자의 시험(roles/<역할>/tests)도 함께 돈다
+testpaths = ["tests", "roles"]
+# 역할 모듈은 worker.roles.contract처럼 저장소 루트 기준 경로로 import한다
+pythonpath = [".."]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
