@@ -34,3 +34,30 @@ jobs:
         run: |
           npx --yes openapi-typescript@7.13.0 openapi.json -o src/test/typescript/api.d.ts
           npx --yes -p typescript@7.0.2 tsc --noEmit --strict src/test/typescript/contract-smoke.ts
+
+  worker-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: '0.13.10'
+      # pyproject.toml과 uv.lock이 어긋나면 실패한다. 시험은 외부 모델 API를 부르지 않는다
+      - run: uv lock --check
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest
+
+  worker-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # LibreDWG를 원본으로 빌드한다. 단계별 로그를 그대로 남긴다
+      - run: docker build --progress=plain -t latser-worker:ci worker
+      - name: dwg2dxf 실행 확인
+        run: |
+          out=$(docker run --rm latser-worker:ci)
+          echo "$out"
+          test "$out" = "dwg2dxf 0.15"
