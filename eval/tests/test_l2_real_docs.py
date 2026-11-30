@@ -13,7 +13,6 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 from l2_eval import answers as A  # noqa: E402
-from worker.roles import conformance as C  # noqa: E402
 from worker.roles.contract import DocumentRef, RoleLimits  # noqa: E402
 from worker.roles.l2_boq.module import MODULE  # noqa: E402
 from worker.roles.testing import FakeContext  # noqa: E402
@@ -44,4 +43,8 @@ def test_real_boq_non_qty_sheets_match_answers(ans, sid):
     answer_n = {name for name, v in sa.sheets.items() if v["yn"] == "N"}
     answer_y = {name for name, v in sa.sheets.items() if v["yn"] == "Y"}
     assert skipped == answer_n and sent == answer_y                             # prepare 제외 시트 = 정답 '수량 시트 N'
-    assert C.check_tasks(tasks, ctx, MODULE) == []
+    assert len({t.target_key for t in tasks}) == len(tasks)
+    limit = ctx.limits().max_prompt_tokens
+    for t in tasks:                                  # 실제 내역서에서도 작업마다 입력이 한도 안
+        assert t.role == MODULE.role and t.parts and all(p.kind == "text" and p.text for p in t.parts)
+        assert ctx.count_tokens(MODULE.system_prompt) + sum(ctx.count_tokens(p.text) for p in t.parts) <= limit
