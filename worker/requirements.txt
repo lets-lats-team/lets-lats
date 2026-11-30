@@ -1,5 +1,0 @@
-# Worker AI role (L2) runtime dependencies. Tested on Python 3.12. Pin exact versions (==).
-# Will move to pyproject.toml / uv.lock after PR 4 merges.
-openpyxl==3.1.5
-pydantic==2.14.1
-jsonschema==4.26.0
