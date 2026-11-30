@@ -149,3 +149,81 @@ def test_fake_context_accepts_only_contract_layer_summary(layer):
 def test_fake_context_keeps_valid_layer_summary():
     layers = [{"name": "냉매", "entityCounts": {"LWPOLYLINE": 12}, "textSamples": ["Ø9.52"]}]
     assert FakeContext(layers=layers).layer_summary() == layers
+
+
+# ---- 교차 확인(G5): 확인 모델을 주면 pair_key로 짝지어 value를 비교한다 ----
+
+def test_cross_check_agreement_and_disagreement(doc_and_ctx):
+    from worker.gateway.harness import run_task
+    doc, ctx = doc_and_ctx
+    task = MODULE.prepare(ctx, doc)[0]
+    a = FakeProvider([ok(rule("model", "RPUW082X9V", "RPUW082X9V"), rule("piping_mode", "REUSE_PIPE", "재사용한다"))],
+                     name="haiku")
+    b = FakeProvider([ok(rule("model", " RPUW082X9V ", "RPUW082X9V"), rule("piping_mode", "NEW_ROUTE", "재사용한다"))],
+                     name="luna")
+    res = {r.pair_key: r for r in run_task(MODULE, task, a, b)}
+    assert (res["model"].status, res["model"].agreed, set(res["model"].candidates)) == ("PENDING", True, {"haiku", "luna"})
+    assert (res["piping_mode"].hold_code, res["piping_mode"].agreed) == ("AI_DISAGREE", False)
+    assert [c.is_primary for c in res["model"].calls] == [True, False]
+
+
+def test_cross_check_one_sided_candidate_is_disagree(doc_and_ctx):
+    from worker.gateway.harness import run_task
+    doc, ctx = doc_and_ctx
+    task = MODULE.prepare(ctx, doc)[0]
+    a = FakeProvider([ok(rule("model", "RPUW082X9V", "RPUW082X9V"))], name="haiku")
+    b = FakeProvider([ok()], name="luna")
+    assert [(r.hold_code, r.agreed) for r in run_task(MODULE, task, a, b)] == [("AI_DISAGREE", False)]
+
+
+def test_cross_check_one_model_silent_keeps_other_candidates(doc_and_ctx):
+    from worker.gateway.harness import run_task
+    doc, ctx = doc_and_ctx
+    task = MODULE.prepare(ctx, doc)[0]
+    a = FakeProvider([ok(rule("model", "RPUW082X9V", "RPUW082X9V"))], name="haiku")
+    b = FakeProvider([TimeoutError("응답 없음")], name="luna")
+    res = run_task(MODULE, task, a, b)
+    assert [(r.hold_code, set(r.candidates)) for r in res] == [("AI_NO_RESPONSE", {"haiku"})]
+
+
+def test_testing_helpers_take_call_function(doc_and_ctx):
+    from worker.roles.testing import run_document, run_task
+    doc, ctx = doc_and_ctx
+    seen = []
+
+    def call(task, model):
+        seen.append(model)
+        return ok(rule("model", "RPUW082X9V", "RPUW082X9V"))
+    tasks, results = run_document(MODULE, ctx, doc, call, "haiku")
+    assert len(tasks) == 1 and [(r.status, r.agreed) for r in results] == [("PENDING", None)]
+    assert [(r.status, r.agreed) for r in run_task(MODULE, tasks[0], call, "haiku", "luna")] == [("PENDING", True)]
+    assert seen == ["haiku", "haiku", "luna"]
+
+
+def test_cross_check_does_not_pair_duplicate_keys(doc_and_ctx):
+    from worker.gateway.harness import run_task
+    doc, ctx = doc_and_ctx
+    task = MODULE.prepare(ctx, doc)[0]
+    a = FakeProvider([ok(rule("model", "RPUW082X9V", "RPUW082X9V"), rule("model", "XYZ", "RPUW082X9V"))], name="haiku")
+    b = FakeProvider([ok(rule("model", "RPUW082X9V", "RPUW082X9V"))], name="luna")
+    res = run_task(MODULE, task, a, b)
+    assert sorted((r.hold_code, r.agreed, *r.candidates) for r in res) == [
+        ("AI_DISAGREE", False, "luna"), ("AI_OUT_OF_DOMAIN", False, "haiku"), ("AI_OUT_OF_DOMAIN", False, "haiku")]
+
+
+def test_cross_check_skips_tasks_not_affecting_output(doc_and_ctx):
+    from worker.gateway.harness import run_task
+    doc, ctx = doc_and_ctx
+    task = MODULE.prepare(ctx, doc)[0].model_copy(update={"affects_output": False})
+    a = FakeProvider([ok(rule("model", "RPUW082X9V", "RPUW082X9V"))], name="haiku")
+    b = FakeProvider([], name="luna")
+    res = run_task(MODULE, task, a, b)
+    assert [(r.status, r.agreed) for r in res] == [("PENDING", None)] and b.requests == []
+
+
+def test_cross_check_rejects_same_model_names(doc_and_ctx):
+    from worker.gateway.harness import run_task
+    doc, ctx = doc_and_ctx
+    task = MODULE.prepare(ctx, doc)[0]
+    with pytest.raises(ValueError):
+        run_task(MODULE, task, FakeProvider([], name="haiku"), FakeProvider([], name="haiku"))
