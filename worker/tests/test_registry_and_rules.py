@@ -139,6 +139,17 @@ def test_rules_report_one_line_once(tmp_path):
         "l3_spec/module.py:2 다른 역할 모듈 worker.roles.l2_boq"]
 
 
+def test_rules_let_role_tests_use_registry_rules_and_harness(tmp_path):
+    tests = tmp_path / "roles" / "l3_spec" / "tests"
+    tests.mkdir(parents=True)
+    src = ("from worker.roles import registry, rules\nfrom worker.gateway.harness import run_task\n"
+           "from worker.roles.l2_boq import checks\n")
+    (tests / "test_x.py").write_text(src, encoding="utf-8")
+    (tests.parent / "module.py").write_text("from worker.roles import registry\n", encoding="utf-8")
+    assert rules.scan(tmp_path / "roles") == ["l3_spec/module.py:1 다른 역할 모듈 worker.roles.registry",
+                                              "l3_spec/test_x.py:3 다른 역할 모듈 worker.roles.l2_boq"]
+
+
 def test_rules_allow_example_module():
     assert rules.scan(FIXTURES / "roles", "worker.tests.fixtures.roles") == []
 
