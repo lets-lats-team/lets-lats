@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 from l3_eval import answers as A  # noqa: E402
-from worker.roles import conformance as C  # noqa: E402
+from worker.roles import registry  # noqa: E402
 from worker.roles.contract import DocumentRef, RoleLimits  # noqa: E402
 from worker.roles.l3_spec.clauses import split_clauses  # noqa: E402
 from worker.roles.l3_spec.module import MODULE  # noqa: E402
@@ -50,4 +50,10 @@ def test_real_pdf_prepare_and_conformance():
     ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits())
     tasks = MODULE.prepare(ctx, doc)
     assert tasks and all(t.source.kind == "PDF" and "page" in t.source.location for t in tasks)
-    assert C.check_module(MODULE, APP / "worker" / "roles" / "l3_spec", ctx, [doc]) == []
+    assert type(registry.discover()["L3"]) is type(MODULE)
+    assert len({t.target_key for t in tasks}) == len(tasks)
+    limit = ctx.limits().max_prompt_tokens
+    for t in tasks:                                  # 실제 시방서에서도 작업마다 입력이 한도 안
+        assert t.role == MODULE.role and t.parts and all(p.text for p in t.parts)
+        assert ctx.count_tokens(MODULE.system_prompt) + sum(ctx.count_tokens(p.text) for p in t.parts) <= limit
+    assert [t.model_dump() for t in tasks] == [t.model_dump() for t in MODULE.prepare(ctx, doc)]
