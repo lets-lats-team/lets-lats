@@ -116,8 +116,8 @@ def test_table_lines_are_body():
 
 
 def test_package_imports_follow_contract():
-    from worker.roles.conformance import check_imports
-    assert check_imports(Path(__file__).resolve().parents[1]) == []
+    from worker.roles import rules
+    assert [v for v in rules.scan(Path(__file__).resolve().parents[2]) if v.startswith("l3_spec/")] == []
 
 
 
