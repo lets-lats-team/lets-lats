@@ -14,8 +14,8 @@ import pytest
 APP = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(APP))
 
-from worker.roles import conformance as C  # noqa: E402
-from worker.roles.contract import DocumentRef, RoleInputError, RoleLimits  # noqa: E402
+from worker.roles import registry  # noqa: E402
+from worker.roles.contract import DocumentRef, RoleInputError, RoleLimits, schema_violations  # noqa: E402
 from worker.roles.l2_boq import checks  # noqa: E402
 from worker.roles.l2_boq.module import MODULE, ROWS_PER_TASK, columns_conflict, equipment_count  # noqa: E402
 from worker.roles.testing import FakeContext, run_task  # noqa: E402
@@ -62,12 +62,32 @@ def _by_row(cands):
     return {c.value.get("row", "COLUMNS"): c for c in cands}
 
 
+def _check_tasks(tasks, ctx, doc):
+    """작업마다 역할과 입력 조각이 있고 시스템 프롬프트를 더한 입력이 한도 안이며 키가 겹치지 않는다.
+    같은 문서로 다시 만들면 같은 작업이 나온다(G6)."""
+    keys = [t.target_key for t in tasks]
+    assert tasks and len(keys) == len(set(keys))
+    limit = ctx.limits().max_prompt_tokens
+    for t in tasks:
+        assert t.role == MODULE.role and t.parts and all(p.kind == "text" and p.text for p in t.parts)
+        assert ctx.count_tokens(MODULE.system_prompt) + sum(ctx.count_tokens(p.text) for p in t.parts) <= limit
+    assert [t.model_dump() for t in tasks] == [t.model_dump() for t in MODULE.prepare(ctx, doc)]
+
+
+def _check_module(ctx, docs):
+    """엔진이 이 모듈을 L2로 등록하고 문서마다 대상 역할이며 작업이 계약을 지킨다."""
+    assert type(registry.discover()["L2"]) is type(MODULE)
+    for doc in docs:
+        assert doc.role in MODULE.document_roles
+        _check_tasks(MODULE.prepare(ctx, doc), ctx, doc)
+
+
 # ---- 모듈 설정 ----
 
 def test_module_contract_1_2():
     assert MODULE.role == "L2" and MODULE.contract_version == "1.2" and MODULE.prompt_version == "l2-v5"
     assert MODULE.document_roles == ("BOQ",) and MODULE.allow_empty is False
-    assert C.check_schema(MODULE.schema) == []
+    assert schema_violations(MODULE.schema) == []
     rows = MODULE.schema["properties"]["rows"]["items"]["properties"]
     assert rows["class"]["enum"] == list(checks.ROW_CLASSES)
     assert rows["kind"]["enum"] == [*checks.ROW_KINDS, checks.NO_KIND]
@@ -87,7 +107,7 @@ def test_prepare_header_and_chunks(tmp_path):
         assert len(t.private["rows"]) <= ROWS_PER_TASK and "머리글 후보 행:" in t.parts[0].text
         assert t.source.kind == "XLSX" and t.source.location == {"sheet": "내역서", "cell": f"A{t.private['rows'][0]}"}
     assert "[2행] A2: 품 명 | B2: 규 격 | C2: 단위 | D2: 수량" in tasks[2].parts[0].text      # 머리글은 묶음마다
-    assert C.check_tasks(tasks, ctx, MODULE) == [] and C.check_prepare_deterministic(MODULE, ctx, doc) == []
+    _check_tasks(tasks, ctx, doc)
 
 
 def test_prepare_xlsx_only(tmp_path):
@@ -450,7 +470,7 @@ def test_prompt_example_passes_checks():
 
 def test_conformance(tmp_path):
     ctx, doc, _ = _prep(tmp_path)
-    assert C.check_module(MODULE, APP / "worker" / "roles" / "l2_boq", ctx, [doc]) == []
+    _check_module(ctx, [doc])
 
 
 def test_candidate_without_note_field(tmp_path, monkeypatch):
@@ -568,12 +588,20 @@ def test_prepare_shrinks_chunks_to_token_limit(tmp_path):                  # 2-5
     doc = DocumentRef(id=DOC, role="BOQ", file_name=f.name, extension="xlsx", revision_label=None)
     big = MODULE.prepare(FakeContext(paths={DOC: f}, role_limits=RoleLimits()), doc)
     assert len(big) == 1
-    limit = len(MODULE.system_prompt) + 600                                     # FakeContext 토큰 = 글자 수
-    ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits(max_prompt_tokens=limit))
+    # 토큰을 글자 수와 다르게 세는 컨텍스트로 돌려야 모듈이 len 대신 count_tokens로 한도를 재는지 확인된다
+    class DoubleTokens(FakeContext):
+        def count_tokens(self, text):
+            return 2 * len(text)
+
+    probe = DoubleTokens(paths={DOC: f})
+    limit = probe.count_tokens(MODULE.system_prompt) + 1200
+    ctx = DoubleTokens(paths={DOC: f}, role_limits=RoleLimits(max_prompt_tokens=limit))
     small = MODULE.prepare(ctx, doc)
-    assert len(small) > 1 and all(len(MODULE.system_prompt) + len(t.parts[0].text) <= limit for t in small)
+    assert len(small) > 1
+    assert all(ctx.count_tokens(MODULE.system_prompt) + ctx.count_tokens(t.parts[0].text) <= limit for t in small)
     assert [r for t in small for r in t.private["rows"]] == big[0].private["rows"]   # 빠진 행 없음
-    assert C.check_tasks(small, ctx, MODULE) == [] and C.check_prepare_deterministic(MODULE, ctx, doc) == []
+    _check_tasks(small, ctx, doc)
+    tight = RoleLimits(max_prompt_tokens=probe.count_tokens(MODULE.system_prompt) + 100)
     with pytest.raises(RoleInputError) as e:
-        MODULE.prepare(FakeContext(paths={DOC: f}, role_limits=RoleLimits(max_prompt_tokens=len(MODULE.system_prompt) + 50)), doc)
+        MODULE.prepare(DoubleTokens(paths={DOC: f}, role_limits=tight), doc)
     assert e.value.code == "PARSE_FAILED"
