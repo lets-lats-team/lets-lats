@@ -1,10 +1,11 @@
-"""역할 모듈 시험에 쓰는 가짜 RoleContext. DB와 S3 없이 로컬 파일로 prepare를 돌린다."""
+"""역할 모듈 시험 도구. 가짜 RoleContext와 call(task, model) 함수로 실행 틀을 돌리는 run_task, run_document."""
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from worker.gateway import harness
 from worker.roles.contract import LAYER_TEXT_SAMPLES_MAX, RoleLimits
 
 
@@ -41,8 +42,8 @@ class FakeContext:
         return self.role_limits
 
     def count_tokens(self, text: str) -> int:
-        # shortcut: 글자 4개를 토큰 1개로 어림한다. 실제 토큰 수는 게이트웨이(M2A)가 공급사 기준으로 센다
-        return (len(text) + 3) // 4
+        # shortcut: 글자 2개를 토큰 1개로 어림한다(한글 문서라 넉넉히 센다). 실제 토큰 수는 게이트웨이(M2A)가 공급사 기준으로 센다
+        return (len(text) + 1) // 2
 
     def put_image(self, png: bytes, name: str) -> str:
         key = f"analysis/{self.analysis_id}/crops/{hashlib.sha256(png).hexdigest()[:16]}-{name}"
@@ -51,3 +52,25 @@ class FakeContext:
 
     def layer_summary(self) -> list[dict]:
         return self.layers
+
+
+class _CallProvider:
+    """역할 시험의 call(task, model) 함수를 실행 틀의 공급자 모양으로 감싼다."""
+
+    def __init__(self, call, task, model: str):
+        self.call, self.task, self.name = call, task, model
+
+    def complete(self, system_prompt: str, schema: dict, parts: list) -> dict:
+        return self.call(self.task, self.name)
+
+
+def run_task(module, task, call, primary: str, verifier: str | None = None):
+    """call(task, model)이 돌려준 응답으로 작업 하나를 실행 틀에 돌린다. verifier를 주면 교차 확인(G5)까지 한다."""
+    return harness.run_task(module, task, _CallProvider(call, task, primary),
+                            _CallProvider(call, task, verifier) if verifier else None)
+
+
+def run_document(module, ctx, doc, call, primary: str, verifier: str | None = None):
+    """문서 하나를 돌려 (작업 목록, 결과 목록)을 돌려준다. 평가 도구가 작업과 결과를 함께 채점한다."""
+    tasks = module.prepare(ctx, doc)
+    return tasks, [r for t in tasks for r in run_task(module, t, call, primary, verifier)]
