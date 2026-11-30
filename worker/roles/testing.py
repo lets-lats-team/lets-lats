@@ -42,8 +42,8 @@ class FakeContext:
         return self.role_limits
 
     def count_tokens(self, text: str) -> int:
-        # shortcut: 글자 2개를 토큰 1개로 어림한다(한글 문서라 넉넉히 센다). 실제 토큰 수는 게이트웨이(M2A)가 공급사 기준으로 센다
-        return (len(text) + 1) // 2
+        # shortcut: 글자 1개를 토큰 1개로 넉넉히 센다(역할 시험이 이 전제로 한도를 잡는다). 실제 토큰 수는 게이트웨이(M2A)가 공급사 기준으로 센다
+        return len(text)
 
     def put_image(self, png: bytes, name: str) -> str:
         key = f"analysis/{self.analysis_id}/crops/{hashlib.sha256(png).hexdigest()[:16]}-{name}"
