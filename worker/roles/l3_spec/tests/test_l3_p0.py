@@ -16,7 +16,7 @@ sys.path.insert(0, str(APP))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from l3_minipdf import write_pdf  # noqa: E402  (pymupdf 없이 시험용 PDF)
 
-from worker.roles import conformance as C  # noqa: E402
+from worker.roles import registry  # noqa: E402
 from worker.roles.contract import AITask, DocumentRef, Evidence, Part, RoleInputError, RoleLimits  # noqa: E402
 from worker.roles.l3_spec.clauses import split_clauses  # noqa: E402
 from worker.roles.l3_spec.reader import Line, SpecText  # noqa: E402
@@ -234,13 +234,34 @@ def _pdf(tmp_path):
     return write_pdf(tmp_path / "spec.pdf", [["1. Unit", "1) outdoor unit XY-K800AB", "2. Pipe", "1) reuse existing pipe"]])
 
 
+def _check_tasks(tasks, ctx, doc):
+    """작업마다 역할과 입력 조각이 있고 시스템 프롬프트를 더한 입력이 한도 안이며 키가 겹치지 않는다.
+    같은 문서로 다시 만들면 같은 작업이 나온다(G6)."""
+    keys = [t.target_key for t in tasks]
+    assert tasks and len(keys) == len(set(keys))
+    limit = ctx.limits().max_prompt_tokens
+    for t in tasks:
+        assert t.role == MODULE.role and t.parts and all(p.kind == "text" and p.text for p in t.parts)
+        assert ctx.count_tokens(MODULE.system_prompt) + sum(ctx.count_tokens(p.text) for p in t.parts) <= limit
+    assert [t.model_dump() for t in tasks] == [t.model_dump() for t in MODULE.prepare(ctx, doc)]
+
+
+def _check_module(ctx, docs, handled=True):
+    """엔진이 이 모듈을 L3로 등록한다. handled면 문서마다 대상 역할이고 작업이 계약을 지키며, 아니면 대상 밖 역할이다."""
+    assert type(registry.discover()["L3"]) is type(MODULE)
+    for doc in docs:
+        assert (doc.role in MODULE.document_roles) is handled
+        if handled:
+            _check_tasks(MODULE.prepare(ctx, doc), ctx, doc)
+
+
 def test_prepare_pdf_only(tmp_path):
     f = _pdf(tmp_path)
     ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits())
     doc = DocumentRef(id=DOC, role="SPEC", file_name=f.name, extension="pdf", revision_label=None)
     tasks = MODULE.prepare(ctx, doc)
     assert tasks and tasks[0].source.kind == "PDF" and {"page", "clause_no", "chunk"} <= set(tasks[0].source.location)
-    assert C.check_tasks(tasks, ctx, MODULE) == [] and C.check_prepare_deterministic(MODULE, ctx, doc) == []
+    _check_tasks(tasks, ctx, doc)
     hwp = DocumentRef(id=DOC, role="SPEC", file_name="spec.hwp", extension="hwp", revision_label=None)
     with pytest.raises(RoleInputError) as e:
         MODULE.prepare(FakeContext(paths={DOC: f}), hwp)
@@ -251,7 +272,7 @@ def test_conformance_p0(tmp_path):
     f = _pdf(tmp_path)
     ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits())
     doc = DocumentRef(id=DOC, role="NOTICE", file_name=f.name, extension="pdf", revision_label=None)
-    assert C.check_module(MODULE, APP / "worker" / "roles" / "l3_spec", ctx, [doc]) == []
+    _check_module(ctx, [doc])
 
 
 # ---- 2026-11-30 수정 요청 회귀 (1-1 ~ 1-5, 2-2) ----
@@ -515,7 +536,7 @@ def test_prepare_chunks_and_private(tmp_path):
     assert "2) drain 1/50" in first.private["clauses"]["1."]                     # 상위 조항 원문에 하위 포함
     all_owned = [no for t in tasks for no in t.private["owned"]]
     assert sorted(all_owned) == sorted({"1.", "1. 1)", "1. 2)", "2.", "2. 1)"})  # 조항마다 한 묶음이 맡음
-    assert C.check_tasks(tasks, ctx, MODULE) == [] and C.check_prepare_deterministic(MODULE, ctx, doc) == []
+    _check_tasks(tasks, ctx, doc)
 
 
 def test_prepare_splits_long_clause(tmp_path):
@@ -541,7 +562,7 @@ def test_prepare_errors(tmp_path):
 
 def test_module_conformance(tmp_path):
     ctx, doc = _ctx(write_pdf(tmp_path / "spec.pdf", [["1. Pipe", "1) support 1.5 m"]]))
-    assert C.check_module(MODULE, APP / "worker" / "roles" / "l3_spec", ctx, [doc]) == []
+    _check_module(ctx, [doc])
 
 
 def test_notice_document_same_path(tmp_path):
@@ -551,6 +572,6 @@ def test_notice_document_same_path(tmp_path):
     _, notice = _ctx(f, role="NOTICE")
     a, b = MODULE.prepare(ctx, spec), MODULE.prepare(ctx, notice)
     assert [t.model_dump() for t in a] == [t.model_dump() for t in b]
-    assert C.check_module(MODULE, APP / "worker" / "roles" / "l3_spec", ctx, [notice]) == []
+    _check_module(ctx, [notice])
     drawing = DocumentRef(id=DOC, role="DRAWING", file_name="a.dwg", extension="dwg", revision_label=None)
-    assert C.check_module(MODULE, APP / "worker" / "roles" / "l3_spec", ctx, [drawing]) == []   # 대상 밖 문서는 건너뜀
+    _check_module(ctx, [drawing], handled=False)   # 대상 밖 문서는 엔진이 넘기지 않음
