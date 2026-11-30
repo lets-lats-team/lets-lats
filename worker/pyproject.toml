@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "jsonschema>=4.26.0",
     "pydantic>=2.14.4",
+    "pypdf>=6.21.4,<7",
 ]
 
 [tool.uv]
@@ -20,4 +21,9 @@ pythonpath = [".."]
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+]
+eval = [
+    "anthropic>=2.14.0",
+    "openai>=3.60.0",
+    "openpyxl>=3.1.5",
 ]
