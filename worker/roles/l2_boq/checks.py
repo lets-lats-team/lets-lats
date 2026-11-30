@@ -1,0 +1,161 @@
+"""L2 역할 검사 (AI 설계 v0.8 8장 G2, G3, 11.4 계약 1.2 L2 행). 판정은 코드가 한다.
+
+G2 근거   머리글 행 (find_header_row): 수량 열 글자가 수량 머리글 단어(수량, 물량, QTY, Q'TY, QUANTITY)인 행을 먼저
+          찾고(한 줄, 2줄 병합 순), 없으면 품명 열과 수량 열에 모두 글자가 있는 첫 행, 2줄 병합 머리글 순으로 찾는다.
+          단어 밖 머리글(대수, 개수)도 받되 수량 글자가 숫자인 행(품목 행)은 머리글이 아니다. columns의 열 문자마다
+          그 행(2줄 머리글일 때만 바로 아래 행까지)에 원문이 있어야 한다 (없으면 AI_NO_EVIDENCE).
+          rows의 행 번호는 이 묶음이 보낸 행이어야 한다.
+G3 값     품명(item), 수량(qty) 열은 꼭 있어야 하고, item, spec, unit, qty 가운데 비어 있지 않은 열 문자는
+          서로 겹치면 안 된다 (AI_OUT_OF_DOMAIN).
+          ITEM 행은 kind가 있어야 하고 품명 칸이 비면 안 된다. EQUIPMENT 품목은 수량 칸이 숫자여야 한다
+          (장비 대수는 class ITEM ∧ kind EQUIPMENT 행의 수량만 더한다).
+수량 시트 필터 (L2 모듈 내부 상수): 시트 이름에 일위대가, 단가대비, 원가계산, 집계표가 들어 있으면
+          prepare에서 작업을 만들지 않고 건너뛴다. 단가 시트의 품목이 장비 대수에 섞이지 않게 한다.
+"""
+from __future__ import annotations
+
+import math
+import re
+
+from .sheets import is_col_letter
+
+COLUMN_ROLES = ("item", "spec", "unit", "qty")
+ROW_CLASSES = ("SECTION", "ITEM", "SUBTOTAL")
+ROW_KINDS = ("EQUIPMENT", "PIPE", "OTHER")
+NO_KIND = "NONE"      # 스키마에서 null 대신 쓰는 글자 (허용 type에 null이 없음). 저장 값에서는 None
+NON_QTY_NAME_WORDS = ("일위대가", "단가대비", "원가계산", "집계표")
+QTY_HEADER_WORDS = ("수량", "물량", "QTY", "Q'TY", "QUANTITY")   # is_qty_header: 공백 지운 대문자 글자에서 찾음
+# 천 단위 쉼표만 숫자로 본다 ('1,200', '-1,234.5', '1234'). '1,2', '1,2,3', '1,', ',100'은 숫자가 아니다
+_NUM = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+_CELL = re.compile(r"^([A-Z]{1,3})(\d+)$")
+
+
+def non_qty_sheet(name: str) -> str | None:
+    """수량 시트가 아닌 이름이면 사유, 아니면 None."""
+    squashed = "".join(name.split())
+    hit = next((w for w in NON_QTY_NAME_WORDS if w in squashed), None)
+    return f"시트 이름 '{name}'에 '{hit}' — 수량 시트가 아님 (단가, 금액 시트는 장비 대수에 넣지 않음)" if hit else None
+
+
+def norm_columns(cols: dict) -> dict[str, str]:
+    return {k: "".join(str(cols.get(k, "") or "").split()).upper() for k in COLUMN_ROLES}
+
+
+def is_qty_header(text: str) -> bool:
+    """수량 머리글 단어인가: 공백을 지우고 대소문자 무시, 수량, 물량, QTY, Q'TY, QUANTITY 가운데 하나를 포함."""
+    squashed = "".join((text or "").split()).upper()
+    return any(w in squashed for w in QTY_HEADER_WORDS)
+
+
+def _row_texts(cells: dict[str, str], r: int) -> list[str]:
+    """그 행의 보이는 글자들 (빈 칸 제외)."""
+    out = []
+    for a, t in cells.items():
+        m = _CELL.match(a)
+        if m and int(m.group(2)) == r and t:
+            out.append(t)
+    return out
+
+
+def find_header_row(cols: dict[str, str], cells: dict[str, str], header_rows: list[int]) -> tuple[int | None, bool]:
+    """(머리글 행, 2줄 머리글인가). 앞 순위에서 찾으면 뒤 순위는 보지 않는다.
+    0순위 (수량 머리글 단어 우선, is_qty_header)
+      1) 한 줄: 같은 행에 품명 열 글자가 있고 수량 열 글자가 수량 머리글 단어인 첫 행
+         (한 줄 머리글 우선. 1행 공사명이 2행 '수량'을 끌어당기지 않게)
+      2) 2줄: 아래 '2줄 머리글 조건'을 만족하고 수량 원문이 수량 머리글 단어인 첫 행
+    0순위가 없을 때 (대수, 개수처럼 단어 목록 밖 머리글 호환. 수량 글자가 숫자인 행은 뺀다)
+      1순위: 한 줄, 같은 행에 품명 열과 수량 열 글자가 모두 있는 첫 행
+      2순위: 2줄, 아래 조건을 만족하는 첫 행
+    2줄 머리글 조건 (r행과 r+1행이 한 머리글. 병합 셀은 openpyxl에서 왼쪽 위 칸에만 값이 있다)
+      - 품명 열 글자가 r행에 있다 (세로 병합 머리글은 위 칸에 값이 있다. 제목 줄과 아래 행 머리글을 묶지 않게)
+      - r행은 단독 셀 제목 줄이 아니다 (비어 있지 않은 칸이 2개 이상)
+      - r+1행이 머리글 후보 안에 있고, 비어 있지 않은 칸이 2개 이상이며, 숫자 칸이 하나도 없다 (데이터 행, 공종 제목 행 차단)
+      - 품명, 수량 머리글 원문이 숫자가 아니다"""
+    item, qty = cols["item"], cols["qty"]
+    if not (item and qty):
+        return None, False
+
+    def is_label(text: str) -> bool:
+        return bool(text) and parse_qty(None, text) is None
+
+    def qty_word(text: str) -> bool:
+        return is_label(text) and is_qty_header(text)
+
+    def same_row(r: int, ok) -> bool:
+        return is_label(cells.get(f"{item}{r}", "")) and ok(cells.get(f"{qty}{r}", ""))
+
+    def two_line(r: int, ok) -> bool:
+        if r + 1 not in header_rows or not is_label(cells.get(f"{item}{r}", "")):
+            return False
+        if len(_row_texts(cells, r)) < 2:
+            return False
+        below = _row_texts(cells, r + 1)
+        if len(below) < 2 or any(parse_qty(None, t) is not None for t in below):
+            return False
+        return ok(header_text(cells, r, qty, header_rows, two_line=True))
+
+    for test, ok, two in ((same_row, qty_word, False), (two_line, qty_word, True),
+                          (same_row, is_label, False), (two_line, is_label, True)):
+        hit = next((r for r in header_rows if test(r, ok)), None)
+        if hit is not None:
+            return hit, two
+    return None, False
+
+
+def header_row(cols: dict[str, str], cells: dict[str, str], header_rows: list[int]) -> int | None:
+    """머리글 행 번호만 (find_header_row 참고)."""
+    return find_header_row(cols, cells, header_rows)[0]
+
+
+def header_text(cells: dict[str, str], hr: int | None, letter: str, header_rows: list[int], two_line: bool = True) -> str:
+    """그 열의 머리글 원문: 머리글 행의 글자. 2줄 머리글(two_line)이고 비었으면 바로 아래 행(후보 행 안일 때).
+    한 줄 머리글이면 아래 행(첫 데이터 행)을 절대 보지 않는다."""
+    if hr is None or not letter:
+        return ""
+    for r in ((hr, hr + 1) if two_line else (hr,)):
+        if r in header_rows and (t := cells.get(f"{letter}{r}", "")):
+            return t
+    return ""
+
+
+def check_columns(cols: dict[str, str], cells: dict[str, str], header_rows: list[int]) -> tuple[str | None, str, int | None]:
+    """(보류 코드, 사유, 머리글 행). 문제 없으면 (None, "", 행)."""
+    for role in ("item", "qty"):
+        if not cols[role]:
+            return "AI_OUT_OF_DOMAIN", f"{role} 열이 없음 (품명, 수량 열은 꼭 있어야 함)", None
+    bad = [f"{role}={v}" for role, v in cols.items() if v and not is_col_letter(v)]
+    if bad:
+        return "AI_OUT_OF_DOMAIN", f"열 문자가 아님: {bad}", None
+    used = [(role, cols[role]) for role in COLUMN_ROLES if cols[role]]
+    dup = sorted({v for _, v in used if sum(1 for _, w in used if w == v) > 1})
+    if dup:
+        roles = [f"{role}={v}" for role, v in used if v in dup]
+        return "AI_OUT_OF_DOMAIN", f"역할 열이 서로 겹침: {roles} (한 열은 한 역할만)", None
+    hr, two = find_header_row(cols, cells, header_rows)
+    if hr is None:
+        return "AI_NO_EVIDENCE", (f"머리글 후보 행에 품명 열 {cols['item']}과 수량 열 {cols['qty']}의 머리글이 함께 있는 행이 없음"
+                                  " (2줄 머리글이면 바로 아래 행까지 봄)"), None
+    missing = [f"{role}={v}" for role, v in cols.items() if v and not header_text(cells, hr, v, header_rows, two)]
+    if missing:
+        where = f"머리글 행 {hr}~{hr + 1}(2줄 머리글)" if two else f"머리글 행 {hr}(한 줄 머리글)"
+        return "AI_NO_EVIDENCE", f"{where}에 그 열의 원문이 없음: {missing}", hr
+    return None, "", hr
+
+
+def parse_qty(raw, text: str) -> float | None:
+    """수량 셀 → 숫자. 숫자 셀은 그대로, 글자는 '1,234', '-12.5' 모양만 (천 단위 쉼표만). 유한하지 않으면 None.
+    음수는 원본 그대로 둔다 (공제, 고재 행. S25 정답 -912). 장비 행의 음수는 module이 보류한다."""
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        x = float(raw)
+    elif text and _NUM.match(text.strip()):
+        x = float(text.strip().replace(",", ""))
+    else:
+        return None
+    return x if math.isfinite(x) else None
+
+
+def norm_kind(cls: str, kind: str | None) -> str | None:
+    """SECTION, SUBTOTAL은 kind 없음. ITEM은 모델 답 그대로 (NONE이면 None)."""
+    if cls != "ITEM":
+        return None
+    return None if kind in (None, "", NO_KIND) else kind

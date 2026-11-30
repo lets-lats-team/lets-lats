@@ -1,0 +1,607 @@
+"""L2 계약 1.2 (BOQ_MAP) 단위 시험. 모델, 네트워크 없음. 시험용 엑셀은 openpyxl로 만든다.
+
+기준: AI 설계 v0.8 11.4 '계약 1.2' L2 행.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import openpyxl
+import pytest
+
+APP = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(APP))
+
+from worker.roles import registry  # noqa: E402
+from worker.roles.contract import DocumentRef, RoleInputError, RoleLimits, schema_violations  # noqa: E402
+from worker.roles.l2_boq import checks  # noqa: E402
+from worker.roles.l2_boq.module import MODULE, ROWS_PER_TASK, columns_conflict, equipment_count  # noqa: E402
+from worker.roles.testing import FakeContext, run_task  # noqa: E402
+
+DOC = uuid4()
+
+HEAD = [["공사명 : 시험관 냉난방 개선"], ["품 명", "규 격", "단위", "수량", "재료비"], [None, None, None, None, "단가"]]
+BODY = [["1. 장비비"], ["천장형 실내기", "ZX-100A", "대", 4], ["실외기", "ZX-900B", "대", "1,200"],
+        ["실내기 설치", "천장형", "대", 4], ["동관", "15.88mm", "m", 60.000000001], ["리모컨", "유선", "개", "별도"],
+        [None, "규격만", "대", 1], ["소계"]]
+
+
+def _xlsx(tmp_path, sheets: dict[str, list[list]], name="boq.xlsx") -> Path:
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for title, rows in sheets.items():
+        ws = wb.create_sheet(title)
+        for r in rows:
+            ws.append(r)
+    f = tmp_path / name
+    wb.save(f)
+    return f
+
+
+def _prep(tmp_path, sheets=None):
+    f = _xlsx(tmp_path, sheets or {"내역서": HEAD + BODY})
+    ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits())
+    doc = DocumentRef(id=DOC, role="BOQ", file_name=f.name, extension="xlsx", revision_label=None)
+    return ctx, doc, MODULE.prepare(ctx, doc)
+
+
+def reply(cols=None, rows=None):
+    return {"task": "BOQ_MAP", "columns": cols or {"item": "A", "spec": "B", "unit": "C", "qty": "D"},
+            "rows": rows if rows is not None else [
+                {"row": 4, "class": "SECTION", "kind": "NONE"},
+                {"row": 5, "class": "ITEM", "kind": "EQUIPMENT"},
+                {"row": 6, "class": "ITEM", "kind": "EQUIPMENT"},
+                {"row": 7, "class": "ITEM", "kind": "OTHER"},
+                {"row": 8, "class": "ITEM", "kind": "PIPE"},
+                {"row": 11, "class": "SUBTOTAL", "kind": "NONE"}]}
+
+
+def _by_row(cands):
+    return {c.value.get("row", "COLUMNS"): c for c in cands}
+
+
+def _check_tasks(tasks, ctx, doc):
+    """작업마다 역할과 입력 조각이 있고 시스템 프롬프트를 더한 입력이 한도 안이며 키가 겹치지 않는다.
+    같은 문서로 다시 만들면 같은 작업이 나온다(G6)."""
+    keys = [t.target_key for t in tasks]
+    assert tasks and len(keys) == len(set(keys))
+    limit = ctx.limits().max_prompt_tokens
+    for t in tasks:
+        assert t.role == MODULE.role and t.parts and all(p.kind == "text" and p.text for p in t.parts)
+        assert ctx.count_tokens(MODULE.system_prompt) + sum(ctx.count_tokens(p.text) for p in t.parts) <= limit
+    assert [t.model_dump() for t in tasks] == [t.model_dump() for t in MODULE.prepare(ctx, doc)]
+
+
+def _check_module(ctx, docs):
+    """엔진이 이 모듈을 L2로 등록하고 문서마다 대상 역할이며 작업이 계약을 지킨다."""
+    assert type(registry.discover()["L2"]) is type(MODULE)
+    for doc in docs:
+        assert doc.role in MODULE.document_roles
+        _check_tasks(MODULE.prepare(ctx, doc), ctx, doc)
+
+
+# ---- 모듈 설정 ----
+
+def test_module_contract_1_2():
+    assert MODULE.role == "L2" and MODULE.contract_version == "1.2" and MODULE.prompt_version == "l2-v5"
+    assert MODULE.document_roles == ("BOQ",) and MODULE.allow_empty is False
+    assert schema_violations(MODULE.schema) == []
+    rows = MODULE.schema["properties"]["rows"]["items"]["properties"]
+    assert rows["class"]["enum"] == list(checks.ROW_CLASSES)
+    assert rows["kind"]["enum"] == [*checks.ROW_KINDS, checks.NO_KIND]
+    assert list(MODULE.schema["properties"]["columns"]["properties"]) == list(checks.COLUMN_ROLES)
+
+
+# ---- prepare ----
+
+def test_prepare_header_and_chunks(tmp_path):
+    many = HEAD + [["1. 장비비"]] + [[f"품목 {i}", "규격", "대", i] for i in range(1, 120)]
+    ctx, doc, tasks = _prep(tmp_path, {"내역서": many})
+    n_rows = len(many)
+    assert len(tasks) == -(-n_rows // ROWS_PER_TASK) == 3
+    assert [t.target_key for t in tasks] == [f"boq:{DOC}:0:{k}" for k in range(3)]
+    for t in tasks:
+        assert len(t.private["header_rows"]) == 5 and t.private["header_rows"] == [1, 2, 3, 4, 5]
+        assert len(t.private["rows"]) <= ROWS_PER_TASK and "머리글 후보 행:" in t.parts[0].text
+        assert t.source.kind == "XLSX" and t.source.location == {"sheet": "내역서", "cell": f"A{t.private['rows'][0]}"}
+    assert "[2행] A2: 품 명 | B2: 규 격 | C2: 단위 | D2: 수량" in tasks[2].parts[0].text      # 머리글은 묶음마다
+    _check_tasks(tasks, ctx, doc)
+
+
+def test_prepare_xlsx_only(tmp_path):
+    f = _xlsx(tmp_path, {"내역서": HEAD + BODY})
+    for ext in ("xls", "csv", "pdf"):
+        with pytest.raises(RoleInputError) as e:
+            MODULE.prepare(FakeContext(paths={DOC: f}), DocumentRef(id=DOC, role="BOQ", file_name=f"b.{ext}", extension=ext, revision_label=None))
+        assert e.value.code == "UNSUPPORTED_FORMAT"
+    bad = tmp_path / "broken.xlsx"
+    bad.write_bytes(b"not a zip")
+    with pytest.raises(RoleInputError) as e:
+        MODULE.prepare(FakeContext(paths={DOC: bad}), DocumentRef(id=DOC, role="BOQ", file_name=bad.name, extension="xlsx", revision_label=None))
+    assert e.value.code == "PARSE_FAILED"
+    empty = _xlsx(tmp_path, {"빈 시트": []}, "empty.xlsx")
+    with pytest.raises(RoleInputError) as e:
+        MODULE.prepare(FakeContext(paths={DOC: empty}), DocumentRef(id=DOC, role="BOQ", file_name=empty.name, extension="xlsx", revision_label=None))
+    assert e.value.code == "EMPTY"
+
+
+# ---- postprocess: 정상 ----
+
+def test_postprocess_reads_qty_from_cells(tmp_path):
+    _, _, (t,) = _prep(tmp_path)
+    c = _by_row(MODULE.postprocess(t, reply()))
+    assert c["COLUMNS"].hold_code is None and c["COLUMNS"].value == {
+        "type": "COLUMNS", "sheet": "내역서", "item": "A", "spec": "B", "unit": "C", "qty": "D"}
+    assert c["COLUMNS"].evidence[0].location == {"sheet": "내역서", "cell": "A2"} and c["COLUMNS"].evidence[0].quote == "품 명"
+    assert c[5].value == {"type": "ROW", "sheet": "내역서", "row": 5, "class": "ITEM", "kind": "EQUIPMENT",
+                          "item": "천장형 실내기", "spec": "ZX-100A", "unit": "대", "qty": 4.0}
+    assert c[5].evidence[0].location == {"sheet": "내역서", "cell": "D5"} and c[5].evidence[0].quote == "4"
+    assert c[6].value["qty"] == 1200.0                                         # 글자 '1,200'
+    assert c[8].value["qty"] == pytest.approx(60.0)                            # 부동소수 찌꺼기
+    assert c[4].value["kind"] is None and c[11].value["kind"] is None          # SECTION, SUBTOTAL: NONE → null
+    assert all(x.hold_code is None for x in c.values())
+
+
+def test_row_evidence_cell_by_class(tmp_path):                                # 1-5: SECTION, SUBTOTAL은 품명 열 셀
+    _, _, (t,) = _prep(tmp_path)
+    c = _by_row(MODULE.postprocess(t, reply()))
+    assert c[4].evidence[0].location == {"sheet": "내역서", "cell": "A4"} and c[4].evidence[0].quote == "1. 장비비"
+    assert c[11].evidence[0].location == {"sheet": "내역서", "cell": "A11"} and c[11].evidence[0].quote == "소계"
+    assert c[5].evidence[0].location == {"sheet": "내역서", "cell": "D5"} and c[5].evidence[0].quote == "4"   # ITEM은 수량 열
+    assert c[8].evidence[0].location["cell"] == "D8"
+    # 품명 열이 A가 아니어도 그 열을 가리킨다 (B열 품명 시트)
+    shifted = [["공사명"], ["번호", "품 명", "단위", "수량"], [None, "1. 장비비"], [1, "실외기", "대", 2], [None, "소계"]]
+    _, _, (t2,) = _prep(tmp_path, {"내역서": shifted})
+    c2 = _by_row(MODULE.postprocess(t2, reply(cols={"item": "B", "spec": "", "unit": "C", "qty": "D"}, rows=[
+        {"row": 3, "class": "SECTION", "kind": "NONE"}, {"row": 4, "class": "ITEM", "kind": "EQUIPMENT"},
+        {"row": 5, "class": "SUBTOTAL", "kind": "NONE"}])))
+    assert [c2[r].evidence[0].location["cell"] for r in (3, 4, 5)] == ["B3", "D4", "B5"]
+    assert c2[3].evidence[0].quote == "1. 장비비" and c2[5].evidence[0].quote == "소계"
+
+
+def test_number_text_non_finite():                                            # 1-3: inf 입력 크래시
+    from worker.roles.l2_boq import sheets
+    assert sheets.number_text(float("inf")) == "" and sheets.number_text(float("-inf")) == ""
+    assert sheets.number_text(float("nan")) == ""
+    assert sheets.number_text(2.5) == "2.5" and sheets.number_text(3) == "3" and sheets.number_text(4.0) == "4"
+
+
+def test_section_kind_forced_null(tmp_path):
+    _, _, (t,) = _prep(tmp_path)
+    c = _by_row(MODULE.postprocess(t, reply(rows=[{"row": 4, "class": "SECTION", "kind": "EQUIPMENT"}])))
+    assert c[4].value["kind"] is None and c[4].hold_code is None
+
+
+# ---- G2, G3 ----
+
+def test_columns_header_row_skips_title(tmp_path):                           # G2: 공사명 줄(1행)이 아니라 머리글 행(2행)
+    _, _, (t,) = _prep(tmp_path)
+    assert checks.check_columns(checks.norm_columns(reply()["columns"]), t.private["cells"], t.private["header_rows"])[2] == 2
+    # 공사명 줄에만 글자가 있는 열(E1은 없음, A1만)을 품명으로 고르고 수량 열이 그 행에 없으면 머리글 행을 못 찾음
+    out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "", "unit": "", "qty": "F"}))
+    assert all(x.hold_code == "AI_NO_EVIDENCE" for x in out)
+
+
+MERGED_BODY = [["1. 장비비"], ["1.1 실내기"], ["천장형 실내기", "ZX-100A", "대", 4], ["동관", "15.88mm", "m", 60], ["소계"]]
+
+
+def _merged_header_xlsx(tmp_path, body=None, name="merged.xlsx", qty_label="수량") -> Path:
+    """한국 공공 내역서식 2줄 병합 머리글: A2:A3='품명', B2:B3='규격', C2:F2='내역' 아래 C3 단위, D3 수량, E3 단가, F3 금액.
+    openpyxl은 병합 영역의 왼쪽 위 칸에만 값을 두므로 A3, B3, D2는 빈 칸으로 읽힌다.
+    기본 본문은 4, 5행이 공종 제목이라 머리글 후보 5행(1~5행)에 품목 행이 없다 (수정 전 코드가 AI_NO_EVIDENCE로 보류하던 모양)."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "내역서"
+    ws["A1"] = "공사명 : 시험관 냉난방 개선"
+    ws["A2"], ws["B2"], ws["C2"] = "품명", "규격", "내역"
+    ws["C3"], ws["D3"], ws["E3"], ws["F3"] = "단위", qty_label, "단가", "금액"
+    for rng in ("A2:A3", "B2:B3", "C2:F2"):
+        ws.merge_cells(rng)
+    for r in (body or MERGED_BODY):
+        ws.append(r)
+    f = tmp_path / name
+    wb.save(f)
+    return f
+
+
+def test_columns_two_line_merged_header(tmp_path):                            # 1-1: 2줄 병합 머리글 (G2)
+    f = _merged_header_xlsx(tmp_path)
+    ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits())
+    (t,) = MODULE.prepare(ctx, DocumentRef(id=DOC, role="BOQ", file_name=f.name, extension="xlsx", revision_label=None))
+    cells = t.private["cells"]
+    assert "A3" not in cells and "D2" not in cells and cells["D3"] == "수량"     # 병합 칸은 빈 칸으로 읽힘 (재현 조건)
+    cols = checks.norm_columns({"item": "A", "spec": "B", "unit": "C", "qty": "D"})
+    assert checks.header_row(cols, cells, t.private["header_rows"]) == 2       # 1행 공사명 줄이 아니라 2행
+    assert checks.check_columns(cols, cells, t.private["header_rows"]) == (None, "", 2)
+    out = _by_row(MODULE.postprocess(t, reply(cols=cols, rows=[
+        {"row": 4, "class": "SECTION", "kind": "NONE"}, {"row": 5, "class": "SECTION", "kind": "NONE"},
+        {"row": 6, "class": "ITEM", "kind": "EQUIPMENT"}, {"row": 7, "class": "ITEM", "kind": "PIPE"},
+        {"row": 8, "class": "SUBTOTAL", "kind": "NONE"}])))
+    assert all(x.hold_code is None for x in out.values()), {k: x.hold_code for k, x in out.items()}
+    assert out["COLUMNS"].evidence[0].location["cell"] == "A2" and out["COLUMNS"].evidence[0].quote == "품명"
+    assert out[6].value["qty"] == 4.0
+
+
+def test_merged_header_with_item_row_in_candidates(tmp_path):                 # 1-1 보강: 후보 5행 안에 품목 행
+    """1행 공사명 / 2~3행 병합 머리글 / 4행 공종 / 5행 품목(수량 4). 5행(1순위)과 4행+D5(2순위)는 수량 칸이 숫자라 머리글이 아님."""
+    body = [["1. 장비비"], ["천장형 실내기", "ZX-100A", "대", 4], ["동관", "15.88mm", "m", 60], ["소계"]]
+    f = _merged_header_xlsx(tmp_path, body, "merged_item5.xlsx")
+    (t,) = MODULE.prepare(FakeContext(paths={DOC: f}, role_limits=RoleLimits()),
+                          DocumentRef(id=DOC, role="BOQ", file_name=f.name, extension="xlsx", revision_label=None))
+    cells, header = t.private["cells"], t.private["header_rows"]
+    assert header == [1, 2, 3, 4, 5] and cells["A5"] == "천장형 실내기" and cells["D5"] == "4"   # 품목 행이 후보 안에
+    cols = checks.norm_columns({"item": "A", "spec": "B", "unit": "C", "qty": "D"})
+    assert checks.header_row(cols, cells, header) == 2                          # 5행, 4행이 아니라 2행
+    assert checks.check_columns(cols, cells, header) == (None, "", 2)
+    out = _by_row(MODULE.postprocess(t, reply(cols=cols, rows=[
+        {"row": 4, "class": "SECTION", "kind": "NONE"}, {"row": 5, "class": "ITEM", "kind": "EQUIPMENT"},
+        {"row": 6, "class": "ITEM", "kind": "PIPE"}, {"row": 7, "class": "SUBTOTAL", "kind": "NONE"}])))
+    assert all(x.hold_code is None for x in out.values()), {k: x.hold_code for k, x in out.items()}
+    assert out["COLUMNS"].evidence[0].location["cell"] == "A2" and out["COLUMNS"].evidence[0].quote == "품명"
+    assert out[5].value["qty"] == 4.0 and out[5].evidence[0].location["cell"] == "D5"
+
+
+def _prep_file(f: Path):
+    (t,) = MODULE.prepare(FakeContext(paths={DOC: f}, role_limits=RoleLimits()),
+                          DocumentRef(id=DOC, role="BOQ", file_name=f.name, extension="xlsx", revision_label=None))
+    return t
+
+
+def test_merged_header_beats_text_qty_item_row(tmp_path):                     # 0순위: 수량 머리글 단어 우선
+    """1행 공사명 / 2~3행 병합 품명, 수량 / 4행 공종 / 5행 리모컨 수량 '별도'. 5행이 아니라 2행이 머리글."""
+    body = [["1. 장비비"], ["리모컨", "유선", "개", "별도"], ["천장형 실내기", "ZX-100A", "대", 4], ["소계"]]
+    t = _prep_file(_merged_header_xlsx(tmp_path, body, "merged_remote.xlsx"))
+    cells, header = t.private["cells"], t.private["header_rows"]
+    assert header == [1, 2, 3, 4, 5] and cells["A5"] == "리모컨" and cells["D5"] == "별도" and "D2" not in cells
+    cols = checks.norm_columns({"item": "A", "spec": "B", "unit": "C", "qty": "D"})
+    assert checks.header_row(cols, cells, header) == 2
+    assert checks.check_columns(cols, cells, header) == (None, "", 2)
+    out = _by_row(MODULE.postprocess(t, reply(cols=cols, rows=[
+        {"row": 4, "class": "SECTION", "kind": "NONE"}, {"row": 5, "class": "ITEM", "kind": "OTHER"},
+        {"row": 6, "class": "ITEM", "kind": "EQUIPMENT"}, {"row": 7, "class": "SUBTOTAL", "kind": "NONE"}])))
+    assert all(x.hold_code is None for x in out.values()), {k: x.hold_code for k, x in out.items()}
+    assert out["COLUMNS"].evidence[0].location["cell"] == "A2" and out["COLUMNS"].evidence[0].quote == "품명"
+    assert out[5].value["qty"] is None and out[6].value["qty"] == 4.0          # '별도'는 숫자 아님 (OTHER라 보류 안 함)
+
+
+@pytest.mark.parametrize("label", ["수량", "물량", "Q'TY", "qty", "Quantity", "수 량", "수량(대)"])
+def test_is_qty_header_words(label):
+    assert checks.is_qty_header(label)
+
+
+@pytest.mark.parametrize("label", ["대수", "개수", "단위", "", "별도", "4"])
+def test_is_qty_header_rejects(label):
+    assert not checks.is_qty_header(label)
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_qty_header_outside_words_falls_back(tmp_path, merged):              # 0순위 밖 '대수'도 기존 폴백으로 통과
+    if merged:      # 1행 공사명 / 2~3행 병합, D3 '대수' / 4, 5행 공종 → 2순위 폴백
+        t = _prep_file(_merged_header_xlsx(tmp_path, name="merged_daesu.xlsx", qty_label="대수"))
+        rows = [{"row": 4, "class": "SECTION", "kind": "NONE"}, {"row": 6, "class": "ITEM", "kind": "EQUIPMENT"}]
+        item_row, qty = 6, 4.0
+    else:           # 1행 공사명 / 2행 한 줄 머리글 D2 '대수' → 1순위 폴백
+        sheet = [["공사명 : 시험관"], ["품 명", "규 격", "단위", "대수"], ["1. 장비비"], ["실외기", "ZX-900B", "대", 2], ["소계"]]
+        _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+        rows = [{"row": 3, "class": "SECTION", "kind": "NONE"}, {"row": 4, "class": "ITEM", "kind": "EQUIPMENT"}]
+        item_row, qty = 4, 2.0
+    cells, header = t.private["cells"], t.private["header_rows"]
+    assert not any(checks.is_qty_header(cells.get(f"D{r}", "")) for r in header)   # 0순위로는 못 찾는 시트
+    cols = checks.norm_columns({"item": "A", "spec": "B", "unit": "C", "qty": "D"})
+    assert checks.header_row(cols, cells, header) == 2
+    assert checks.check_columns(cols, cells, header) == (None, "", 2)
+    out = _by_row(MODULE.postprocess(t, reply(cols=cols, rows=rows)))
+    assert all(x.hold_code is None for x in out.values()), {k: x.hold_code for k, x in out.items()}
+    assert out[item_row].value["qty"] == qty
+
+
+def test_header_row_skips_numeric_qty_rows():                                 # 1-1 보강: 숫자 수량 칸은 머리글 아님
+    cols = checks.norm_columns({"item": "A", "qty": "D"})
+    # 머리글이 후보에 없고 공종, 품목 행만 있으면 1순위(5행 품목)도 2순위(4행 공종 + D5 '4')도 고르지 않는다
+    assert checks.header_row(cols, {"A1": "공사명", "A4": "1. 장비비", "A5": "실내기", "D5": "4"}, [1, 2, 3, 4, 5]) is None
+    assert checks.header_row(cols, {"A4": "1. 장비비", "A5": "실내기", "D5": "1,200"}, [4, 5]) is None   # 글자 숫자
+    # 한계: 수량 머리글 단어(0순위)가 후보에 없을 때만, 수량 칸이 글자('별도')인 품목 행이 폴백 1순위로 잡힌다
+    # (진짜 '수량' 머리글이 있으면 0순위가 먼저 잡는다 → test_merged_header_beats_text_qty_item_row)
+    assert checks.header_row(cols, {"A4": "1. 장비비", "A5": "실내기", "D5": "별도"}, [4, 5]) == 5
+
+
+def test_header_row_prefers_same_row_over_title(tmp_path):                    # 1-1: 1순위가 있으면 2순위를 보지 않음
+    cells = {"A1": "공사명 : 시험관", "A2": "품 명", "D2": "수량", "A3": "천장형 실내기", "D3": "4"}
+    cols = checks.norm_columns({"item": "A", "qty": "D"})
+    assert checks.header_row(cols, cells, [1, 2, 3]) == 2
+    # 제목 줄(1행)만 품명 열에 글자가 있고 아래 행에도 수량 머리글이 없으면 2순위로도 1행을 고르지 않는다
+    assert checks.header_row(cols, {"A1": "공사명 : 시험관", "A3": "품명"}, [1, 2, 3]) is None
+
+
+def test_columns_header_missing_holds_all(tmp_path):                         # G2
+    _, _, (t,) = _prep(tmp_path)
+    out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": "H"}))
+    assert all(x.hold_code == "AI_NO_EVIDENCE" for x in out)                    # 열 대응 보류 → 행도 보류
+
+
+@pytest.mark.parametrize("cols", [
+    {"item": "A", "spec": "B", "unit": "C", "qty": ""},                       # 수량 열 없음
+    {"item": "", "spec": "B", "unit": "C", "qty": "D"},                       # 품명 열 없음
+    {"item": "A", "spec": "B", "unit": "C", "qty": "A"},                      # 수량 열이 품명 열과 겹침
+    {"item": "A", "spec": "B", "unit": "C", "qty": "4"},                      # 열 문자가 아님
+])
+def test_columns_g3(tmp_path, cols):
+    _, _, (t,) = _prep(tmp_path)
+    out = MODULE.postprocess(t, reply(cols=cols))
+    assert all(x.hold_code == "AI_OUT_OF_DOMAIN" for x in out)
+
+
+@pytest.mark.parametrize("cols", [
+    {"item": "A", "spec": "A", "unit": "C", "qty": "D"},                       # 품명 = 규격
+    {"item": "A", "spec": "B", "unit": "A", "qty": "D"},                       # 품명 = 단위
+    {"item": "A", "spec": "B", "unit": "B", "qty": "D"},                       # 규격 = 단위
+    {"item": "A", "spec": "A", "unit": "A", "qty": "D"},                       # 재현 사례 (전에는 hold_code None)
+])
+def test_columns_duplicate_roles_held(tmp_path, cols):                        # 1-4: 역할 열 중복 (G3)
+    _, _, (t,) = _prep(tmp_path)
+    code, note, _ = checks.check_columns(checks.norm_columns(cols), t.private["cells"], t.private["header_rows"])
+    assert code == "AI_OUT_OF_DOMAIN" and "겹침" in note
+    assert all(x.hold_code == "AI_OUT_OF_DOMAIN" for x in MODULE.postprocess(t, reply(cols=cols)))
+
+
+def test_columns_lowercase_and_spaces_normalized(tmp_path):
+    _, _, (t,) = _prep(tmp_path)
+    c = _by_row(MODULE.postprocess(t, reply(cols={"item": " a", "spec": "b ", "unit": "c", "qty": "d"})))
+    assert c["COLUMNS"].hold_code is None and c["COLUMNS"].value["qty"] == "D"
+
+
+@pytest.mark.parametrize("row,cls,kind,code", [
+    (7, "ITEM", "NONE", "AI_OUT_OF_DOMAIN"),                                  # ITEM에 kind 없음
+    (9, "ITEM", "EQUIPMENT", "AI_OUT_OF_DOMAIN"),                             # 장비 수량 '별도' (숫자 아님)
+    (10, "ITEM", "OTHER", "AI_OUT_OF_DOMAIN"),                                # 품명 칸 빔
+    (99, "ITEM", "OTHER", "AI_NO_EVIDENCE"),                                  # 이 묶음에 없는 행
+])
+def test_row_checks(tmp_path, row, cls, kind, code):
+    _, _, (t,) = _prep(tmp_path)
+    c = _by_row(MODULE.postprocess(t, reply(rows=[{"row": row, "class": cls, "kind": kind}])))
+    assert c[row].hold_code == code and c["COLUMNS"].hold_code is None
+
+
+def test_negative_qty(tmp_path):                                              # 공제 행 (S25 정답 -912)
+    neg = HEAD + [["1. 장비비"], ["고재 공제", "철거품", "m", -912], ["실외기", "ZX-900B", "대", "-1"]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": neg})
+    c = _by_row(MODULE.postprocess(t, reply(rows=[{"row": 5, "class": "ITEM", "kind": "OTHER"},
+                                                  {"row": 6, "class": "ITEM", "kind": "EQUIPMENT"}])))
+    assert c[5].hold_code is None and c[5].value["qty"] == -912.0                  # 원본 그대로
+    assert c[6].hold_code == "AI_OUT_OF_DOMAIN" and c[6].value["qty"] == -1.0      # 장비 음수는 보류
+    assert checks.parse_qty(None, "nan") is None and checks.parse_qty(float("inf"), "") is None
+
+
+def test_non_equipment_text_qty_kept_as_none(tmp_path):
+    _, _, (t,) = _prep(tmp_path)
+    c = _by_row(MODULE.postprocess(t, reply(rows=[{"row": 9, "class": "ITEM", "kind": "OTHER"}])))
+    assert c[9].hold_code is None and c[9].value["qty"] is None
+
+
+def test_non_qty_sheet_skipped_in_prepare(tmp_path):
+    sheets = {
+        "원가계산서": HEAD + BODY,
+        "공종별 집계표": HEAD + BODY,
+        "집계표": HEAD + BODY,
+        "일위대가": HEAD + BODY,
+        "일위대가목록": HEAD + BODY,
+        "단가대비표": HEAD + BODY,
+        "내역서": HEAD + BODY,
+        "장비수량집계": HEAD + BODY,
+        "물량집계": HEAD + BODY,
+    }
+    _, _, tasks = _prep(tmp_path, sheets)
+    by_sheet = {t.private["sheet"]: t for t in tasks}
+    # 일위대가, 단가대비, 원가계산, 집계표는 prepare에서 작업 제외. 장비수량집계, 물량집계는 정상 포함
+    assert set(by_sheet) == {"내역서", "장비수량집계", "물량집계"}
+    for t in by_sheet.values():
+        assert all(x.hold_code is None for x in MODULE.postprocess(t, reply()))
+    # 모든 시트가 단가나 집계표뿐이면 EMPTY
+    with pytest.raises(RoleInputError) as e:
+        _prep(tmp_path, {"원가계산서": HEAD + BODY, "집계표": HEAD + BODY})
+    assert e.value.code == "EMPTY"
+
+
+# ---- pair_key, 엔진 흐름 (시연: 교차 확인 끔) ----
+
+def test_pair_key_and_single_model(tmp_path):
+    _, _, (t,) = _prep(tmp_path)
+    c = _by_row(MODULE.postprocess(t, reply()))
+    assert MODULE.pair_key(c["COLUMNS"]) == "내역서|COLUMNS" and MODULE.pair_key(c[5]) == "내역서|ROW|5"
+    res = run_task(MODULE, t, lambda _t, m: reply(), "gpt-6-luna", None)
+    assert len(res) == 7 and all(r.status == "PENDING" and r.agreed is None for r in res)
+
+
+def test_duplicate_row_in_one_reply_held(tmp_path):
+    _, _, (t,) = _prep(tmp_path)
+    dup = reply(rows=[{"row": 5, "class": "ITEM", "kind": "EQUIPMENT"}, {"row": 5, "class": "ITEM", "kind": "OTHER"}])
+    res = {r.pair_key: r for r in run_task(MODULE, t, lambda _t, m: dup, "gpt-6-luna", None)}
+    assert res["내역서|ROW|5"].hold_code == "AI_OUT_OF_DOMAIN" and res["내역서|COLUMNS"].status == "PENDING"
+
+
+def test_schema_violation_no_response(tmp_path):                              # G1 (엔진)
+    _, _, (t,) = _prep(tmp_path)
+    bad = reply(rows=[{"row": 5, "class": "품목", "kind": "EQUIPMENT"}])
+    res = run_task(MODULE, t, lambda _t, m: bad, "gpt-6-luna", None)
+    assert res and all(r.hold_code == "AI_NO_RESPONSE" for r in res)
+
+
+# ---- S5가 부르는 순수 함수 ----
+
+def test_columns_conflict_and_equipment_count(tmp_path):
+    a = {"item": "A", "spec": "B", "unit": "C", "qty": "D"}
+    assert not columns_conflict([a, dict(a)]) and columns_conflict([a, {**a, "qty": "E"}])
+    _, _, (t,) = _prep(tmp_path)
+    vals = [x.value for x in MODULE.postprocess(t, reply()) if x.hold_code is None]
+    assert equipment_count(vals) == 4 + 1200                                   # ITEM∧EQUIPMENT만, 소계, 작업, 배관 제외
+    vals.append({"type": "ROW", "class": "SUBTOTAL", "kind": "EQUIPMENT", "qty": 9999})
+    assert equipment_count(vals) == 1204
+
+
+# ---- 프롬프트 예 ----
+
+def test_prompt_example_passes_checks():
+    blocks = re.findall(r"```(?:json)?\n(.*?)```", MODULE.system_prompt, re.S)
+    src, out = blocks[0], json.loads(blocks[1])
+    cells, rows = {}, []
+    part = src.split("분류할 행:")[1]
+    for line in part.strip().splitlines():
+        m = re.match(r"\[(\d+)행\] (.*)", line)
+        r = int(m.group(1))
+        rows.append(r)
+        for cell in m.group(2).split(" | "):
+            addr, text = cell.split(": ", 1)
+            cells[addr] = text
+    header = [int(x) for x in re.findall(r"\[(\d+)행\]", src.split("분류할 행:")[0])]
+    from worker.roles.contract import AITask, Evidence, Part
+    t = AITask(role="L2", target_key="boq:x:0:0", parts=[Part(kind="text", text=src)],
+               source=Evidence(kind="XLSX", document_id=DOC, location={"sheet": "내역", "cell": "A1"}), affects_output=True,
+               private={"sheet": "내역", "sheet_index": 0, "chunk": 0, "header_rows": header, "rows": rows,
+                        "cells": cells, "raw": {}})
+    res = MODULE.postprocess(t, out)
+    assert all(c.hold_code is None for c in res), [(c.value, getattr(c, "note", "")) for c in res if c.hold_code]
+    kinds = {c.value["row"]: c.value["kind"] for c in res if c.value["type"] == "ROW"}
+    assert kinds == {4: None, 5: "EQUIPMENT", 6: "EQUIPMENT", 7: "OTHER", 8: "PIPE", 9: None}
+
+
+# ---- 계약 적합성, 정식 계약 호환 ----
+
+def test_conformance(tmp_path):
+    ctx, doc, _ = _prep(tmp_path)
+    _check_module(ctx, [doc])
+
+
+def test_candidate_without_note_field(tmp_path, monkeypatch):
+    from pydantic import BaseModel, ConfigDict
+    from worker.roles.contract import Evidence as Ev
+    from worker.roles.l2_boq import module as M
+
+    class StrictCandidate(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        value: dict
+        raw: dict
+        evidence: list[Ev]
+        hold_code: str | None = None
+
+    monkeypatch.setattr(M, "Candidate", StrictCandidate)
+    monkeypatch.setattr(M, "HAS_NOTE", False)
+    _, _, (t,) = _prep(tmp_path)
+    out = MODULE.postprocess(t, reply(rows=[{"row": 9, "class": "ITEM", "kind": "EQUIPMENT"}]))
+    assert all(isinstance(x, StrictCandidate) for x in out) and out[1].hold_code == "AI_OUT_OF_DOMAIN"
+
+
+
+# ---- 2026-11-30 R2R3 1단계 선행 수정 회귀 (2-1 ~ 2-5) ----
+
+A1 = re.compile(r"^[A-Z]{1,3}[1-9]\d*$")
+
+
+def _task_cells(tmp_path, rows, name="g2.xlsx"):
+    f = _xlsx(tmp_path, {"내역서": rows}, name)
+    (t,) = MODULE.prepare(FakeContext(paths={DOC: f}, role_limits=RoleLimits()),
+                          DocumentRef(id=DOC, role="BOQ", file_name=f.name, extension="xlsx", revision_label=None))
+    return t
+
+
+def test_title_row_not_joined_with_header_below(tmp_path):                 # 2-1 재현 1: 잘못된 품명 열
+    rows = [["공사명 : 시험관"], [None, "품명", "규격", "단위", "수량"], [None, "실외기", "ZX-900B", "대", 2],
+            [None, "실내기", "ZX-100A", "대", 4]]
+    t = _task_cells(tmp_path, rows)
+    cols = checks.norm_columns({"item": "A", "spec": "", "unit": "", "qty": "E"})
+    code, _, _ = checks.check_columns(cols, t.private["cells"], t.private["header_rows"])
+    assert code == "AI_NO_EVIDENCE"
+    out = MODULE.postprocess(t, reply(cols=cols, rows=[{"row": 3, "class": "ITEM", "kind": "EQUIPMENT"}]))
+    assert all(x.hold_code == "AI_NO_EVIDENCE" for x in out)
+    ok = checks.norm_columns({"item": "B", "spec": "C", "unit": "D", "qty": "E"})       # 바른 대응은 통과
+    assert checks.check_columns(ok, t.private["cells"], t.private["header_rows"]) == (None, "", 2)
+
+
+def test_single_line_header_does_not_read_data_row(tmp_path):               # 2-1 재현 2: 머리글 없는 열
+    rows = [["공사명 : 시험관"], ["품명", "규격", "단위", "수량"], ["실외기", "ZX-900B", "대", 2, "1,500,000"]]
+    t = _task_cells(tmp_path, rows)
+    cells, header = t.private["cells"], t.private["header_rows"]
+    assert cells["E3"] == "1,500,000" and "E2" not in cells
+    cols = checks.norm_columns({"item": "A", "spec": "E", "unit": "C", "qty": "D"})
+    assert checks.find_header_row(cols, cells, header) == (2, False)                  # 한 줄 머리글
+    assert checks.header_text(cells, 2, "E", header, two_line=False) == ""            # 아래 행(데이터)을 보지 않음
+    code, _, hr = checks.check_columns(cols, cells, header)
+    assert code == "AI_NO_EVIDENCE" and hr == 2
+
+
+def test_two_line_header_conditions():                                       # 2-1: 2줄 판별 조건
+    cols = checks.norm_columns({"item": "A", "qty": "D"})
+    merged = {"A2": "품명", "B2": "규격", "C2": "내역", "C3": "단위", "D3": "수량", "E3": "단가"}
+    assert checks.find_header_row(cols, merged, [1, 2, 3]) == (2, True)
+    data_below = {"A2": "품명", "B2": "규격", "C3": "대", "D3": "4"}                  # 아래 행에 숫자 칸
+    assert checks.find_header_row(cols, data_below, [2, 3]) == (None, False)
+    title_only = {"A1": "공사명", "D2": "수량", "C2": "단위"}                          # 단독 셀 제목 줄
+    assert checks.find_header_row(cols, title_only, [1, 2]) == (None, False)
+    section_below = {"A2": "품명", "B2": "규격", "A3": "1. 장비비"}                     # 아래 행이 공종 제목 한 칸
+    assert checks.find_header_row(checks.norm_columns({"item": "A", "qty": "B"}), section_below, [2, 3])[1] is False
+
+
+@pytest.mark.parametrize("text,want", [("1,2", None), ("1,2,3", None), ("1,", None), (",100", None),
+                                       ("1,200", 1200.0), ("-1,234.5", -1234.5), ("1234", 1234.0), ("12,345,678", 12345678.0)])
+def test_parse_qty_thousands_commas_only(text, want):                      # 2-2
+    assert checks.parse_qty(None, text) == want
+
+
+@pytest.mark.parametrize("row", [{"row": 5, "class": "INVALID", "kind": "NONE"},
+                                 {"row": 5, "class": "ITEM", "kind": "UNKNOWN"},
+                                 {"row": 5, "class": "ITEM", "kind": "NONE"}])
+def test_row_class_kind_out_of_domain(tmp_path, row):                       # 2-3
+    _, _, (t,) = _prep(tmp_path)
+    c = _by_row(MODULE.postprocess(t, reply(rows=[row])))
+    assert c["COLUMNS"].hold_code is None and c[5].hold_code == "AI_OUT_OF_DOMAIN"
+
+
+@pytest.mark.parametrize("cols,rows", [
+    ({"item": "4", "spec": "", "unit": "", "qty": "99"}, [{"row": 5, "class": "ITEM", "kind": "EQUIPMENT"}]),
+    ({"item": "A", "spec": "B", "unit": "C", "qty": "D"}, [{"row": 0, "class": "ITEM", "kind": "EQUIPMENT"},
+                                                           {"row": -5, "class": "SECTION", "kind": "NONE"},
+                                                           {"row": "abc", "class": "SUBTOTAL", "kind": "NONE"}]),
+    ({"item": "ABCD", "spec": "", "unit": "", "qty": "D"}, [{"row": 5, "class": "SECTION", "kind": "NONE"}]),
+])
+def test_evidence_cell_always_valid_a1(tmp_path, cols, rows):              # 2-4
+    _, _, (t,) = _prep(tmp_path)
+    out = MODULE.postprocess(t, reply(cols=cols, rows=rows))
+    assert all(A1.match(x.evidence[0].location["cell"]) for x in out), [x.evidence[0].location for x in out]
+    assert all(x.hold_code is not None for x in out if x.value["type"] == "ROW")      # 행 보류 판정은 그대로
+
+
+def test_value_normalized_and_empty_qty_evidence_falls_back(tmp_path):      # 2-5 (1), (2)
+    rows = HEAD + [["1. 장비비"], ["천장형　실내기  2WAY", "ＺＸ－100Ａ", "㎜", 4], ["리모컨", "유선", "개", None]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": rows})
+    c = _by_row(MODULE.postprocess(t, reply(rows=[{"row": 5, "class": "ITEM", "kind": "EQUIPMENT"},
+                                                  {"row": 6, "class": "ITEM", "kind": "OTHER"}])))
+    assert c[5].value["item"] == "천장형 실내기 2WAY" and c[5].value["spec"] == "ZX-100A" and c[5].value["unit"] == "mm"
+    assert c[5].evidence[0].location["cell"] == "D5" and c[5].evidence[0].quote == "4"
+    assert c[6].evidence[0].location["cell"] == "A6" and c[6].evidence[0].quote == "리모컨"   # 수량 빈 칸 → 품명 셀
+    assert c[6].hold_code is None and c[6].value["qty"] is None
+
+
+def test_prepare_shrinks_chunks_to_token_limit(tmp_path):                  # 2-5 (3)
+    many = HEAD + [["1. 장비비"]] + [[f"품목 {i}", "규격", "대", i] for i in range(1, 40)]
+    f = _xlsx(tmp_path, {"내역서": many})
+    doc = DocumentRef(id=DOC, role="BOQ", file_name=f.name, extension="xlsx", revision_label=None)
+    big = MODULE.prepare(FakeContext(paths={DOC: f}, role_limits=RoleLimits()), doc)
+    assert len(big) == 1
+    # 토큰을 글자 수와 다르게 세는 컨텍스트로 돌려야 모듈이 len 대신 count_tokens로 한도를 재는지 확인된다
+    class DoubleTokens(FakeContext):
+        def count_tokens(self, text):
+            return 2 * len(text)
+
+    probe = DoubleTokens(paths={DOC: f})
+    limit = probe.count_tokens(MODULE.system_prompt) + 1200
+    ctx = DoubleTokens(paths={DOC: f}, role_limits=RoleLimits(max_prompt_tokens=limit))
+    small = MODULE.prepare(ctx, doc)
+    assert len(small) > 1
+    assert all(ctx.count_tokens(MODULE.system_prompt) + ctx.count_tokens(t.parts[0].text) <= limit for t in small)
+    assert [r for t in small for r in t.private["rows"]] == big[0].private["rows"]   # 빠진 행 없음
+    _check_tasks(small, ctx, doc)
+    tight = RoleLimits(max_prompt_tokens=probe.count_tokens(MODULE.system_prompt) + 100)
+    with pytest.raises(RoleInputError) as e:
+        MODULE.prepare(DoubleTokens(paths={DOC: f}, role_limits=tight), doc)
+    assert e.value.code == "PARSE_FAILED"
