@@ -1,0 +1,75 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task",
+    "columns",
+    "rows"
+  ],
+  "properties": {
+    "task": {
+      "type": "string",
+      "enum": [
+        "BOQ_MAP"
+      ]
+    },
+    "columns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "item",
+        "spec",
+        "unit",
+        "qty"
+      ],
+      "properties": {
+        "item": {
+          "type": "string"
+        },
+        "spec": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "qty": {
+          "type": "string"
+        }
+      }
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "row",
+          "class",
+          "kind"
+        ],
+        "properties": {
+          "row": {
+            "type": "integer"
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "SECTION",
+              "ITEM",
+              "SUBTOTAL"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "EQUIPMENT",
+              "PIPE",
+              "OTHER",
+              "NONE"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
