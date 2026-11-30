@@ -12,7 +12,8 @@ from pathlib import Path
 
 FORBIDDEN_TOP = ("psycopg", "psycopg2", "sqlalchemy", "httpx", "requests", "urllib", "urllib3", "socket",
                  "http", "aiohttp", "boto3", "botocore", "openai", "anthropic")
-ALLOWED_COMMON = ("contract", "testing")
+ALLOWED_COMMON = ("contract",)
+ALLOWED_IN_TESTS = ("testing", "registry", "rules")   # 역할 시험은 시험 도구, 등록, 금지 규칙, 실행 틀(gateway)을 쓸 수 있다
 ENV_NAMES = ("environ", "environb", "getenv", "getenvb", "putenv", "unsetenv")
 ENGINE_ROLES_PACKAGE = ("worker", "roles")
 
@@ -22,6 +23,7 @@ class _Checker(ast.NodeVisitor):
         self.file_parts = file_parts          # 파일이 있는 폴더의 패키지 경로
         self.role = file_parts[len(roles_package)] if len(file_parts) > len(roles_package) else ""
         self.bases = {roles_package, ENGINE_ROLES_PACKAGE}
+        self.in_tests = "tests" in file_parts[len(roles_package):]
         self.scopes: list[set[str]] = [set()]  # 범위마다 os를 가리키는 이름
         self.out: list[str] = []
 
@@ -35,11 +37,13 @@ class _Checker(ast.NodeVisitor):
         if parts[0] in FORBIDDEN_TOP:
             self._add(node, f"금지 모듈 {full}")
         elif parts[:2] == ["worker", "gateway"]:
-            self._add(node, f"공통 엔진 {full}")
+            if not self.in_tests:
+                self._add(node, f"공통 엔진 {full}")
         else:
+            allowed = (self.role, *ALLOWED_COMMON, *(ALLOWED_IN_TESTS if self.in_tests else ()))
             for base in self.bases:
                 n = len(base)
-                if tuple(parts[:n]) == base and len(parts) > n and parts[n] not in (self.role, *ALLOWED_COMMON):
+                if tuple(parts[:n]) == base and len(parts) > n and parts[n] not in allowed:
                     self._add(node, f"다른 역할 모듈 {full}")
                     break
 
