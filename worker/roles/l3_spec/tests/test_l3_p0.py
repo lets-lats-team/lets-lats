@@ -1,0 +1,577 @@
+"""L3 시연(P0) 모듈 시험: 계약 1.2 표준 키, G2(D-021), 텍스트 PDF만. 모델, 네트워크 없음. 원문은 모두 합성 문장이다.
+
+기준: AI 설계 v0.8 11.4 '계약 1.2' L3 행. item은 outdoor_unit, indoor_unit, piping,
+attribute는 piping_mode(4종 코드), model(공백과 하이픈 지운 대문자), capacity_kw(kW 숫자로 환산). 표준 키 밖은 보류.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+APP = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(APP))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from l3_minipdf import write_pdf  # noqa: E402  (pymupdf 없이 시험용 PDF)
+
+from worker.roles import registry  # noqa: E402
+from worker.roles.contract import AITask, DocumentRef, Evidence, Part, RoleInputError, RoleLimits  # noqa: E402
+from worker.roles.l3_spec.clauses import split_clauses  # noqa: E402
+from worker.roles.l3_spec.reader import Line, SpecText  # noqa: E402
+from worker.roles.l3_spec import checks  # noqa: E402
+from worker.roles.l3_spec.module import MODULE  # noqa: E402
+from worker.roles.testing import FakeContext, run_task  # noqa: E402
+
+DOC = uuid4()
+
+SRC = {
+    "2. 1)": "1) 실외기는 XY-K800AB(냉방능력 28.0 kW 이상) 또는 동등 이상의 제품으로 한다.",
+    "2. 2)": "2) 실내기 모델: XY-C120A, XY-C090B",
+    "2. 3)": "3) 실내기 1대의 냉방능력은 9,000 W 이하로 한다.",
+    "2. 4)": "4) 실외기 용량은 8 HP 이상으로 한다.",
+    "3. 1)": "1) 기존 냉매배관은\n세관 후 재사용하며, 드레인 배관은 신설한다.",
+    "3. 2)": "2) 배관 지지 간격은 2 m 이하로 한다.",
+    "2. 5)": "5) 실내기 1대의 냉방능력은 9,000 kcal/hr 이하로 한다.",
+    "2. 6)": "6) 실외기 냉방능력은 28 ㎾ 이상, 난방능력은 20,000 kcal / h 이상으로 한다.",
+    "2. 7)": "7) 실외기는 XY-K800AB, 실내기는 XY-C120A",
+    "3. 3)": "3) 기존 Ø15.88 냉매배관을 그대로 사용한다.",
+    "3. 4)": "4) 기존 장비는 철거한다. 신규 자재를 사용한다.",
+    "3. 5)": "5) 기존 배관 해체 후 신설한다.",
+    "3. 6)": "6) 기존 배관 루트로 신규 포설한다.",
+    "3. 7)": "7) 기존 배관 존치.",
+    "4. 1)": "1) 모델: XY-K800AB 1대, 실외기 AB 100 대, 실내기 XY-K800 AB 2대",
+}
+
+
+def task():
+    return AITask(role="L3", target_key=f"spec:{DOC}:0", parts=[Part(kind="text", text="…")],
+                  source=Evidence(kind="PDF", document_id=DOC, location={"clause_no": "2. 1)", "chunk": 0, "page": 3}),
+                  affects_output=True,
+                  private={"kind": "PDF", "document_id": str(DOC), "chunk": 0, "clauses": SRC,
+                           "pages": {k: [3] for k in SRC}, "owned": list(SRC), "image_pages": []})
+
+
+def rule(no="2. 1)", item="outdoor_unit", attr="model", op="=", value="XY-K800AB", unit="",
+         quote="실외기는 XY-K800AB(냉방능력 28.0 kW 이상) 또는 동등 이상의 제품으로 한다"):
+    return {"clause_no": no, "item": item, "attribute": attr, "operator": op, "value": value, "unit": unit, "quote": quote}
+
+
+def one(module=MODULE, **kw):
+    out = module.postprocess(task(), {"task": "SPEC_RULES", "rules": [rule(**kw)]})
+    assert len(out) == 1
+    return out[0]
+
+
+# ---- 모듈 설정 ----
+
+def test_module_is_p0_contract_1_2():
+    assert MODULE.prompt_version == "l3-v7" and MODULE.contract_version == "1.2"
+    assert MODULE.document_roles == ("SPEC", "NOTICE") and MODULE.allow_empty is True
+    props = MODULE.schema["properties"]["rules"]["items"]["properties"]
+    assert props["item"]["enum"] == list(checks.SCHEMA_ITEMS)
+    assert props["attribute"]["enum"] == list(checks.SCHEMA_ATTRIBUTES)
+    assert props["operator"]["enum"] == checks.OPERATORS
+    here = APP / "worker" / "roles" / "l3_spec"
+    assert [f.name for f in (here / "prompts").iterdir()] == ["l3-v7.md"]
+    assert [f.name for f in (here / "schemas").iterdir()] == ["l3-v7.json"]
+
+
+def test_schema_uses_allowed_keywords_only():
+    """11.4 응답 스키마 허용 범위: type, enum, items, properties (+ required, additionalProperties)."""
+    allowed = {"type", "enum", "items", "properties", "required", "additionalProperties"}
+
+    def walk(n):
+        if isinstance(n, dict):
+            assert set(n) - allowed - set(n.get("properties", {})) <= set(), set(n) - allowed
+            if n.get("type") == "object":
+                assert n["additionalProperties"] is False and set(n["required"]) == set(n["properties"])
+            for k, v in n.items():
+                walk(v) if k != "properties" else [walk(x) for x in v.values()]
+    walk(MODULE.schema)
+
+
+# ---- 정규화 (표준 키) ----
+
+def test_model_normalized_upper_no_space_hyphen():
+    c = one(value="xy-k800 ab", quote="실외기는 XY-K800AB(냉방능력 28.0 kW 이상)")
+    assert c.hold_code is None and c.value == {"item": "outdoor_unit", "attribute": "model", "operator": "=",
+                                               "value": "XYK800AB", "unit": ""}
+
+
+def test_several_models_one_rule():
+    c = one(no="2. 2)", item="indoor_unit", value="XY-C120A, XY-C090B", quote="실내기 모델: XY-C120A, XY-C090B")
+    assert c.hold_code is None and c.value["value"] == "XYC090B,XYC120A"
+    # 중복 제거와 정렬, != 연산자(목록에 없음) 모두 통과
+    c2 = one(no="2. 2)", item="indoor_unit", op="!=", value="XY-C120A, XY-C090B, xy-c120a",
+             quote="실내기 모델: XY-C120A, XY-C090B")
+    assert c2.hold_code is None and c2.value["value"] == "XYC090B,XYC120A" and c2.value["operator"] == "!="
+
+
+def test_other_enum_passes_g1_and_held_out_of_domain():
+    # item이나 attribute가 'other'면 G1 스키마는 통과하고 postprocess에서 AI_OUT_OF_DOMAIN 보류
+    r_item = rule(no="3. 2)", item="other", attr="model", value="동등 이상", quote="배관 지지 간격은 2 m 이하로 한다")
+    r_attr = rule(no="3. 2)", item="piping", attr="other", value="2", unit="m", quote="배관 지지 간격은 2 m 이하로 한다")
+    res = {r.pair_key: r for r in run_task(MODULE, task(),
+                                           lambda _t, m: {"task": "SPEC_RULES", "rules": [r_item, r_attr]},
+                                           "claude-haiku-5-5", None)}
+    assert res["3. 2)|other|model|="].status == "HELD"
+    assert res["3. 2)|other|model|="].hold_code == "AI_OUT_OF_DOMAIN"
+    assert res["3. 2)|piping|other|="].status == "HELD"
+    assert res["3. 2)|piping|other|="].hold_code == "AI_OUT_OF_DOMAIN"
+    # 인용문이 원문에 없는 other는 G2 우선이라 AI_NO_EVIDENCE
+    bad_q = one(no="3. 2)", item="other", attr="other", value="2", quote="원문에 없는 문장")
+    assert bad_q.hold_code == "AI_NO_EVIDENCE"
+
+
+def test_capacity_converted_to_kw():
+    c = one(no="2. 3)", item="indoor_unit", attr="capacity_kw", op="<=", value="9,000", unit="W",
+            quote="실내기 1대의 냉방능력은 9,000 W 이하로 한다")
+    assert c.hold_code is None and (c.value["value"], c.value["unit"]) == (9.0, "kW")
+    assert isinstance(c.value["value"], float)                                    # 계약 1.2: capacity_kw value는 숫자
+    c = one(attr="capacity_kw", op=">=", value="28.0", unit="kW", quote="실외기는 XY-K800AB(냉방능력 28.0 kW 이상)")
+    assert c.hold_code is None and (c.value["value"], c.value["unit"]) == (28.0, "kW")
+    assert isinstance(c.value["value"], float)
+    assert checks.to_kw("20000", "kcal/h") == (23.26, None)
+
+
+def test_capacity_unknown_unit_held():
+    q = "실외기 용량은 8 HP 이상으로 한다"
+    c = one(no="2. 4)", attr="capacity_kw", op=">=", value="8", unit="HP", quote=q)
+    assert checks.check_standard_quote(q, SRC["2. 4)"], "capacity_kw", "8", "HP") is None   # HP가 인용문에 있어 G2 통과
+    assert c.hold_code == "AI_OUT_OF_DOMAIN"                                                # G3: kW 환산 기준 없음
+    assert "kW로 바꾸는 기준" in checks.check_standard("outdoor_unit", "capacity_kw", ">=", "8", "HP")
+
+
+def test_piping_mode():
+    ok = one(no="3. 1)", item="piping", attr="piping_mode", value="reuse pipe",
+             quote="기존 냉매배관은 세관 후 재사용하며")
+    assert ok.hold_code is None and ok.value["value"] == "REUSE_PIPE"
+    wrong_item = one(no="3. 1)", item="outdoor_unit", attr="piping_mode", value="REUSE_PIPE",
+                     quote="기존 냉매배관은 세관 후 재사용하며")
+    assert wrong_item.hold_code == "AI_OUT_OF_DOMAIN"
+
+
+# ---- 표준 키 밖은 보류 ----
+
+@pytest.mark.parametrize("kw", [
+    dict(item="냉매 배관", attr="model"),                         # item 표준 키 밖
+    dict(attr="지지 간격"),                                        # attribute 표준 키 밖
+    dict(item="piping", attr="model"),                            # model은 장비만
+    dict(op=">=",),                                               # model 연산자
+    dict(value="동등 이상", quote="동등 이상의 제품으로 한다"),       # 모델명 형식 아님
+])
+def test_out_of_standard_keys_held(kw):
+    c = one(**kw)
+    assert c.hold_code in ("AI_OUT_OF_DOMAIN", "AI_NO_EVIDENCE") and c.hold_code is not None
+
+
+def test_capacity_range_value_held():
+    c = one(attr="capacity_kw", op=">=", value="23~28", unit="kW", quote="실외기는 XY-K800AB(냉방능력 28.0 kW 이상)")
+    assert c.hold_code is not None
+
+
+# ---- G2 (D-021) ----
+
+def test_g2_normalize_text_substring():
+    # 원문 줄바꿈은 공백 하나로 → 공백으로 이은 인용문은 통과
+    assert one(no="3. 1)", item="piping", attr="piping_mode", value="REUSE_PIPE",
+               quote="기존 냉매배관은 세관 후 재사용하며").hold_code is None
+    # 공백을 지운 인용문은 시연 G2에서 탈락 (전체 설정은 공백 전부 제거라 통과)
+    squashed = dict(no="3. 1)", item="piping", attr="piping_mode", value="REUSE_PIPE", quote="기존냉매배관은세관후재사용하며")
+    assert one(**squashed).hold_code == "AI_NO_EVIDENCE"
+    # 모델명이 인용문에 없으면 탈락
+    assert one(value="XY-K900AB").hold_code == "AI_NO_EVIDENCE"
+    # 용량 숫자가 인용문에 없으면 탈락
+    assert one(attr="capacity_kw", op=">=", value="30", unit="kW",
+               quote="실외기는 XY-K800AB(냉방능력 28.0 kW 이상)").hold_code == "AI_NO_EVIDENCE"
+
+
+# ---- pair_key, 엔진 흐름 (교차 확인 끔: 확인 모델 None) ----
+
+def test_pair_key_and_single_model_flow():
+    c = one()
+    assert MODULE.pair_key(c) == "2. 1)|outdoor_unit|model|="
+    t = task()
+    res = run_task(MODULE, t, lambda _t, m: {"task": "SPEC_RULES", "rules": [rule()]}, "claude-haiku-5-5", None)
+    assert len(res) == 1 and res[0].status == "PENDING" and res[0].agreed is None
+
+
+def test_duplicate_key_held():
+    two = [rule(value="XY-K800AB"), rule(value="XY-K800AB", quote="XY-K800AB")]
+    res = run_task(MODULE, task(), lambda _t, m: {"task": "SPEC_RULES", "rules": two}, "claude-haiku-5-5", None)
+    assert all(r.hold_code == "AI_OUT_OF_DOMAIN" for r in res)
+
+
+# ---- 프롬프트 예 ----
+
+def _clauses(block: str) -> dict[str, str]:
+    out, no = {}, None
+    for line in block.splitlines():
+        if m := re.fullmatch(r"\[\[(.+)\]\]", line.strip()):
+            no = m.group(1)
+            out[no] = ""
+        elif no:
+            out[no] += line + "\n"
+    return out
+
+
+def test_prompt_example_passes_checks():
+    """프롬프트 예 출력이 시연 G2, G3를 모두 통과해야 한다 (보류될 답을 가르치지 않게)."""
+    blocks = re.findall(r"```(?:json)?\n(.*?)```", MODULE.system_prompt, re.S)
+    src, out = _clauses(blocks[0]), json.loads(blocks[1])
+    assert {r["attribute"] for r in out["rules"]} == set(checks.STANDARD_ATTRIBUTES)
+    for r in out["rules"]:
+        assert checks.check_standard_quote(r["quote"], src[r["clause_no"]], r["attribute"], r["value"],
+                                           r["unit"], r["item"]) is None, r
+        assert checks.check_standard(r["item"], r["attribute"], r["operator"], r["value"], r["unit"]) is None, r
+
+
+# ---- prepare: 텍스트 PDF만 ----
+
+def _pdf(tmp_path):
+    return write_pdf(tmp_path / "spec.pdf", [["1. Unit", "1) outdoor unit XY-K800AB", "2. Pipe", "1) reuse existing pipe"]])
+
+
+def _check_tasks(tasks, ctx, doc):
+    """작업마다 역할과 입력 조각이 있고 시스템 프롬프트를 더한 입력이 한도 안이며 키가 겹치지 않는다.
+    같은 문서로 다시 만들면 같은 작업이 나온다(G6)."""
+    keys = [t.target_key for t in tasks]
+    assert tasks and len(keys) == len(set(keys))
+    limit = ctx.limits().max_prompt_tokens
+    for t in tasks:
+        assert t.role == MODULE.role and t.parts and all(p.kind == "text" and p.text for p in t.parts)
+        assert ctx.count_tokens(MODULE.system_prompt) + sum(ctx.count_tokens(p.text) for p in t.parts) <= limit
+    assert [t.model_dump() for t in tasks] == [t.model_dump() for t in MODULE.prepare(ctx, doc)]
+
+
+def _check_module(ctx, docs, handled=True):
+    """엔진이 이 모듈을 L3로 등록한다. handled면 문서마다 대상 역할이고 작업이 계약을 지키며, 아니면 대상 밖 역할이다."""
+    assert type(registry.discover()["L3"]) is type(MODULE)
+    for doc in docs:
+        assert (doc.role in MODULE.document_roles) is handled
+        if handled:
+            _check_tasks(MODULE.prepare(ctx, doc), ctx, doc)
+
+
+def test_prepare_pdf_only(tmp_path):
+    f = _pdf(tmp_path)
+    ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits())
+    doc = DocumentRef(id=DOC, role="SPEC", file_name=f.name, extension="pdf", revision_label=None)
+    tasks = MODULE.prepare(ctx, doc)
+    assert tasks and tasks[0].source.kind == "PDF" and {"page", "clause_no", "chunk"} <= set(tasks[0].source.location)
+    _check_tasks(tasks, ctx, doc)
+    hwp = DocumentRef(id=DOC, role="SPEC", file_name="spec.hwp", extension="hwp", revision_label=None)
+    with pytest.raises(RoleInputError) as e:
+        MODULE.prepare(FakeContext(paths={DOC: f}), hwp)
+    assert e.value.code == "UNSUPPORTED_FORMAT"
+
+
+def test_conformance_p0(tmp_path):
+    f = _pdf(tmp_path)
+    ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits())
+    doc = DocumentRef(id=DOC, role="NOTICE", file_name=f.name, extension="pdf", revision_label=None)
+    _check_module(ctx, [doc])
+
+
+# ---- 2026-11-30 수정 요청 회귀 (1-1 ~ 1-5, 2-2) ----
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "NaN", "-28", "0", "0.0"])
+def test_to_kw_rejects_nonfinite_nonpositive(value):                         # 1-1
+    kw, why = checks.to_kw(value, "kW")
+    assert kw is None and why
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-28", "0"])
+def test_capacity_bad_values_never_pending(value):                            # 1-1: G2, G3 어느 쪽이든 보류
+    q = "실외기는 XY-K800AB(냉방능력 28.0 kW 이상)"
+    c = one(attr="capacity_kw", op=">=", value=value, unit="kW", quote=q)
+    assert c.hold_code in ("AI_NO_EVIDENCE", "AI_OUT_OF_DOMAIN")
+    assert checks.check_standard_quote(q, SRC["2. 1)"], "capacity_kw", "nan") is not None   # 숫자 없는 값은 G2도 막음
+
+
+@pytest.mark.parametrize("unit", ["KCAL/H", "KCAL/HR", "Kcal/hr", "kcal/h", "kcal / h"])
+def test_kcal_unit_variants(unit):                                            # 1-4
+    assert checks.to_kw("20000", unit) == (23.26, None)
+
+
+def test_kcal_variant_postprocess():                                          # 1-4, 선행 수정 1-1: 인용문에 실제 kcal/hr
+    for unit in ("KCAL/HR", "kcal/hr", "Kcal/h"):
+        c = one(no="2. 5)", item="indoor_unit", attr="capacity_kw", op="<=", value="9,000", unit=unit,
+                quote="실내기 1대의 냉방능력은 9,000 kcal/hr 이하로 한다")
+        assert c.hold_code is None and (c.value["value"], c.value["unit"]) == (10.467, "kW"), unit
+
+
+@pytest.mark.parametrize("value,quote", [
+    ("XY-K800", "실외기는 XY-K800AB(냉방능력 28.0 kW 이상)"),                  # 뒤에 영숫자가 붙음
+    ("Y-K800AB", "실외기는 XY-K800AB(냉방능력 28.0 kW 이상)"),                 # 앞에 영숫자가 붙음
+    ("", "실외기는 XY-K800AB(냉방능력 28.0 kW 이상)"),                          # 빈 값
+    (",", "실외기는 XY-K800AB(냉방능력 28.0 kW 이상)"),                         # 쉼표만
+    (" , ", "실외기는 XY-K800AB(냉방능력 28.0 kW 이상)"),
+])
+def test_model_partial_and_empty_blocked(value, quote):                       # 1-2
+    assert one(value=value, quote=quote).hold_code in ("AI_NO_EVIDENCE", "AI_OUT_OF_DOMAIN")
+    assert checks.check_standard_quote(quote, SRC["2. 1)"], "model", value) is not None
+
+
+def test_model_boundary_allows_korean_paren_space():                          # 1-2: 한글, 괄호, 공백 경계는 통과
+    assert one(value="XY-K800AB").hold_code is None                           # 뒤가 '('
+    src = {"9.": "9. 실외기 XY-K800AB형 2대, 실내기 XY-C120A 3대"}
+    assert checks.check_standard_quote("실외기 XY-K800AB형 2대", src["9."], "model", "XY-K800AB") is None   # 뒤가 한글
+    assert checks.check_standard_quote("실내기 XY-C120A 3대", src["9."], "model", "XY-C120A") is None       # 뒤가 공백+숫자
+
+
+def _table_examples():
+    rows = re.findall(r"^\| `(REUSE_PIPE|REPLACE_AFTER_DEMO|REUSE_ROUTE|NEW_ROUTE)` \|[^|]*\| \"([^\"]+)\" \|",
+                      MODULE.system_prompt, re.M)
+    return rows
+
+
+def test_prompt_piping_mode_table_has_all_four():                             # 1-3
+    assert sorted(code for code, _ in _table_examples()) == sorted(checks.PIPING_MODES)
+
+
+@pytest.mark.parametrize("code,example", _table_examples())
+def test_prompt_piping_mode_table_examples_pass(code, example):               # 1-3: 표의 4종 예시 문장 전부
+    assert checks.check_standard_quote(example, example, "piping_mode", code) is None
+    assert checks.check_standard("piping", "piping_mode", "=", code, "") is None
+
+
+def test_resolve_clause_uses_strict_norm_in_p0():                             # 1-5
+    """공백만 다른 '#2' 중복 조항: g2_norm(공백 전부 제거)이면 모델이 든 조항에 머물러 G2(D-021)가 거짓 탈락,
+    p0는 g2_strict로 찾아 quote가 실제로 있는 '#2'로 옮긴다."""
+    src = {"1. 2)": "2) 실외기 모델은 XY-K800AB 로 한다.", "1. 2)#2": "2) 실외기 모델은XY-K800AB로 한다."}
+    t = AITask(role="L3", target_key=f"spec:{DOC}:0", parts=[Part(kind="text", text="…")],
+               source=Evidence(kind="PDF", document_id=DOC, location={"clause_no": "1. 2)", "chunk": 0, "page": 1}),
+               affects_output=True,
+               private={"kind": "PDF", "document_id": str(DOC), "chunk": 0, "clauses": src,
+                        "pages": {k: [1] for k in src}, "owned": list(src), "image_pages": []})
+    r = rule(no="1. 2)", value="XY-K800AB", quote="실외기 모델은XY-K800AB로 한다")
+    c = MODULE.postprocess(t, {"task": "SPEC_RULES", "rules": [r]})[0]
+    assert c.hold_code is None and c.evidence[0].location["clause_no"] == "1. 2)#2"
+    # 공백을 모두 지우는 정규화로 맞추면 '1. 2)'에 머문다 (G2와 다른 정규화를 쓰던 때의 동작)
+    assert type(MODULE).resolve_clause("1. 2)", "1. 2)", r["quote"], t.private, checks.squash) == "1. 2)"
+    assert type(MODULE).resolve_clause("1. 2)", "1. 2)", r["quote"], t.private, checks.g2_strict) == "1. 2)#2"
+
+
+def test_candidate_without_note_field(monkeypatch):                           # 2-2: 정식 계약에 note가 없어도 동작
+    from pydantic import BaseModel, ConfigDict
+    from worker.roles.contract import Evidence as Ev
+    from worker.roles.l3_spec import module as M
+
+    class StrictCandidate(BaseModel):                                         # 설계서 11.4 Candidate 4필드, 남는 필드 금지
+        model_config = ConfigDict(extra="forbid")
+        value: dict
+        raw: dict
+        evidence: list[Ev]
+        hold_code: str | None = None
+
+    monkeypatch.setattr(M, "Candidate", StrictCandidate)
+    monkeypatch.setattr(M, "HAS_NOTE", "note" in StrictCandidate.model_fields)
+    ok, bad = MODULE.postprocess(task(), {"task": "SPEC_RULES", "rules": [rule(), rule(value="XY-K900AB")]})
+    assert isinstance(ok, StrictCandidate) and ok.hold_code is None and bad.hold_code == "AI_NO_EVIDENCE"
+    assert not hasattr(ok, "note")
+
+
+# ---- 2026-11-30 R2R3 1단계 선행 수정 회귀 (1-1 ~ 1-6) ----
+
+W_QUOTE = "실내기 1대의 냉방능력은 9,000 W 이하로 한다"
+
+
+@pytest.mark.parametrize("unit", ["kW", "KCAL/HR", "kcal/h"])
+def test_capacity_unit_not_in_quote_blocked(unit):                            # 1-1: 9,000 W를 다른 단위로
+    c = one(no="2. 3)", item="indoor_unit", attr="capacity_kw", op="<=", value="9,000", unit=unit, quote=W_QUOTE)
+    assert c.hold_code == "AI_NO_EVIDENCE"
+    assert "단위" in checks.check_standard_quote(W_QUOTE, SRC["2. 3)"], "capacity_kw", "9,000", unit)
+
+
+def test_capacity_unit_letter_boundary():                                     # 1-1: 끝 글자 부분 일치 금지
+    q = "실외기는 XY-K800AB(냉방능력 28.0 kW 이상)"
+    assert one(attr="capacity_kw", op=">=", value="28.0", unit="W", quote=q).hold_code == "AI_NO_EVIDENCE"
+    assert one(attr="capacity_kw", op=">=", value="28.0", unit="kW", quote=q).hold_code is None
+    assert checks.check_standard_quote(W_QUOTE, W_QUOTE, "capacity_kw", "9,000", "W") is None
+    assert checks.check_standard_quote("용량 9 kWh", "용량 9 kWh", "capacity_kw", "9", "kW") is not None
+
+
+def test_capacity_unit_variants_in_quote():                                   # 1-1: ㎾, 'kcal / h', 대소문자
+    q = "실외기 냉방능력은 28 ㎾ 이상"
+    c = one(no="2. 6)", attr="capacity_kw", op=">=", value="28", unit="kW", quote=q)
+    assert c.hold_code is None and (c.value["value"], c.value["unit"]) == (28.0, "kW")
+    q2 = "난방능력은 20,000 kcal / h 이상"
+    for unit in ("kcal/h", "KCAL/HR", "kcal / h"):
+        assert checks.check_standard_quote(q2, SRC["2. 6)"], "capacity_kw", "20,000", unit) is None, unit
+    assert checks.check_standard_quote(q, SRC["2. 6)"], "capacity_kw", "28", "KW") is None
+    assert checks.check_standard_quote(q, SRC["2. 6)"], "capacity_kw", "28", "") is None    # 단위 빈칸은 G3가 본다
+
+
+@pytest.mark.parametrize("unit,kw", [("KW", 28.0), ("kw", 28.0), ("kW", 28.0), ("w", 0.028), ("W", 0.028),
+                                     ("㎾", 28.0)])
+def test_to_kw_case_insensitive_units(unit, kw):                              # 1-2
+    assert checks.to_kw("28", unit) == (kw, None)
+    assert checks.check_standard("outdoor_unit", "capacity_kw", ">=", "28", unit) is None
+
+
+@pytest.mark.parametrize("value", ["XY-K800AB1", "XY-K800AB 1"])
+def test_model_trailing_quantity_blocked(value):                              # 1-3: 뒤따르는 수량이 붙음
+    q = "모델: XY-K800AB 1대"
+    assert checks.check_standard_quote(q, SRC["4. 1)"], "model", value) is not None
+    assert one(no="4. 1)", value=value, quote=q).hold_code == "AI_NO_EVIDENCE"
+
+
+@pytest.mark.parametrize("value", ["AB100", "AB 100"])
+def test_model_spaced_number_blocked(value):                                  # 1-3
+    assert one(no="4. 1)", value=value, quote="실외기 AB 100 대").hold_code == "AI_NO_EVIDENCE"
+
+
+def test_model_with_own_space_still_passes():                                 # 1-3: 모델명 자체 공백만 허용
+    q = "실내기 XY-K800 AB 2대"
+    c = one(no="4. 1)", item="indoor_unit", value="XY-K800 AB", quote=q)
+    assert c.hold_code is None and c.value["value"] == "XYK800AB"
+    assert one(no="4. 1)", item="indoor_unit", value="XY-K800AB", quote=q).hold_code == "AI_NO_EVIDENCE"
+    assert one(value="xy-k800 ab", quote="실외기는 XY-K800AB(냉방능력 28.0 kW 이상)").hold_code is None
+    c = one(no="2. 2)", item="indoor_unit", value="XY-C120A, XY-C090B", quote="실내기 모델: XY-C120A, XY-C090B")
+    assert c.hold_code is None and c.value["value"] == "XYC090B,XYC120A"
+
+
+@pytest.mark.parametrize("value", ["XY-K800AB,", ",XY-K800AB", "XY-K800AB,,XY-C120A"])
+def test_model_empty_comma_items_held(value):                                 # 1-4
+    q = "실외기는 XY-K800AB, 실내기는 XY-C120A"
+    c = one(no="2. 7)", value=value, quote=q)
+    assert c.hold_code == "AI_OUT_OF_DOMAIN"                                    # G2는 통과, G3가 빈 항목을 막음
+    v = c.value["value"]
+    assert not v.startswith(",") and not v.endswith(",") and ",," not in v      # 저장 값도 오염되지 않음
+    assert "빈 쉼표" in checks.check_standard("outdoor_unit", "model", "=", value, "")
+
+
+def test_capacity_invalid_operator_held():                                    # 1-5
+    assert "연산자" in checks.check_standard("outdoor_unit", "capacity_kw", "INVALID_OP", "28.0", "kW")
+    for op in checks.OPERATORS:
+        assert checks.check_standard("outdoor_unit", "capacity_kw", op, "28.0", "kW") is None
+
+
+@pytest.mark.parametrize("no,code,quote", [
+    ("3. 5)", "REPLACE_AFTER_DEMO", "기존 배관 해체 후 신설한다"),
+    ("3. 6)", "REUSE_ROUTE", "기존 배관 루트로 신규 포설한다"),
+    ("3. 7)", "REUSE_PIPE", "기존 배관 존치"),
+    ("3. 3)", "REUSE_PIPE", "기존 Ø15.88 냉매배관을 그대로 사용한다"),
+])
+def test_piping_mode_g2_is_d021_substring_only(no, code, quote):            # 확정 결정 3-2: 근거 낱말 검사 없음
+    c = one(no=no, item="piping", attr="piping_mode", value=code, quote=quote)
+    assert c.hold_code is None and c.value["value"] == code
+    assert checks.check_standard_quote(quote, SRC[no], "piping_mode", code) is None
+
+
+def test_piping_mode_quote_must_still_be_in_source():
+    c = one(no="3. 5)", item="piping", attr="piping_mode", value="REPLACE_AFTER_DEMO", quote="기존 배관을 모두 걷어 낸다")
+    assert c.hold_code == "AI_NO_EVIDENCE"                                      # D-021 부분 문자열은 그대로 본다
+
+
+# ---- 공통 회귀 (자유형 설정 시험에서 옮김: PDF, 시연 모듈 기준) ----
+
+def test_pdf_evidence_has_page():
+    c = one()
+    assert c.evidence[0].kind == "PDF" and c.evidence[0].location == {"clause_no": "2. 1)", "chunk": 0, "page": 3}
+
+
+def tree_task():
+    clauses = {"3.": "3. 장비\n가. 실외기 모델은 XY-K800AB로 한다.\n나. 실내기 모델은 XY-C120A로 한다.",
+               "3. 가.": "가. 실외기 모델은 XY-K800AB로 한다.", "3. 나.": "나. 실내기 모델은 XY-C120A로 한다.",
+               "□2 ①": "① 첫째 항목", "□2 ①#2": "① 실외기 모델은 XY-C090B로 한다"}
+    tree = {"3.": {"own": "3. 장비", "children": ["3. 가.", "3. 나."], "pages": [5]},
+            "3. 가.": {"own": clauses["3. 가."], "children": [], "pages": [5]},
+            "3. 나.": {"own": clauses["3. 나."], "children": [], "pages": [6]},
+            "□2 ①": {"own": clauses["□2 ①"], "children": [], "pages": [7]},
+            "□2 ①#2": {"own": clauses["□2 ①#2"], "children": [], "pages": [8]}}
+    t = task()
+    t.private.update({"clauses": clauses, "tree": tree, "pages": {k: v["pages"] for k, v in tree.items()}})
+    return t
+
+
+def _post(t, r):
+    return MODULE.postprocess(t, {"task": "SPEC_RULES", "rules": [r]})[0]
+
+
+def test_clause_descends_to_lowest_and_fixes_dup_suffix():
+    t = tree_task()
+    c = _post(t, rule(no="3.", value="XY-K800AB", quote="실외기 모델은 XY-K800AB로 한다"))
+    assert c.hold_code is None and c.evidence[0].location["clause_no"] == "3. 가." and c.evidence[0].location["page"] == 5
+    c = _post(t, rule(no="3.", value="XY-K800AB", quote="3. 장비"))
+    assert c.evidence[0].location["clause_no"] == "3."                          # 자기 본문에 있으면 그대로
+    c = _post(t, rule(no="□2 ①", value="XY-C090B", quote="실외기 모델은 XY-C090B로 한다"))
+    assert c.hold_code is None and c.evidence[0].location["clause_no"] == "□2 ①#2"
+    c = _post(t, rule(no="3. 나.", value="XY-K800AB", quote="실외기 모델은 XY-K800AB로 한다"))
+    assert c.hold_code == "AI_NO_EVIDENCE"                                       # 형제 조항으로는 옮기지 않음
+
+
+def test_clause_descends_into_child_outside_chunk():                       # 회귀 R-07
+    t = tree_task()
+    t.private["clauses"] = {"3.": t.private["clauses"]["3."]}                  # 하위는 다른 묶음
+    c = _post(t, rule(no="3.", value="XY-K800AB", quote="실외기 모델은 XY-K800AB로 한다"))
+    assert c.hold_code is None and c.evidence[0].location["clause_no"] == "3. 가."
+
+
+def test_blocks_split_overlong_line_without_loss():                          # 회귀 R-11
+    cdoc = split_clauses(SpecText(kind="PDF", lines=[Line("1. Long"), Line("x" * 300)]))
+    ctx = FakeContext(paths={})
+    blocks = MODULE._blocks(cdoc, ctx, 80)
+    assert len(blocks) > 1 and all(ctx.count_tokens(t) <= 80 for _, t, _ in blocks)
+    assert "".join(t for _, t, _ in blocks).count("x") == 300                    # 잘려 나간 글자 없음
+    assert [first for _, _, first in blocks].count(True) == 1
+
+
+def _ctx(path, role="SPEC", **lim):
+    doc = DocumentRef(id=DOC, role=role, file_name=path.name, extension=path.suffix.lstrip("."), revision_label=None)
+    return FakeContext(paths={DOC: path}, role_limits=RoleLimits(**lim)), doc
+
+
+def test_prepare_chunks_and_private(tmp_path):
+    pages = [["cover"], ["1. Pipe", "1) support 1 m line", "2) drain 1/50"], ["2. Wire", "1) cable 50 mm", "- 3 -"]]
+    ctx, doc = _ctx(write_pdf(tmp_path / "spec.pdf", pages), chunk_tokens=70)
+    tasks = MODULE.prepare(ctx, doc)
+    assert [t.target_key for t in tasks] == [f"spec:{DOC}:{i}" for i in range(len(tasks))] and len(tasks) >= 2
+    first = tasks[0]
+    assert first.parts[0].text.startswith("아래 조항에서 조건을 뽑는다. (묶음 1/")
+    assert "[[1.]]" in first.parts[0].text and first.source.kind == "PDF" and first.source.location["page"] == 2
+    assert "2) drain 1/50" in first.private["clauses"]["1."]                     # 상위 조항 원문에 하위 포함
+    all_owned = [no for t in tasks for no in t.private["owned"]]
+    assert sorted(all_owned) == sorted({"1.", "1. 1)", "1. 2)", "2.", "2. 1)"})  # 조항마다 한 묶음이 맡음
+    _check_tasks(tasks, ctx, doc)
+
+
+def test_prepare_splits_long_clause(tmp_path):
+    lines = ["1. Long"] + [f"line {i:02d} xxxxxxxxxx" for i in range(30)]
+    ctx, doc = _ctx(write_pdf(tmp_path / "spec.pdf", [lines]), chunk_tokens=120)
+    tasks = MODULE.prepare(ctx, doc)
+    assert len(tasks) > 1 and "[[1.]] (이어짐)" in tasks[1].parts[0].text
+    assert tasks[0].private["owned"] == ["1."] and tasks[1].private["owned"] == []
+    assert all(ctx.count_tokens(t.parts[0].text) <= 120 for t in tasks)          # 머리말 포함 한도 안
+
+
+def test_prepare_errors(tmp_path):
+    ctx, doc = _ctx(write_pdf(tmp_path / "spec.pdf", [["no clause numbers here", "just text"]]))
+    with pytest.raises(RoleInputError) as e:
+        MODULE.prepare(ctx, doc)
+    assert e.value.code == "EMPTY"
+    for ext in ("hwp", "hwpx"):
+        hwp = DocumentRef(id=DOC, role="SPEC", file_name=f"spec.{ext}", extension=ext, revision_label=None)
+        with pytest.raises(RoleInputError) as e:
+            MODULE.prepare(ctx, hwp)
+        assert e.value.code == "UNSUPPORTED_FORMAT"
+
+
+def test_module_conformance(tmp_path):
+    ctx, doc = _ctx(write_pdf(tmp_path / "spec.pdf", [["1. Pipe", "1) support 1.5 m"]]))
+    _check_module(ctx, [doc])
+
+
+def test_notice_document_same_path(tmp_path):
+    """L3는 공고문(NOTICE)도 받는다. 읽기와 조항 나누기는 시방서와 같다."""
+    f = write_pdf(tmp_path / "spec.pdf", [["1. Pipe", "1) support 1.5 m"]])
+    ctx, spec = _ctx(f)
+    _, notice = _ctx(f, role="NOTICE")
+    a, b = MODULE.prepare(ctx, spec), MODULE.prepare(ctx, notice)
+    assert [t.model_dump() for t in a] == [t.model_dump() for t in b]
+    _check_module(ctx, [notice])
+    drawing = DocumentRef(id=DOC, role="DRAWING", file_name="a.dwg", extension="dwg", revision_label=None)
+    _check_module(ctx, [drawing], handled=False)   # 대상 밖 문서는 엔진이 넘기지 않음
