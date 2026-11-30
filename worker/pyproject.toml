@@ -5,6 +5,7 @@ description = "Let's LATS 워커: 도면 판독, 문서 대조, AI 역할, SHD �
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "jsonschema>=4.26.0",
+    "openpyxl>=3.1.5,<4",
     "pydantic>=2.14.4",
     "pypdf>=6.21.4,<7",
 ]
@@ -25,5 +26,4 @@ dev = [
 eval = [
     "anthropic>=2.14.0",
     "openai>=3.60.0",
-    "openpyxl>=3.1.5",
 ]
