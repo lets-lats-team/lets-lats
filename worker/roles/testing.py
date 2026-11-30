@@ -1,0 +1,53 @@
+"""역할 모듈 시험에 쓰는 가짜 RoleContext. DB와 S3 없이 로컬 파일로 prepare를 돌린다."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from worker.roles.contract import LAYER_TEXT_SAMPLES_MAX, RoleLimits
+
+
+def _check_layers(layers: list[dict]) -> list[dict]:
+    """L1 레이어 요약은 계약 형태(name, entityCounts, textSamples 최대 10개)만 받는다."""
+    for i, layer in enumerate(layers):
+        missing = {"name", "entityCounts", "textSamples"} - set(layer)
+        if missing:
+            raise ValueError(f"layers[{i}]에 {sorted(missing)} 키가 없다")
+        if not isinstance(layer["entityCounts"], dict) or not isinstance(layer["textSamples"], list):
+            raise ValueError(f"layers[{i}]의 entityCounts는 객체, textSamples는 목록이어야 한다")
+        if not isinstance(layer["name"], str) or not all(isinstance(t, str) for t in layer["textSamples"]):
+            raise ValueError(f"layers[{i}]의 name과 textSamples는 문자열이어야 한다")
+        if not all(isinstance(k, str) and type(v) is int and v >= 0 for k, v in layer["entityCounts"].items()):
+            raise ValueError(f"layers[{i}]의 entityCounts는 개체 종류별 0 이상 정수여야 한다")
+        if len(layer["textSamples"]) > LAYER_TEXT_SAMPLES_MAX:
+            raise ValueError(f"layers[{i}]의 textSamples는 {LAYER_TEXT_SAMPLES_MAX}개까지다")
+    return layers
+
+
+class FakeContext:
+    def __init__(self, paths: dict[UUID, Path] | None = None, role_limits: RoleLimits | None = None,
+                 layers: list[dict] | None = None):
+        self.analysis_id = uuid4()
+        self.paths = paths or {}
+        self.role_limits = role_limits or RoleLimits()
+        self.layers = _check_layers(layers or [])
+        self.images: dict[str, bytes] = {}
+
+    def document_path(self, document_id: UUID) -> Path:
+        return self.paths[document_id]
+
+    def limits(self) -> RoleLimits:
+        return self.role_limits
+
+    def count_tokens(self, text: str) -> int:
+        # shortcut: 글자 4개를 토큰 1개로 어림한다. 실제 토큰 수는 게이트웨이(M2A)가 공급사 기준으로 센다
+        return (len(text) + 3) // 4
+
+    def put_image(self, png: bytes, name: str) -> str:
+        key = f"analysis/{self.analysis_id}/crops/{hashlib.sha256(png).hexdigest()[:16]}-{name}"
+        self.images[key] = png
+        return key
+
+    def layer_summary(self) -> list[dict]:
+        return self.layers
