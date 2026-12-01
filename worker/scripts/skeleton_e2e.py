@@ -1,15 +1,19 @@
 """골격 경로 시험 (개발 계획 v1.0 7장 MS). HTTP만 써서 업로드부터 `.shd` 내려받기까지 한 번 돈다.
 
 실행(저장소 루트): uv run --directory worker python scripts/skeleton_e2e.py
-환경 변수: BASE_URL(기본 http://127.0.0.1:8080), LATS_DEMO_DWG(있으면 그 도면이고 없으면 합성 DXF), WAIT_SECONDS(기본 120)
+환경 변수: BASE_URL(기본 http://127.0.0.1:8080), LATSER_SIGNUP_CODE(API와 같은 가입 코드, 필수),
+LATS_DEMO_DWG(있으면 그 도면이고 없으면 합성 DXF), WAIT_SECONDS(기본 120), SAVE_DIR(있으면 받은 .shd를 그 폴더에 저장)
+로그인(PR 8): 실행마다 새 아이디로 가입하고 로그인한 뒤 세션 쿠키와 X-XSRF-TOKEN 헤더로 API를 부른다. S3 주소에는 보내지 않는다.
 호스트에서 실행한다. 서명 주소가 브라우저 기준 주소(로컬 http://localhost:9000)로 나오기 때문이다.
 """
 import hashlib
+import http.cookiejar
 import json
 import os
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -27,12 +31,37 @@ BASE = os.environ.get("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
 WAIT = float(os.environ.get("WAIT_SECONDS", "120"))
 
 
+COOKIES = http.cookiejar.CookieJar()
+API = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(COOKIES))   # API 요청만 쿠키를 쓴다
+
+
 def call(method: str, url: str, body: dict | None = None, timeout: float = 30) -> dict:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(BASE + url, data=data, method=method,
-                                 headers={"Content-Type": "application/json; charset=UTF-8"} if data else {})
-    with urllib.request.urlopen(req, timeout=timeout) as res:
-        return json.loads(res.read())
+    headers = {"Content-Type": "application/json; charset=UTF-8"} if data else {}
+    xsrf = next((c.value for c in COOKIES if c.name == "XSRF-TOKEN"), None)
+    if method != "GET" and xsrf:
+        headers["X-XSRF-TOKEN"] = xsrf
+    req = urllib.request.Request(BASE + url, data=data, method=method, headers=headers)
+    try:
+        with API.open(req, timeout=timeout) as res:
+            raw = res.read()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        # 오류 본문의 code를 보여 준다. 가입 403(SIGNUP_CODE_INVALID)은 API와 스크립트의 가입 코드가 다르다는 뜻이다
+        raise SystemExit(f"실패: {method} {url} → {e.code} {e.read().decode('utf-8', 'replace')[:300]}") from None
+
+
+def log_in() -> None:
+    """가입 코드로 새 아이디를 만들고 로그인한다. 같은 DB에서 여러 번 돌려도 아이디가 겹치지 않는다."""
+    code = os.environ.get("LATSER_SIGNUP_CODE", "")
+    require(len(code) >= 16, "LATSER_SIGNUP_CODE가 없거나 16자 미만")
+    login_id = "e2e-" + uuid.uuid4().hex[:12]
+    password = uuid.uuid4().hex
+    call("POST", "/api/auth/signup", {"signupCode": code, "loginId": login_id, "password": password, "displayName": "골격 시험"})
+    me = call("POST", "/api/auth/login", {"loginId": login_id, "password": password})
+    require(me["loginId"] == login_id, "로그인 응답의 아이디가 다름")
+    require(any(c.name == "SESSION" for c in COOKIES) and any(c.name == "XSRF-TOKEN" for c in COOKIES),
+            "로그인 뒤 SESSION, XSRF-TOKEN 쿠키가 없음")
 
 
 def require(ok: bool, message: str) -> None:
@@ -75,6 +104,7 @@ def main() -> None:
     times = {}
     src, synthetic = drawing()
     print(f"입력: {src.name} ({src.stat().st_size}바이트), 주소: {BASE}")
+    log_in()
     project = call("POST", "/api/projects", {"name": "골격 경로 시험"})["projectId"]
 
     t0 = time.monotonic()                                    # 측정은 업로드 주소 요청부터
@@ -124,6 +154,11 @@ def main() -> None:
     times["업로드부터 내려받기까지"] = time.monotonic() - t0
 
     print(f"READY: {ready['fileName']} {len(data)}바이트, SHA-256 {actual[:16]}… 고정 계통 출력과 같음")
+    if os.environ.get("SAVE_DIR"):                           # LATS에서 열어 볼 때만 파일로 남긴다
+        saved = Path(os.environ["SAVE_DIR"]) / ready["fileName"]
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_bytes(data)
+        print(f"저장: {saved}")
     for name, sec in times.items():
         print(f"  {name}: {sec:.1f}초")
     print("골격 경로 시험 통과")
