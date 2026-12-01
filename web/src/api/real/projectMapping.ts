@@ -1,0 +1,82 @@
+import type { components } from '../generated/openapi';
+import type { AnalysisState, DocumentMeta, DocumentRole, Project } from '../contracts';
+
+/**
+ * A10 · A11 계약 응답(ProjectSummary · ProjectDetail)을 화면이 쓰는 Project로 바꿉니다.
+ * 화면 전체를 생성 타입으로 바꾸는 작업(W2~W4)이 끝나면 이 파일은 지웁니다.
+ */
+type Schemas = components['schemas'];
+type LatestAnalysis = Pick<Schemas['LatestAnalysis'], 'analysisId' | 'createdAt' | 'state' | 'stage' | 'errorCode'>;
+
+export function stageLabel(a: LatestAnalysis | null | undefined, hasDrawing: boolean): string {
+  if (!a) return hasDrawing ? '도면 등록 · 판독 전' : '작성 중';
+  switch (a.state) {
+    case 'QUEUED': return '대기열';
+    case 'RUNNING': return '판독 중';
+    case 'FAILED': return a.errorCode ? `실패 · ${a.errorCode}` : '실패';
+    case 'REVIEW':
+      if (a.stage === 'LAYER_ROLES') return '역할 지정 대기';
+      if (a.errorCode === 'OPTIONAL_DOC_FAILED') return '검토 대기 · 선택 문서 실패';
+      return '검토 대기';
+    default: return '';
+  }
+}
+
+function toDocument(d: Schemas['DocumentSummary']): DocumentMeta {
+  return {
+    documentId: d.documentId,
+    fileName: d.fileName,
+    sizeBytes: d.fileSize,
+    // 계약에는 NOTICE(공고문)가 더 있다. 화면 타입은 W2에서 바꾼다
+    role: d.role as DocumentRole,
+    objectKey: '',
+  };
+}
+
+function base(p: { projectId: string; name: string; externalRef?: string | null; createdAt: string }): Omit<Project, 'state' | 'stageLabel' | 'updatedAt' | 'latestAnalysisId'> {
+  return {
+    projectId: p.projectId,
+    name: p.name,
+    siteKey: p.externalRef ?? '',
+    revision: '',
+    floor: '',
+    scope: '설치',
+    unit: '',
+    aiEnabled: false,
+    drawing: null,
+    documents: [],
+    isDemo: false,
+  };
+}
+
+/** A10 목록 한 줄 */
+export function fromSummary(s: Schemas['ProjectSummary']): Project {
+  const a = s.latestAnalysis ?? null;
+  return {
+    ...base(s),
+    latestAnalysisId: a?.analysisId ?? null,
+    state: (a?.state ?? 'DRAFT') as AnalysisState,
+    stageLabel: stageLabel(a, !!a),
+    updatedAt: a?.createdAt ?? s.createdAt,
+  };
+}
+
+/** A11 상세. 분석은 최근 것이 앞에 오지 않을 수 있어 createdAt으로 고른다 */
+export function fromDetail(d: Schemas['ProjectDetail']): Project {
+  const docs = d.documents.map(toDocument);
+  const drawingSummary = [...d.documents].filter((x) => x.role === 'DRAWING').sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0];
+  const latest = [...d.analyses].sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0] ?? null;
+  const floors = drawingSummary?.scope?.floors ?? [];
+  return {
+    ...base(d),
+    aiEnabled: d.aiEnabled,
+    revision: drawingSummary?.revisionLabel ?? '',
+    floor: floors.join(', '),
+    drawing: drawingSummary ? toDocument(drawingSummary) : null,
+    documents: docs.filter((x) => x.role !== 'DRAWING'),
+    latestAnalysisId: latest?.analysisId ?? null,
+    state: (latest?.state ?? 'DRAFT') as AnalysisState,
+    stageLabel: stageLabel(latest, !!drawingSummary),
+    updatedAt: latest?.createdAt ?? d.createdAt,
+  };
+}

@@ -1,6 +1,41 @@
 /* React 버전에서 추가한 스타일. 색 · 간격은 legacy.css의 디자인 토큰(--brand 등)만 사용합니다. */
 :root {
   --f: "Pretendard", "Noto Sans KR", system-ui, sans-serif;
+
+  /* ---------- 디자인 토큰 (모바일 개선 1단계) ----------
+     브랜드: --brand #A50034 (LG Heritage Red) · --t1 차콜 본문 · --night 차콜 배경 · 흰 바탕
+     기준 폭: 600px 이하 = 휴대폰, 980px 이하 = 태블릿(왼쪽 레일 숨김). CSS 변수는 @media에 못 쓰므로 숫자로 적는다. */
+  --charcoal: #2b2b2b;
+  --charcoal-2: #4a4a4a;
+
+  /* 오류 중심 검토 상태. 색만으로 구분하지 않고 아이콘 · 문구와 함께 쓴다.
+     필수 누락의 빨강은 브랜드 빨강과 비슷하므로 반드시 ⛔ 아이콘과 같이 표시한다. */
+  --tri-missing: var(--err);
+  --tri-missing-t: var(--errt);
+  --tri-review: var(--warn);
+  --tri-review-t: var(--warnt);
+  --tri-candidate: var(--neu); /* AI 정상 후보: 초록을 쓰지 않는다 (검증 완료처럼 보이지 않게) */
+  --tri-candidate-t: var(--neut);
+  --tri-confirmed: var(--ok);
+  --tri-confirmed-t: var(--okt);
+
+  /* 터치 · 웹뷰 */
+  --tap: 44px;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+}
+
+.tri-missing { background: var(--tri-missing-t); color: var(--tri-missing); }
+.tri-review { background: var(--tri-review-t); color: var(--tri-review); }
+.tri-candidate { background: var(--tri-candidate-t); color: var(--tri-candidate); }
+.tri-confirmed { background: var(--tri-confirmed-t); color: var(--tri-confirmed); }
+
+/* 손가락 입력 기기(휴대폰 · 태블릿 · 앱 웹뷰): 누르는 영역 44px 이상, 입력 글자 16px(iOS 확대 방지) */
+@media (pointer: coarse) {
+  html { -webkit-tap-highlight-color: transparent; }
+  .btn.sm, .chip, .backb, .helpb, select { min-height: var(--tap); }
+  .chip { padding-inline: 14px; font-size: 13px; }
+  input, select, textarea { font-size: 16px; }
 }
 
 /* 레이아웃 유틸 */
@@ -410,3 +445,32 @@ button.mcard:active {
 .hero-meta>span>b {
   flex-shrink: 0;
 }
+/* ---------- 내 정보 ---------- */
+.acct-grid { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 960px; }
+.acct-profile { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 20px; }
+.acct-avatar { width: 56px; height: 56px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--tint); color: var(--brand); font-size: 22px; font-weight: 800; }
+.acct-id { display: grid; gap: 2px; flex: 1; }
+.acct-id b { font-size: 18px; }
+.acct-id span { color: var(--t2); font-size: 13px; }
+.acct-h { margin: 0 0 12px; font-size: 15px; font-weight: 800; letter-spacing: -.01em; }
+.acct-list { margin: 0; display: grid; }
+.acct-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.acct-row:first-child { border-top: 0; padding-top: 0; }
+.acct-row dt { color: var(--t2); }
+.acct-row dd { margin: 0; overflow-wrap: anywhere; }
+.acct-row small { color: var(--t2); }
+.acct-code { display: inline-block; word-break: break-all; font-size: 12px; background: var(--sub); padding: 2px 6px; border-radius: 6px; }
+.acct-note { margin: 14px 0 12px; }
+.acct-resume { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; text-decoration: none; min-height: var(--tap); }
+.acct-resume:hover { border-color: var(--brand); color: var(--brand); }
+.acct-resume span:first-child { display: grid; gap: 2px; }
+.acct-resume small { color: var(--t2); font-size: 12px; }
+@media (max-width: 760px) {
+  .acct-grid { grid-template-columns: minmax(0, 1fr); }
+  .acct-row { grid-template-columns: 104px minmax(0, 1fr); }
+}
+/* 랜딩 상단 [내 작업]: 다른 메뉴(섹션 이동)와 구분되는 작업 바로가기 */
+.nav nav a.nav-work { margin-left: 8px; opacity: 1; font-weight: 700; border: 1px solid currentColor; border-color: #ffffff59; }
+.nav.solid nav a.nav-work { border-color: var(--line); color: var(--brand); }
+/* 상단 메뉴에 계정 메뉴가 붙으면서 히어로 안내 꼬리표와 겹치지 않게 아래로 내린다 */
+.hero .cv-tag { top: 112px; }

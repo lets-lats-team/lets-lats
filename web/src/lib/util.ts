@@ -1,5 +1,12 @@
 /** requestId: 네트워크 재전송은 같은 ID, 사용자의 명시적 재실행은 새 ID (설계서 9.3) */
-export const newRequestId = () => 'req_' + Math.random().toString(36).slice(2, 10);
+export function newRequestId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 export const newId = (prefix: string) => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 export const fmtM = (v: number | null | undefined, d = 2) => (v == null ? '—' : `${v.toFixed(d)} m`);

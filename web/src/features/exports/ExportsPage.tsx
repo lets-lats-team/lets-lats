@@ -9,6 +9,7 @@ import { useExportJob } from '../../hooks/queries';
 import { go } from '../../lib/router';
 import { newRequestId, safeStorage } from '../../lib/util';
 import { useUi } from '../../store/uiStore';
+import { useSession } from '../../api/session';
 import { useReviewReady } from '../review/ReviewPage';
 
 const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['SHDX', 'P0 · 실물 확인 전', true], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
@@ -17,7 +18,8 @@ const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {
 
 export function ExportsPage() {
   const { projectId, a, block } = useReviewReady();
-  const { role, setRole, select, notify } = useUi();
+  const { select, notify } = useUi();
+  const role = useSession((s) => s.account?.role ?? 'USER');
   const [fmt, setFmt] = useState<ExportFormat>('SHD');
   const [tv, setTv] = useState('1.9.13.23');
   const [exportId, setExportId] = useState<string | null>(() => (projectId ? lastExport.get()[projectId] ?? null : null));
@@ -53,10 +55,7 @@ export function ExportsPage() {
     select(id);
     go('review', projectId);
   };
-  const download = () => {
-    if (e?.downloadUrl) window.open(e.downloadUrl, '_blank', 'noopener');
-    else notify('Mock 모드라 실제 파일이 없습니다. 연동 시 A07 READY의 서명 GET URL로 다운로드됩니다.');
-  };
+
   const list = missing422 ?? (fmt === 'SHD' || fmt === 'SHDX' ? missing.map((i) => ({ itemId: i.itemId, status: i.status, reason: i.holdReason || '확인 필요' })) : []);
 
   return (
@@ -68,11 +67,7 @@ export function ExportsPage() {
           <p>UI-04 · A06 → A07 폴링 · A07A / A08A / A08 (VERIFIER)</p>
         </div>
         <span className="sp" />
-        <label className="row mut13">역할
-          <select style={{ width: 'auto' }} value={role} onChange={(ev) => setRole(ev.target.value as 'USER' | 'VERIFIER')}>
-            <option value="USER">USER</option><option value="VERIFIER">VERIFIER</option>
-          </select>
-        </label>
+        <span className="mut13">{role === 'VERIFIER' ? '검증 담당' : '일반 사용자'}</span>
       </div>
       <div className="grid2">
         <div className="card pad20 stack16">
@@ -116,7 +111,9 @@ export function ExportsPage() {
                   <dt>SHA-256</dt><dd>{e.sha256 ? e.sha256.slice(0, 12) + '…' : '—'}</dd>
                 </dl>
                 {e.state === 'READY' && e.reviewVersion !== a.reviewVersion && <Info kind="warn" style={{ margin: '12px 0 0' }}>출력 시점 v{e.reviewVersion} · 이후 v{a.reviewVersion}로 수정됨 — 재생성 권장</Info>}
-                <button className="btn b-sec sm" style={{ marginTop: 12, width: '100%' }} disabled={e.state !== 'READY'} onClick={download}><Icon name="i-down" />다운로드 (A07 서명 GET URL)</button>
+                {e.state === 'READY' && e.downloadUrl
+                  ? <a className="btn b-sec sm" href={e.downloadUrl}><Icon name="i-down" />내려받기</a>
+                  : <span className="mut12">{e.state === 'READY' ? '다운로드 파일 없음' : '출력 준비 중'}</span>}
                 {e.isDemo && <div className="mut12" style={{ marginTop: 8 }}>Mock 모드: 실제 SHD 파일은 생성하지 않습니다.</div>}
               </>
             ) : <div className="mut13">분석 상태와 출력 상태(QUEUED · RUNNING · READY · FAILED)는 따로 표시됩니다.</div>}
@@ -135,7 +132,6 @@ export function ExportsPage() {
                 {verifierList.data?.length ? verifierList.data.map((x) => (
                   <div key={x.exportId} className="row fs13"><span className="num" style={{ flex: 1 }}>{x.exportId} · {x.format} · v{x.reviewVersion}</span><Badge s={x.state} /><button className="btn b-ghost sm" style={{ minHeight: 30 }} disabled={x.state !== 'READY'} onClick={() => setVerOpen(x.exportId)}>결과 등록</button></div>
                 )) : <div className="mut12">검증할 SHD/SHDX 출력이 없습니다.</div>}
-                <div className="mut12">권한 판단은 서버가 합니다. 이 화면의 역할 전환은 확인용입니다.</div>
               </div>
             ) : <div className="mut12" style={{ marginTop: 12 }}>검증 등록은 VERIFIER 전용입니다.</div>}
           </div>
