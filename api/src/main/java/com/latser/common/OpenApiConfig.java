@@ -184,7 +184,7 @@ public class OpenApiConfig {
         }
     }
 
-    /** @Size(min=…)만 쓰면 maxItems에 Integer.MAX_VALUE가 들어간다. 상한이 없다는 뜻이므로 지운다. */
+    /** @Size(min=....)만 쓰면 maxItems에 Integer.MAX_VALUE가 들어간다. 상한이 없다는 뜻이므로 지운다. */
     private static void dropUnboundedMaxItems(Schema<?> schema) {
         if (schema.getMaxItems() != null && schema.getMaxItems() == Integer.MAX_VALUE) {
             schema.setMaxItems(null);
