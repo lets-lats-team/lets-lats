@@ -17,6 +17,8 @@ import org.springdoc.core.customizers.PropertyCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,7 +47,8 @@ public class OpenApiConfig {
     OpenAPI latserOpenApi() {
         return new OpenAPI()
                 .info(new Info().title("Let's LATS API").version("0.1.0")
-                        .description("시연 범위 API 계약 첫 판. 인증은 PR 8에서 더한다."))
+                        .description("시연 범위 API 계약. 인증은 세션 쿠키(SESSION)이고 로그인한 뒤의 POST, PATCH는 "
+                                + "XSRF-TOKEN 쿠키 값을 X-XSRF-TOKEN 헤더로 보낸다."))
                 // 실행 환경마다 바뀌는 서버 주소가 openapi.json에 들어가지 않게 고정한다
                 .servers(List.of(new Server().url("/")));
     }
@@ -75,6 +78,12 @@ public class OpenApiConfig {
             // 본문을 받는 연산은 모두 Content-Type이 틀리면 415다
             if (operation.getRequestBody() != null) {
                 codes.add(ErrorCode.UNSUPPORTED_CONTENT_TYPE);
+            }
+            // 로그인이 필요한 상태 변경 요청은 X-XSRF-TOKEN 헤더가 없으면 403이다. 가입과 로그인은 로그인 전이라 빠진다
+            boolean changesState = handlerMethod.hasMethodAnnotation(PostMapping.class)
+                    || handlerMethod.hasMethodAnnotation(PatchMapping.class);
+            if (changesState && codes.contains(ErrorCode.UNAUTHENTICATED)) {
+                codes.add(ErrorCode.CSRF_TOKEN_INVALID);
             }
             Map<Integer, MediaType> byStatus = new LinkedHashMap<>();
             for (ErrorCode code : codes) {

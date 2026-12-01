@@ -1,5 +1,9 @@
 package com.latser.contract;
 
+import com.latser.auth.LoginUser;
+import com.latser.auth.Role;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import java.util.UUID;
 import com.latser.common.Examples;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -16,7 +20,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.hamcrest.Matchers.hasItem;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -301,6 +305,14 @@ class ValidationTest {
                 .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"))
                 .andExpect(jsonPath("$.allowedExtensions[0]").value("dwg"))
                 .andExpect(jsonPath("$.allowedExtensions[1]").value("dxf"));
+    }
+
+    static final LoginUser VERIFIER = new LoginUser(UUID.randomUUID(), "verifier", "검증 담당", Role.VERIFIER);
+
+    /** A08은 검증 담당만 부를 수 있다. 나머지 요청은 기본 사용자(TestcontainersConfiguration)로 보낸다. */
+    private static MockHttpServletRequestBuilder request(HttpMethod method, String url) {
+        MockHttpServletRequestBuilder req = MockMvcRequestBuilders.request(method, url);
+        return url.contains("/lats-checks") ? req.with(authentication(VERIFIER.authentication())) : req;
     }
 
     /** field가 null이면 오류 필드 이름은 보지 않는다(컬렉션 원소 경로 표기는 검증기마다 다르다). */
