@@ -3,6 +3,7 @@ package com.latser.project;
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
 import com.latser.common.NotImplementedException;
+import com.latser.common.Skeleton;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.Valid;
@@ -30,12 +31,18 @@ import static com.latser.common.ErrorCode.VALIDATION_FAILED;
 @RequestMapping("/api/projects")
 class ProjectController {
 
+    private final ProjectRepository projects;
+
+    ProjectController(ProjectRepository projects) {
+        this.projects = projects;
+    }
+
     @Operation(summary = "A01 프로젝트 만들기")
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     @ErrorResponses({VALIDATION_FAILED, UNAUTHENTICATED})
     ProjectCreated createProject(@Valid @RequestBody CreateProjectRequest request) {
-        throw new NotImplementedException();
+        return new ProjectCreated(projects.create(Skeleton.SEED_USER, request));
     }
 
     @Operation(summary = "A10 내 프로젝트 목록")
