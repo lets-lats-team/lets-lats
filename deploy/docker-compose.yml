@@ -29,8 +29,8 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?.env에 MINIO_ROOT_USER가 필요하다}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?.env에 MINIO_ROOT_PASSWORD가 필요하다}
       S3_BUCKET: ${S3_BUCKET:?.env에 S3_BUCKET이 필요하다}
-      # 브라우저가 웹 주소에서 서명 PUT으로 바로 올린다
-      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:8080
+      # 브라우저가 웹 주소에서 서명 PUT으로 바로 올린다. 5173은 웹 개발 서버(vite)다
+      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:8080,http://localhost:5173
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
