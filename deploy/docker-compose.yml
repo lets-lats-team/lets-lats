@@ -1,4 +1,4 @@
-# 로컬 개발 환경: PostgreSQL 17.12와 S3 호환 저장소(MinIO)
+# 로컬 개발 환경: PostgreSQL 17.12, S3 호환 저장소(MinIO), api, worker, web
 # 저장소 루트에서 실행한다:
 #   docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait
 # 이미지는 버전과 digest로 고정한다. PostgreSQL은 17의 최신 마이너 버전을 쓰고 새 마이너가 나오면 올린다.
@@ -29,6 +29,8 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?.env에 MINIO_ROOT_USER가 필요하다}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?.env에 MINIO_ROOT_PASSWORD가 필요하다}
       S3_BUCKET: ${S3_BUCKET:?.env에 S3_BUCKET이 필요하다}
+      # 브라우저가 웹 주소에서 서명 PUT으로 바로 올린다
+      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:8080
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
@@ -45,6 +47,52 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+
+  # 아래 셋은 MS 골격(개발 계획 v1.0). 웹 http://localhost:8080 하나로 화면과 /api/를 같이 쓴다
+  api:
+    build: ../api
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+      S3_REGION: us-east-1
+      # 서명 주소는 브라우저 기준 주소로 만든다. 컨테이너 안 주소(s3:9000)는 브라우저가 모른다
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: ../worker
+    environment:
+      # 값을 이어 붙이지 않고 libpq 환경 변수로 따로 넘긴다(비밀번호에 공백이 있어도 된다)
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+      S3_REGION: us-east-1
+      S3_ENDPOINT: http://s3:9000
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+    # api가 healthy면 Flyway 적용이 끝난 뒤다
+    depends_on:
+      api:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+
+  web:
+    build: ../web
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   db-data:
