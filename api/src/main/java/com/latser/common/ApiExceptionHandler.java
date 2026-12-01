@@ -72,6 +72,11 @@ public class ApiExceptionHandler {
         return validationFailed(List.of(new Problem.FieldError(e.field(), e.getMessage())), request);
     }
 
+    @ExceptionHandler(ApiException.class)
+    ProblemDetail apiError(ApiException e, HttpServletRequest request) {
+        return problem(e.code(), request);
+    }
+
     @ExceptionHandler(NotFoundException.class)
     ProblemDetail notFound(NotFoundException e, HttpServletRequest request) {
         return problem(ErrorCode.NOT_FOUND, request);
@@ -88,7 +93,7 @@ public class ApiExceptionHandler {
         return p;
     }
 
-    static ProblemDetail problem(ErrorCode code, HttpServletRequest request) {
+    public static ProblemDetail problem(ErrorCode code, HttpServletRequest request) {
         ProblemDetail p = ProblemDetail.forStatusAndDetail(code.status(), code.message());
         p.setInstance(URI.create(request.getRequestURI()));
         p.setProperty("code", code.name());
