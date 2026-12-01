@@ -67,6 +67,16 @@ public class ApiExceptionHandler {
         return problem(ErrorCode.UNSUPPORTED_CONTENT_TYPE, request);
     }
 
+    @ExceptionHandler(InvalidRequestException.class)
+    ProblemDetail invalidRequest(InvalidRequestException e, HttpServletRequest request) {
+        return validationFailed(List.of(new Problem.FieldError(e.field(), e.getMessage())), request);
+    }
+
+    @ExceptionHandler(NotFoundException.class)
+    ProblemDetail notFound(NotFoundException e, HttpServletRequest request) {
+        return problem(ErrorCode.NOT_FOUND, request);
+    }
+
     @ExceptionHandler(NotImplementedException.class)
     ProblemDetail notImplemented(NotImplementedException e, HttpServletRequest request) {
         return problem(ErrorCode.NOT_IMPLEMENTED, request);
