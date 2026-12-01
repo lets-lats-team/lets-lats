@@ -2,7 +2,10 @@ package com.latser.analysis;
 
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
+import com.latser.common.NotFoundException;
 import com.latser.common.NotImplementedException;
+import com.latser.common.Scope;
+import com.latser.common.Skeleton;
 import com.latser.review.ReviewStatus;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -18,7 +21,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static com.latser.common.ErrorCode.ANALYSIS_NOT_READY;
@@ -32,13 +40,40 @@ import static com.latser.common.ErrorCode.VALIDATION_FAILED;
 @RestController
 class AnalysisController {
 
+    /** 분석 시도 한도. 계약상 3으로 고정이다 */
+    static final int MAX_ATTEMPTS = 3;
+
+    private final AnalysisRepository analyses;
+    private final JsonMapper json;
+
+    AnalysisController(AnalysisRepository analyses, JsonMapper json) {
+        this.analyses = analyses;
+        this.json = json;
+    }
+
     @Operation(summary = "A03 분석 시작")
     @PostMapping(value = "/api/projects/{projectId}/analyses", consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.ACCEPTED)
     @ErrorResponses({VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT})
     AnalysisAccepted createAnalysis(@Parameter(example = Examples.PROJECT_ID) @PathVariable UUID projectId,
                                     @Valid @RequestBody CreateAnalysisRequest request) {
-        throw new NotImplementedException();
+        var existing = analyses.findByRequest(projectId, request.requestId());
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        List<UUID> documentIds = request.documentIds() == null ? List.of() : request.documentIds();
+        if (!analyses.drawingExists(projectId, request.drawingId()) || !analyses.documentsExist(projectId, documentIds)) {
+            throw new NotFoundException();
+        }
+        // 저장 입력은 A04가 그대로 돌려주므로 계약의 필수 값을 기본값으로 채운다
+        AnalysisInput input = new AnalysisInput(request.drawingId(), documentIds,
+                request.scope() == null ? new Scope(null, null) : request.scope(),
+                request.unit(), request.scale(),
+                request.pipingMode() == null ? PipingMode.NEW_ROUTE : request.pipingMode(),
+                request.floorCount(), request.floorHeightM(), request.layerRoles());
+        analyses.insertIfAbsent(projectId, request.drawingId(), json.writeValueAsString(input),
+                request.requestId(), Skeleton.sha256Hex(json.writeValueAsString(request)));
+        return analyses.findByRequest(projectId, request.requestId()).orElseThrow();
     }
 
     @Operation(summary = "A04 분석 상태와 결과",
@@ -53,7 +88,43 @@ class AnalysisController {
             @Parameter(description = "이전 응답의 nextCursor", example = "eyJpdGVtIjoxMDB9") @RequestParam(required = false) String cursor,
             @Parameter(description = "검토 항목 한 쪽 개수(1~200)", example = "100")
             @RequestParam(defaultValue = "100") @Min(1) @Max(200) int limit) {
-        throw new NotImplementedException();
+        // shortcut: MS 골격은 systemKey, status, cursor, limit을 무시하고 검토 항목과 미리보기를 비운다. PR 13에서 채운다
+        AnalysisRepository.Row row = analyses.find(analysisId).orElseThrow(NotFoundException::new);
+        List<Layer> layers = analyses.layers(analysisId).stream()
+                .map(l -> new Layer(l.name(), json.readValue(l.entityCounts(), COUNTS),
+                        json.readValue(l.textSamples(), TEXTS), l.role() == null ? null : LayerRole.valueOf(l.role()), null))
+                .toList();
+        List<SystemSummary> systems = analyses.systems(analysisId).stream()
+                .map(sys -> summarize(sys.systemKey(), json.readTree(sys.graphJson()).path("root")))
+                .toList();
+        return new AnalysisView(row.id(), row.projectId(), row.state(), row.stage(), row.errorCode(), row.attemptNo(),
+                MAX_ATTEMPTS, row.reviewVersion(), row.compareVersion(), json.readValue(row.inputJson(), AnalysisInput.class),
+                layers, null, systems, List.of(), null, null);
+    }
+
+    private static final TypeReference<Map<String, Integer>> COUNTS = new TypeReference<>() {
+    };
+    private static final TypeReference<List<String>> TEXTS = new TypeReference<>() {
+    };
+
+    /** 계통 스냅샷(worker/export/shd_tree.py 입력 모양)의 노드마다 부모에서 오는 구간이 하나씩 있다 */
+    private static SystemSummary summarize(String systemKey, JsonNode root) {
+        int[] counts = new int[2];
+        count(root, counts);
+        return new SystemSummary(systemKey, null, counts[0], counts[1], List.of(), null, 0, 0, 0);
+    }
+
+    private static void count(JsonNode node, int[] counts) {
+        if (node.isMissingNode() || node.isNull()) {
+            return;
+        }
+        counts[1]++;
+        if ("INDOOR".equals(node.path("type").asString())) {
+            counts[0]++;
+        }
+        for (JsonNode child : node.path("children")) {
+            count(child, counts);
+        }
     }
 
     @Operation(summary = "A04A 미리보기 배경(건축 선)", description = "preview.hasBackground가 false면 부르지 않는다.")

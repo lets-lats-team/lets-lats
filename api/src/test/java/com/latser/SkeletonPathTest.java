@@ -1,0 +1,308 @@
+package com.latser;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * MS 골격 경로(개발 계획 v1.0 7장)의 API 부분. 워커가 할 일(REVIEW 전환, 레이어와 계통 저장, READY)은 SQL로 대신한다.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Import(TestcontainersConfiguration.class)
+class SkeletonPathTest {
+
+    static final JsonMapper JSON = JsonMapper.builder().build();
+    // worker/export/skeleton.py의 고정 계통과 같은 모양: 분기관 2개, 실내기 3대, 구간 5개
+    static final String FIXED_GRAPH = """
+            {"system_name": "Multi V 1", "outdoor": {"model": "RPUW082X9V"},
+             "root": {"type": "BRANCH", "pipe": {"real_m": 13.7, "elbows": 3}, "children": [
+               {"type": "INDOOR", "model": "RNW100PA2S", "pipe": {"real_m": 6.7, "elbows": 2}},
+               {"type": "BRANCH", "pipe": {"real_m": 4.0, "elbows": 1}, "children": [
+                 {"type": "INDOOR", "model": "RNW0721C2S", "pipe": {"real_m": 3.5, "elbows": 0}},
+                 {"type": "INDOOR", "model": "RNW0721C2S", "pipe": {"real_m": 2.25, "elbows": 4}}]}]}}""";
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Test
+    void walksSkeletonPathFromProjectToDownload() throws Exception {
+        String projectId = body(postJson("/api/projects", "{\"name\": \"골격 시험\"}").andExpect(status().isCreated()))
+                .get("projectId").asString();
+
+        String project = "/api/projects/" + projectId;
+        JsonNode ticket = body(postJson(project + "/uploads",
+                "{\"fileName\": \"붙임3_2 도면냉난방설비.DWG\", \"contentType\": \"application/octet-stream\", \"fileSize\": 52428, \"role\": \"DRAWING\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.method").value("PUT"))
+                .andExpect(jsonPath("$.headers.Content-Type").value("application/octet-stream")));
+        String objectKey = ticket.get("objectKey").asString();
+        // 원본 이름(한글, 공백, 대문자 확장자)은 키에 들어가지 않는다
+        assertThat(objectKey).matches("projects/" + projectId + "/uploads/[0-9a-f-]{36}\\.dwg");
+        assertThat(ticket.get("uploadUrl").asString())
+                .startsWith("http://localhost:9000/latser-test/" + objectKey + "?")
+                .contains("X-Amz-Signature=");
+
+        String docRequest = """
+                {"objectKey": "%s", "fileName": "붙임3_2 도면냉난방설비.DWG", "role": "DRAWING", "requestId": "%s"}"""
+                .formatted(objectKey, UUID.randomUUID());
+        String documentId = body(postJson(project + "/documents", docRequest).andExpect(status().isCreated()))
+                .get("documentId").asString();
+        postJson(project + "/documents", docRequest).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.documentId").value(documentId));
+
+        String analysisRequest = "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(documentId, UUID.randomUUID());
+        String analysisId = body(postJson(project + "/analyses", analysisRequest)
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.state").value("QUEUED"))).get("analysisId").asString();
+        postJson(project + "/analyses", analysisRequest).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.analysisId").value(analysisId));
+
+        // 워커 대신: 첫 분석을 끝내고 레이어와 고정 계통을 남긴다
+        UUID aid = UUID.fromString(analysisId);
+        jdbc.update("UPDATE analysis SET state = 'REVIEW', stage = 'LAYER_ROLES', attempt_no = 1 WHERE id = ?", aid);
+        jdbc.update("""
+                INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples)
+                VALUES (?, 'DVM_PIPE', '{"LWPOLYLINE": 125, "TEXT": 3}', '["RNW0721C2S"]')""", aid);
+        jdbc.update("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (?, ?, 'SKELETON-1', ?::jsonb)",
+                UUID.randomUUID(), aid, FIXED_GRAPH);
+
+        mvc.perform(get("/api/analyses/" + analysisId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.analysisId").value(analysisId))
+                .andExpect(jsonPath("$.projectId").value(projectId))
+                .andExpect(jsonPath("$.state").value("REVIEW"))
+                .andExpect(jsonPath("$.stage").value("LAYER_ROLES"))
+                .andExpect(jsonPath("$.attemptNo").value(1))
+                .andExpect(jsonPath("$.maxAttempts").value(3))
+                .andExpect(jsonPath("$.reviewVersion").value(0))
+                .andExpect(jsonPath("$.compareVersion").value(0))
+                .andExpect(jsonPath("$.input.drawingId").value(documentId))
+                .andExpect(jsonPath("$.input.documentIds").isEmpty())
+                .andExpect(jsonPath("$.input.pipingMode").value("NEW_ROUTE"))
+                .andExpect(jsonPath("$.input.scope").isMap())
+                .andExpect(jsonPath("$.layers[0].name").value("DVM_PIPE"))
+                .andExpect(jsonPath("$.layers[0].entityCounts.LWPOLYLINE").value(125))
+                .andExpect(jsonPath("$.layers[0].textSamples[0]").value("RNW0721C2S"))
+                .andExpect(jsonPath("$.systems[0].systemKey").value("SKELETON-1"))
+                .andExpect(jsonPath("$.systems[0].indoorUnitCount").value(3))
+                .andExpect(jsonPath("$.systems[0].segmentCount").value(5))
+                .andExpect(jsonPath("$.systems[0].lengthSummaries").isEmpty())
+                .andExpect(jsonPath("$.systems[0].pendingCount").value(0))
+                .andExpect(jsonPath("$.systems[0].heldCount").value(0))
+                .andExpect(jsonPath("$.systems[0].shdRequiredUnconfirmedCount").value(0))
+                .andExpect(jsonPath("$.reviewItems").isEmpty());
+
+        String exportRequest = """
+                {"format": "SHD", "systemKey": "SKELETON-1", "reviewVersion": 0, "targetVersion": "1.9.14.0", "requestId": "%s"}"""
+                .formatted(UUID.randomUUID());
+        String exportId = body(postJson("/api/analyses/" + analysisId + "/exports", exportRequest)
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.state").value("QUEUED"))).get("exportId").asString();
+        postJson("/api/analyses/" + analysisId + "/exports", exportRequest).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.exportId").value(exportId));
+        assertThat(jdbc.queryForObject("SELECT snapshot_json->'outdoor'->>'model' FROM export_run WHERE id = ?",
+                String.class, UUID.fromString(exportId))).isEqualTo("RPUW082X9V");
+
+        mvc.perform(get("/api/exports/" + exportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.exportId").value(exportId))
+                .andExpect(jsonPath("$.format").value("SHD"))
+                .andExpect(jsonPath("$.reviewVersion").value(0))
+                .andExpect(jsonPath("$.state").value("QUEUED"))
+                .andExpect(jsonPath("$.analysisId").value(analysisId))
+                .andExpect(jsonPath("$.systemKey").value("SKELETON-1"))
+                .andExpect(jsonPath("$.targetVersion").value("1.9.14.0"))
+                .andExpect(jsonPath("$.downloadUrl").doesNotExist())
+                .andExpect(jsonPath("$.latsChecks").isEmpty())
+                .andExpect(jsonPath("$.createdAt").isNotEmpty());
+
+        // 워커 대신: 출력을 끝낸다
+        jdbc.update("UPDATE export_run SET state = 'READY', object_key = ?, checksum_sha256 = 'ab12' WHERE id = ?",
+                "exports/" + exportId + ".shd", UUID.fromString(exportId));
+        JsonNode ready = body(mvc.perform(get("/api/exports/" + exportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("READY"))
+                .andExpect(jsonPath("$.fileName").value("SKELETON-1_v0.shd"))
+                .andExpect(jsonPath("$.sha256").value("ab12"))
+                .andExpect(jsonPath("$.downloadExpiresAt").isNotEmpty()));
+        assertThat(ready.get("downloadUrl").asString())
+                .startsWith("http://localhost:9000/latser-test/exports/" + exportId + ".shd?")
+                .contains("response-content-disposition=attachment", "X-Amz-Signature=");
+    }
+
+    @Test
+    void unknownProjectIsNotFound() throws Exception {
+        postJson("/api/projects/" + UUID.randomUUID() + "/uploads",
+                "{\"fileName\": \"a.dwg\", \"contentType\": \"application/octet-stream\", \"fileSize\": 52428, \"role\": \"DRAWING\"}")
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void unknownDrawingIsNotFound() throws Exception {
+        String projectId = body(postJson("/api/projects", "{\"name\": \"도면 없음\"}")).get("projectId").asString();
+        postJson("/api/projects/" + projectId + "/analyses",
+                "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(UUID.randomUUID(), UUID.randomUUID()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void unknownSystemKeyIsNotFoundAndCsvIsNotImplemented() throws Exception {
+        String analysisId = queuedAnalysis();
+        postJson("/api/analyses/" + analysisId + "/exports", """
+                {"format": "SHD", "systemKey": "NO-SUCH", "reviewVersion": 0, "targetVersion": "1.9.14.0", "requestId": "%s"}"""
+                .formatted(UUID.randomUUID()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+        postJson("/api/analyses/" + analysisId + "/exports", """
+                {"format": "CSV", "systemKey": "SKELETON-1", "reviewVersion": 0, "requestId": "%s"}"""
+                .formatted(UUID.randomUUID()))
+                .andExpect(status().isNotImplemented())
+                .andExpect(jsonPath("$.code").value("NOT_IMPLEMENTED"));
+    }
+
+    @Test
+    void unknownAnalysisAndExportAreNotFound() throws Exception {
+        mvc.perform(get("/api/analyses/" + UUID.randomUUID())).andExpect(status().isNotFound());
+        mvc.perform(get("/api/exports/" + UUID.randomUUID())).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void sameRequestIdAtOnceCreatesOneAnalysis() throws Exception {
+        Uploaded up = uploaded();
+        String request = "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(up.documentId(), UUID.randomUUID());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<MockHttpServletResponse>> calls = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                calls.add(pool.submit(() -> {
+                    start.await();
+                    return postJson(up.project() + "/analyses", request).andReturn().getResponse();
+                }));
+            }
+            start.countDown();
+            Set<String> ids = new HashSet<>();
+            for (Future<MockHttpServletResponse> call : calls) {
+                MockHttpServletResponse response = call.get();
+                assertThat(response.getStatus()).isEqualTo(202);
+                ids.add(JSON.readTree(response.getContentAsString()).get("analysisId").asString());
+            }
+            assertThat(ids).hasSize(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void replayReturnsExistingRowBeforeCheckingNewInput() throws Exception {
+        Uploaded up = uploaded();
+        UUID requestId = UUID.randomUUID();
+        String analysisId = body(postJson(up.project() + "/analyses",
+                "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(up.documentId(), requestId)))
+                .get("analysisId").asString();
+        // 같은 requestId의 재시도는 바뀐 입력을 검사하지 않고 기존 분석을 돌려준다(입력 불일치 409는 PR 10)
+        postJson(up.project() + "/analyses", "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(UUID.randomUUID(), requestId))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.analysisId").value(analysisId));
+    }
+
+    @Test
+    void unknownOptionalDocumentIsNotFound() throws Exception {
+        Uploaded up = uploaded();
+        postJson(up.project() + "/analyses", "{\"drawingId\": \"%s\", \"documentIds\": [\"%s\"], \"requestId\": \"%s\"}"
+                .formatted(up.documentId(), UUID.randomUUID(), UUID.randomUUID()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void documentKeyMustBeThisProjectsUnusedUploadKey() throws Exception {
+        Uploaded first = uploaded();
+        Uploaded other = uploaded();
+        String document = "{\"objectKey\": \"%s\", \"fileName\": \"a.dxf\", \"role\": \"DRAWING\", \"requestId\": \"%s\"}";
+        postJson(first.project() + "/documents", document.formatted(other.objectKey(), UUID.randomUUID()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("objectKey"));
+        postJson(first.project() + "/documents", document.formatted(first.objectKey(), UUID.randomUUID()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("objectKey"));
+    }
+
+    @Test
+    void revisionLabelIsStored() throws Exception {
+        String projectId = body(postJson("/api/projects", "{\"name\": \"개정\"}")).get("projectId").asString();
+        String project = "/api/projects/" + projectId;
+        String key = body(postJson(project + "/uploads",
+                "{\"fileName\": \"a.dxf\", \"contentType\": \"application/dxf\", \"fileSize\": 2048, \"role\": \"DRAWING\"}"))
+                .get("objectKey").asString();
+        String doc = body(postJson(project + "/documents", """
+                {"objectKey": "%s", "fileName": "a.dxf", "role": "DRAWING", "revisionLabel": "2026.08.28", "requestId": "%s"}"""
+                .formatted(key, UUID.randomUUID()))).get("documentId").asString();
+        assertThat(jdbc.queryForObject("SELECT revision_label FROM document WHERE id = ?", String.class, UUID.fromString(doc)))
+                .isEqualTo("2026.08.28");
+    }
+
+    record Uploaded(String project, String objectKey, String documentId) {
+    }
+
+    /** 프로젝트 하나에 도면 하나를 등록한다. objectKey는 그 문서가 쓰고 있다 */
+    private Uploaded uploaded() throws Exception {
+        String projectId = body(postJson("/api/projects", "{\"name\": \"출력\"}")).get("projectId").asString();
+        String project = "/api/projects/" + projectId;
+        String key = body(postJson(project + "/uploads",
+                "{\"fileName\": \"a.dxf\", \"contentType\": \"application/dxf\", \"fileSize\": 2048, \"role\": \"DRAWING\"}"))
+                .get("objectKey").asString();
+        String doc = body(postJson(project + "/documents", """
+                {"objectKey": "%s", "fileName": "a.dxf", "role": "DRAWING", "requestId": "%s"}"""
+                .formatted(key, UUID.randomUUID()))).get("documentId").asString();
+        return new Uploaded(project, key, doc);
+    }
+
+    private String queuedAnalysis() throws Exception {
+        Uploaded up = uploaded();
+        return body(postJson(up.project() + "/analyses",
+                "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(up.documentId(), UUID.randomUUID())))
+                .get("analysisId").asString();
+    }
+
+    private ResultActions postJson(String url, String json) throws Exception {
+        return mvc.perform(post(url).contentType(MediaType.APPLICATION_JSON).content(json));
+    }
+
+    private static JsonNode body(ResultActions result) throws Exception {
+        return JSON.readTree(result.andReturn().getResponse().getContentAsString());
+    }
+}

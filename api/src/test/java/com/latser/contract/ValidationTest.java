@@ -178,13 +178,13 @@ class ValidationTest {
         expectInvalid(HttpMethod.POST, "/api/projects", name, null);
     }
 
-    /** 형변환을 막아도 소수 필드의 정수와 charset이 붙은 JSON은 정상 요청이다. 검증을 통과하면 껍데기의 501이 나온다 */
+    /** 형변환을 막아도 소수 필드의 정수와 charset이 붙은 JSON은 정상 요청이다. 검증을 통과하면 예시 프로젝트가 없어 404가 나온다 */
     @Test
     void integerForDecimalAndJsonWithCharsetAreAccepted() throws Exception {
         ObjectNode body = examples.body("CreateAnalysisRequest");
         body.put("floorHeightM", 3).put("scale", 100);
         mvc.perform(request(HttpMethod.POST, PROJECT + "/analyses").contentType("application/json;charset=UTF-8").content(body.toString()))
-                .andExpect(status().isNotImplemented());
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -265,11 +265,11 @@ class ValidationTest {
         document.put("role", "DRAWING").put("fileName", "book.xls");
         expectUnsupportedFile(PROJECT + "/documents", document);
 
-        // 대문자 확장자는 받는다. 검증을 통과하면 껍데기의 501이 나온다
+        // 대문자 확장자는 받는다. 검증을 통과하면 예시 프로젝트가 없어 404가 나온다
         ObjectNode upper = examples.body("CreateUploadRequest");
         upper.put("role", "DRAWING").put("fileName", "PLAN.DWG");
         mvc.perform(request(HttpMethod.POST, PROJECT + "/uploads").contentType(MediaType.APPLICATION_JSON).content(upper.toString()))
-                .andExpect(status().isNotImplemented());
+                .andExpect(status().isNotFound());
     }
 
     @Test
