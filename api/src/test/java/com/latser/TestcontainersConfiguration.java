@@ -3,6 +3,7 @@ package com.latser;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
+import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -21,5 +22,17 @@ public class TestcontainersConfiguration {
     @ServiceConnection
     PostgreSQLContainer postgres() {
         return new PostgreSQLContainer(POSTGRES);
+    }
+
+    /** 서명 주소만 만들고 S3에는 접속하지 않으므로 가짜 자격 증명으로 충분하다. */
+    @Bean
+    DynamicPropertyRegistrar s3Properties() {
+        return registry -> {
+            registry.add("s3.bucket", () -> "latser-test");
+            registry.add("s3.region", () -> "us-east-1");
+            registry.add("s3.public-endpoint", () -> "http://localhost:9000");
+            registry.add("s3.access-key", () -> "test-access");
+            registry.add("s3.secret-key", () -> "test-secret");
+        };
     }
 }

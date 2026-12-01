@@ -35,10 +35,10 @@ class SchemaMigrationTest {
     JdbcTemplate jdbc;
 
     @Test
-    void v1IsApplied() {
+    void migrationsAreApplied() {
         List<String> applied = jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class);
-        assertThat(applied).containsExactly("1");
+        assertThat(applied).containsExactly("1", "2");
     }
 
     @Test

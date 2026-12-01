@@ -23,7 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** 계약만 있는 엔드포인트는 올바른 예시 요청에 501 NOT_IMPLEMENTED를 돌려준다. */
+/** 계약만 있는 엔드포인트는 올바른 예시 요청에 501 NOT_IMPLEMENTED를 돌려준다. MS 골격에서 구현한 엔드포인트는 SkeletonPathTest가 본다. */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
 @AutoConfigureMockMvc
@@ -45,17 +45,10 @@ class NotImplementedTest {
         String analysis = "/api/analyses/" + Examples.ANALYSIS_ID;
         String export = "/api/exports/" + Examples.EXPORT_ID;
         return Stream.of(
-                Arguments.of("A01", HttpMethod.POST, "/api/projects", "CreateProjectRequest"),
                 Arguments.of("A10", HttpMethod.GET, "/api/projects", null),
                 Arguments.of("A11", HttpMethod.GET, project, null),
-                Arguments.of("A02A", HttpMethod.POST, project + "/uploads", "CreateUploadRequest"),
-                Arguments.of("A02", HttpMethod.POST, project + "/documents", "CreateDocumentRequest"),
-                Arguments.of("A03", HttpMethod.POST, project + "/analyses", "CreateAnalysisRequest"),
-                Arguments.of("A04", HttpMethod.GET, analysis + "?systemKey=" + Examples.SYSTEM_KEY, null),
                 Arguments.of("A04A", HttpMethod.GET, analysis + "/background", null),
                 Arguments.of("A05", HttpMethod.PATCH, analysis + "/reviews", "SaveReviewsRequest"),
-                Arguments.of("A06", HttpMethod.POST, analysis + "/exports", "CreateExportRequest"),
-                Arguments.of("A07", HttpMethod.GET, export, null),
                 Arguments.of("A08", HttpMethod.POST, export + "/lats-checks", "CreateLatsCheckRequest"));
     }
 

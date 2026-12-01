@@ -22,6 +22,9 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1'
 	implementation 'org.springframework.boot:spring-boot-starter-flyway'
+	// S3 서명 주소(A02A, A07). 버전은 BOM 하나로 맞춘다
+	implementation platform('software.amazon.awssdk:bom:2.59.13')
+	implementation 'software.amazon.awssdk:s3'
 	implementation 'org.flywaydb:flyway-database-postgresql'
 	runtimeOnly 'org.postgresql:postgresql'
 	compileOnly 'org.projectlombok:lombok'
