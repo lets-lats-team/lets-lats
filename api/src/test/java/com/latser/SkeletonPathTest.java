@@ -46,8 +46,8 @@ class SkeletonPathTest {
              "root": {"type": "BRANCH", "pipe": {"real_m": 13.7, "elbows": 3}, "children": [
                {"type": "INDOOR", "model": "RNW100PA2S", "pipe": {"real_m": 6.7, "elbows": 2}},
                {"type": "BRANCH", "pipe": {"real_m": 4.0, "elbows": 1}, "children": [
-                 {"type": "INDOOR", "model": "RNW0721C2S", "pipe": {"real_m": 3.5, "elbows": 0}},
-                 {"type": "INDOOR", "model": "RNW0721C2S", "pipe": {"real_m": 2.25, "elbows": 4}}]}]}}""";
+                 {"type": "INDOOR", "model": "RNW072PA2S", "pipe": {"real_m": 3.5, "elbows": 0}},
+                 {"type": "INDOOR", "model": "RNW072PA2S", "pipe": {"real_m": 2.25, "elbows": 4}}]}]}}""";
 
     @Autowired
     MockMvc mvc;
