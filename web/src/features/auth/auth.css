@@ -1,0 +1,220 @@
+/* 로그인 · 가입 · 아이디 찾기 · 비밀번호 재설정
+   색은 legacy.css 토큰만 쓴다: --brand(#A50034) · --night(차콜) · --line · --sub · --t1/--t2 · --err */
+
+.auth-screen {
+  min-height: 100svh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--bg, #fff);
+}
+@media (min-width: 900px) {
+  .auth-screen { grid-template-columns: minmax(360px, 5fr) minmax(0, 7fr); }
+}
+
+/* 왼쪽 브랜드 패널 (PC만) */
+.auth-brand {
+  display: none;
+  position: relative;
+  overflow: hidden;
+  padding: 44px clamp(32px, 4vw, 56px);
+  background: var(--night);
+  color: #fff;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 28px;
+}
+@media (min-width: 900px) { .auth-brand { display: flex; } }
+/* 옅은 도면 격자 + 빨간 냉매선 한 줄 */
+.auth-brand::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(#ffffff0a 1px, transparent 1px),
+    linear-gradient(90deg, #ffffff0a 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: linear-gradient(160deg, #000 10%, transparent 75%);
+  pointer-events: none;
+}
+.auth-brand > * { position: relative; }
+.auth-brand small { color: #ffffff73; font: 500 12px var(--n); letter-spacing: .02em; }
+.auth-kicker::before { content: ""; display: block; width: 28px; height: 3px; margin-bottom: 18px; border-radius: 2px; background: var(--brand); }
+.auth-kicker { margin: 0 0 14px; color: #ffffff99; font-size: 13px; font-weight: 600; letter-spacing: .04em; }
+.auth-tagline { margin: 0; font-size: clamp(26px, 2.4vw, 34px); line-height: 1.3; font-weight: 800; letter-spacing: -.03em; }
+.auth-brand-copy { margin-top: clamp(24px, 6vh, 64px); }
+.auth-steps { list-style: none; margin: 32px 0 0; padding: 0; display: grid; gap: 12px; color: #ffffffb3; font-size: 14px; }
+.auth-steps li { display: flex; gap: 14px; align-items: baseline; }
+.auth-steps b { font: 700 12px var(--n); color: var(--brand); filter: brightness(1.6); }
+
+/* 건물 · 배관 히어로 (AuthHero.tsx) */
+.auth-stage { position: relative; flex: 1 1 0; min-height: 200px; }
+/* 노트북처럼 세로가 짧은 화면: 위쪽 여백을 줄여 그림에 높이를 더 준다 */
+@media (min-width: 900px) and (max-height: 800px) {
+  .auth-brand { padding-block: 28px; gap: 20px; }
+  .auth-brand-copy { margin-top: 12px; }
+  .auth-kicker { margin-bottom: 10px; }
+  .auth-kicker::before { margin-bottom: 12px; }
+  .auth-tagline { font-size: clamp(22px, 2vw, 28px); }
+  .auth-steps { gap: 8px; font-size: 13px; }
+}
+.auth-stage .auth-steps { position: relative; z-index: 1; margin: 0; }
+.auth-hero { position: absolute; top: 0; right: -12px; bottom: 0; width: calc(100% + 12px); height: 100%; overflow: visible; }
+.auth-hero .ah-lines path, .auth-hero .ah-lines circle {
+  fill: none; stroke: #ffffff4d; stroke-width: 1;
+  stroke-dasharray: 1; stroke-dashoffset: 1;
+  animation: ah-draw 1.6s cubic-bezier(.4, 0, .2, 1) var(--d, 0s) forwards;
+}
+.auth-hero .ah-lines .ah-strong { stroke: #ffffff8c; stroke-width: 1.4; }
+.auth-hero .ah-lines .ah-faint { stroke: #ffffff24; }
+.auth-hero .ah-pipes { opacity: 0; animation: ah-in .8s ease 1.4s forwards; }
+.auth-hero .ah-pipe-base { fill: none; stroke: #ff4d8a59; stroke-width: 2.5; stroke-linejoin: round; }
+.auth-hero .ah-pipe-flow { fill: none; stroke: #ff4d8a; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 4 14; animation: ah-flow 1.2s linear infinite; }
+.auth-hero .ah-node { fill: #C2410C; stroke: var(--night); stroke-width: 1.5; }
+.auth-hero .ah-unit { fill: #6e9bff33; stroke: #6E9BFF; stroke-width: 1.2; }
+.auth-hero .ah-scan { animation: ah-scan var(--scan) linear 2s infinite; transform: translateY(var(--from)); opacity: 0; }
+.auth-hero .ah-detect { opacity: 0; animation-name: ah-detect; animation-timing-function: ease-out; animation-iteration-count: infinite; animation-fill-mode: both; }
+.auth-hero .ah-detect path { fill: none; stroke: #FF4D8A; stroke-width: 1.6; stroke-linecap: round; }
+.auth-hero .ah-detect rect { fill: #FF4D8A; }
+.auth-hero .ah-detect text { fill: #fff; font: 700 9.5px var(--n); letter-spacing: .02em; }
+.auth-hero .ah-float { animation: ah-float 9s ease-in-out infinite alternate; }
+
+@keyframes ah-draw { to { stroke-dashoffset: 0; } }
+@keyframes ah-in { to { opacity: 1; } }
+@keyframes ah-flow { to { stroke-dashoffset: -18; } }
+@keyframes ah-scan {
+  0% { transform: translateY(var(--from)); opacity: 0; }
+  6%, 92% { opacity: 1; }
+  100% { transform: translateY(var(--to)); opacity: 0; }
+}
+@keyframes ah-detect {
+  0% { opacity: 0; transform: translateY(4px); }
+  6%, 60% { opacity: 1; transform: none; }
+  80%, 100% { opacity: 0; transform: none; }
+}
+@keyframes ah-float { to { transform: translateY(-6px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-hero *, .auth-hero .ah-lines path, .auth-hero .ah-lines circle { animation: none !important; }
+  .auth-hero .ah-lines path, .auth-hero .ah-lines circle { stroke-dashoffset: 0; }
+  .auth-hero .ah-pipes { opacity: 1; }
+  .auth-hero .ah-scan { display: none; }
+  .auth-hero .ah-detect { opacity: 1; }
+}
+
+.auth-logo { display: flex; width: max-content; align-items: center; gap: 10px; font: 800 18px var(--n); letter-spacing: -.03em; white-space: nowrap; }
+.auth-logo .mk { display: flex; gap: 3px; align-items: flex-end; height: 18px; }
+.auth-logo .mk i { width: 5px; border-radius: 1.5px; background: var(--brand); }
+.auth-logo .mk i:nth-child(1) { height: 8px; }
+.auth-logo .mk i:nth-child(2) { height: 13px; }
+.auth-logo .mk i:nth-child(3) { height: 18px; }
+@media (min-width: 900px) { .auth-card .auth-logo.sm { display: none; } }
+
+/* 오른쪽 입력 영역 */
+.auth-panel {
+  display: grid;
+  place-items: center;
+  padding: max(28px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
+}
+.auth-card { width: min(100%, 380px); }
+.auth-card h1 { margin: 36px 0 6px; font-size: 26px; line-height: 1.25; font-weight: 800; letter-spacing: -.03em; }
+@media (min-width: 900px) { .auth-card h1 { margin-top: 0; } }
+.auth-lead { margin: 0 0 24px; color: var(--t2); font-size: 14px; }
+.auth-back { display: block; margin: 28px 0 -20px; padding: 0; border: 0; background: none; color: var(--t2); font-size: 13px; font-weight: 600; min-height: 32px; }
+.auth-back:hover { color: var(--brand); }
+@media (min-width: 900px) { .auth-back { margin-top: 0; margin-bottom: 16px; } }
+
+/* 세그먼트 탭 */
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 24px;
+  border-radius: 12px;
+  background: var(--sub);
+}
+.auth-tabs button {
+  min-height: 40px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--t2);
+  font-size: 14px;
+  font-weight: 600;
+  transition: background .15s, color .15s, box-shadow .15s;
+}
+.auth-tabs button[aria-pressed="true"] { background: #fff; color: var(--t1); box-shadow: 0 1px 3px #120d141f; }
+
+/* 입력 칸 */
+.auth-form { display: grid; gap: 16px; }
+.af { display: grid; gap: 6px; }
+.af label { font-size: 13px; font-weight: 600; color: var(--t1); }
+.af small { font-size: 12px; color: var(--t2); }
+.af code, .auth-demo code { font: 600 12px var(--n); color: var(--t1); background: var(--sub); padding: 1px 6px; border-radius: 5px; }
+.af input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--t1);
+  font: 16px var(--f); /* 16px 미만이면 iOS 웹뷰가 확대한다 */
+  transition: border-color .15s, box-shadow .15s;
+}
+.af input:hover:not(:disabled) { border-color: #cfc6ca; }
+.af input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px #a500341f; }
+.af input:focus-visible { outline: none; }
+.af input:disabled { background: var(--sub); }
+.af-pw { position: relative; }
+.af-pw input { padding-right: 48px; }
+.af-eye {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--t2);
+}
+.af-eye:hover { color: var(--t1); background: var(--sub); }
+.af-eye svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.auth-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; margin-top: -2px; }
+.auth-check { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; font-size: 13px; color: var(--t1); cursor: pointer; }
+.auth-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--brand); }
+.auth-links { display: inline-flex; align-items: center; gap: 10px; }
+.auth-links i { width: 1px; height: 12px; background: var(--line); }
+.auth-link { min-height: 40px; padding: 0; border: 0; background: none; color: var(--t2); font-size: 13px; }
+.auth-link:hover { color: var(--brand); text-decoration: underline; text-underline-offset: 3px; }
+
+.auth-submit { width: 100%; min-height: 50px; margin-top: 4px; border-radius: 10px; }
+.auth-error, .auth-notice { margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.5; }
+.auth-error { background: var(--errt); color: var(--err); }
+.auth-notice { background: var(--okt); color: var(--ok); }
+.auth-demo { margin: 20px 0 0; text-align: center; font-size: 12px; color: var(--t2); }
+
+/* 아이디 찾기 결과 */
+.auth-result { display: grid; gap: 12px; }
+.auth-result p { margin: 0; font-size: 14px; }
+.auth-result ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.auth-result li { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 16px; font-weight: 700; letter-spacing: .04em; }
+.auth-result small { color: var(--t2); font-size: 12px; }
+.auth-result .auth-link { justify-self: center; }
+
+/* 상단 계정 메뉴 (작업 화면) */
+.account-menu { display: flex; gap: 8px; align-items: center; flex-shrink: 0; font-size: .8rem; }
+.account-menu a { text-decoration: none; font-weight: 600; }
+.account-menu a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.account-menu a { max-width: 9em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.account-menu button { min-height: 40px; border: 0; background: transparent; color: inherit; text-decoration: underline; }
+@media (max-width: 600px) {
+  .account-menu { gap: 4px; }
+  .account-menu a { max-width: 5em; }
+  .top:has(.account-menu) .job { min-width: 0; overflow: hidden; }
+}

@@ -88,3 +88,4 @@ node_modules/
 # OS
 Thumbs.db
 .DS_Store
+/docs_2/공유파일/

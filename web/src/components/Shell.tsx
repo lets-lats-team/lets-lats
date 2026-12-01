@@ -1,10 +1,12 @@
 import { useEffect, type ReactNode } from 'react';
 import { api } from '../api/adapter';
-import { go, ORDER, VIEW_LABEL, type View } from '../lib/router';
+import { go, ORDER, VIEW_LABEL, WORK_VIEWS, type View } from '../lib/router';
+import { useUserKey } from '../hooks/useResume';
 import { useUi } from '../store/uiStore';
 import { useCurrent } from '../hooks/useCurrent';
 import { Badge } from './ui';
 import { Icon } from './Sprite';
+import { AccountMenu } from '../features/auth/AccountMenu';
 import { GUIDES } from './guides';
 
 const RAIL: { v: View; icon: string; tag?: string }[] = [
@@ -18,11 +20,20 @@ function stateBadge(state?: string, stage?: string) {
   return <Badge s={state} />;
 }
 
-export function Shell({ view, children }: { view: View; children: ReactNode }) {
-  const { projectId, project, analysis } = useCurrent();
+export function Shell({ view, children, loadProject = true }: { view: View; children: ReactNode; loadProject?: boolean }) {
+  const { projectId, project, analysis } = useCurrent(loadProject);
   const { railCollapsed, toggleRail, dirty, guideClosed, setGuide } = useUi();
   const p = project.data;
   const a = analysis.data;
+  const userKey = useUserKey();
+  const setLastWork = useUi((s) => s.setLastWork);
+  // 작업이 열린 화면이면 [내 작업]으로 돌아올 위치로 기억한다 (작업 목록 자체는 제외)
+  useEffect(() => {
+    if (projectId && p && view !== 'projects' && WORK_VIEWS.includes(view)) {
+      setLastWork(userKey, { view, projectId, at: new Date().toISOString() });
+    }
+  }, [projectId, p, view, userKey, setLastWork]);
+  const isAccount = view === 'account';
   const link = (v: View) => go(v, projectId);
   const prev = () => {
     const i = ORDER.indexOf(view);
@@ -55,8 +66,8 @@ export function Shell({ view, children }: { view: View; children: ReactNode }) {
           <span className="mk"><i /><i /><i /></span>LET'S LATS
         </a>
         <div className="job">
-          <b>{p ? p.name || '새 작업' : '작업을 선택하세요'}</b>
-          <span>{p ? sub || '작업 정보를 입력하고 저장하세요' : '작업 목록에서 열거나 새로 만드세요'}</span>
+          <b>{isAccount ? '내 정보' : p ? p.name || '새 작업' : '작업을 선택하세요'}</b>
+          <span>{isAccount ? '계정과 로그인 정보' : p ? sub || '작업 정보를 입력하고 저장하세요' : '작업 목록에서 열거나 새로 만드세요'}</span>
         </div>
         {GUIDES[view] && (
           <button className="helpb" onClick={() => setGuide(view, !guideClosed[view])} title="이 화면의 사용 가이드 열기/닫기">
@@ -65,6 +76,7 @@ export function Shell({ view, children }: { view: View; children: ReactNode }) {
           </button>
         )}
         <span className="sp" />
+        <AccountMenu />
         {stateBadge(a?.state, a?.stage)}
         {a && <span className="ver num hide-s">{a.analysisId}</span>}
         {a && <span className="ver num">검토 v{a.reviewVersion}</span>}

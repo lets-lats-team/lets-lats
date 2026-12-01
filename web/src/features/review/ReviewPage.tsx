@@ -10,6 +10,7 @@ import { useCurrent } from '../../hooks/useCurrent';
 import { useSaveReviews } from '../../hooks/queries';
 import { go } from '../../lib/router';
 import { fmtM } from '../../lib/util';
+import { useSession } from '../../api/session';
 import { useUi } from '../../store/uiStore';
 import { CadViewer } from './CadViewer';
 
@@ -41,7 +42,8 @@ export function useReviewReady() {
 
 export function ReviewPage() {
   const { projectId, project, a, block } = useReviewReady();
-  const { selectedItemId, select, actorName, notify } = useUi();
+  const { selectedItemId, select, notify } = useUi();
+  const actorName = useSession((s) => s.account?.displayName ?? '담당자');
   const save = useSaveReviews(a?.analysisId ?? null);
   const [filter, setFilter] = useState<Filter>('ALL');
   const [q, setQ] = useState('');

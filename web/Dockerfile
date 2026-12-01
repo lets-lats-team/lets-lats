@@ -5,7 +5,8 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 # API 주소를 비우면 같은 출처의 /api/로 부른다
-ENV VITE_API_MODE=real VITE_API_BASE_URL=
+ARG VITE_SESSION_AUTH=false
+ENV VITE_API_MODE=real VITE_API_BASE_URL= VITE_SESSION_AUTH=$VITE_SESSION_AUTH
 RUN npm run build
 
 FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883

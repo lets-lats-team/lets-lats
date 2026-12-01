@@ -1,0 +1,52 @@
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { auth } from '../../api/auth';
+import { ApiError } from '../../api/contracts';
+import { sessionEnabled, setAccount, useSession } from '../../api/session';
+import { useRoute } from '../../lib/router';
+import { LoginPage } from './LoginPage';
+
+export function SessionGate({ children }: { children: ReactNode }) {
+  const { account, checked } = useSession();
+  const route = useRoute();
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState('');
+  const onLoginPage = route.section === 'login';
+
+  useEffect(() => {
+    if (!sessionEnabled) return;
+    let controller: AbortController;
+    async function refresh() {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      const generation = useSession.getState().generation;
+      const current = () => !signal.aborted && generation === useSession.getState().generation;
+      try {
+        const user = await auth.me(signal);
+        if (current()) { setError(''); setAccount(user); }
+      } catch (cause) {
+        if (!current()) return;
+        if (cause instanceof ApiError && cause.status === 401) { setError(''); setAccount(null); }
+        else setError((cause as Error).message);
+      }
+    }
+    void refresh();
+    const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { controller?.abort(); document.removeEventListener('visibilitychange', onVisible); };
+  }, [attempt]);
+
+  useEffect(() => {
+    if (!sessionEnabled || !checked) return;
+    if (!account && !onLoginPage) location.replace('#login');
+    // 로그인을 마치면 언제나 처음 화면(랜딩)으로 간다
+    if (account && onLoginPage) location.replace('#top');
+  }, [account, checked, onLoginPage, route]);
+
+  if (!sessionEnabled) return <>{children}</>;
+  if (!checked) return <main className="auth-screen"><div role="status">
+    {error ? <>{error} <button className="btn b-sec sm" onClick={() => { setError(''); setAttempt(attempt + 1); }}>다시 시도</button></> : '로그인 상태 확인 중…'}
+  </div></main>;
+  if (!account || onLoginPage) return <LoginPage />;
+  return <Fragment key={account.userId}>{children}</Fragment>;
+}
