@@ -73,7 +73,12 @@ export function Landing({ section }: { section: string }) {
               <a className="btn b-light" href="#projects">서비스 시작하기 <Icon name="i-arrow" /></a>
               <a className="btn b-out" href="#review">샘플 체험</a>
             </div>
-            <div className="hero-meta"><span><b>입력</b> DWG / DXF</span><span><b>판독</b> 레이어 · 장비 · 배관 · 분기</span><span><b>검토</b> 원본 근거 대조</span><span><b>출력</b> SHD · SHDX 시험 · 실물 검증</span></div>
+            <div className="hero-meta">
+              <span><b>입력</b><span>DWG/DXF</span></span>
+              <span><b>판독</b><span>레이어 · 장비 · 배관 · 분기</span></span>
+              <span><b>검토</b><span>원본 근거 대조</span></span>
+              <span><b>출력</b><span>SHD · SHDX 시험 · 실물 검증</span></span>
+            </div>
           </div>
           <div className="stage-cap" id="cap" ref={cap}><b>01 · 받은 CAD 도면</b>도면의 선과 글자를 읽어</div>
         </section>
@@ -148,7 +153,14 @@ export function Landing({ section }: { section: string }) {
                 <li><Icon name="i-check" />PENDING · CONFIRMED · HELD, review_version · 409 충돌 처리</li>
                 <li><Icon name="i-check" />미확정 필수 항목이 있으면 SHD/SHDX 출력 제한(422)</li>
               </ul>
-              <div className="row wrap"><a className="btn b-pri" href="#review">워크벤치 열기 <Icon name="i-arrow" /></a><a className="btn b-sec" href="#guide">처음이라면 · 사용 가이드</a></div>
+              <div className="demo-actions">
+                <a className="btn b-pri" href="#review">
+                  워크벤치 열기 <Icon name="i-arrow" />
+                </a>
+                <a className="btn b-sec" href="#guide">
+                  사용 가이드
+                </a>
+              </div>
             </div>
             <div className="shot rv">
               <div className="bar"><i /><i /><i />&nbsp; LET'S LATS · 계통·도면 검토</div>
