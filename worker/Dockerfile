@@ -16,9 +16,21 @@ RUN ./configure --prefix=/opt/libredwg --disable-bindings --disable-docs --disab
 RUN make -j"$(nproc)"
 RUN make install
 
+FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
+
 FROM ${PYTHON_IMAGE}
 # Python이 /usr/local에 있어 LibreDWG는 /opt에 따로 둔다
 COPY --from=libredwg /opt/libredwg /opt/libredwg
 RUN echo /opt/libredwg/lib > /etc/ld.so.conf.d/libredwg.conf && ldconfig
-ENV PATH=/opt/libredwg/bin:$PATH
-CMD ["dwg2dxf", "--version"]
+# 의존성은 잠금 파일 그대로 /opt/venv에 깔고 앱 코드는 그 뒤에 복사해 코드만 바뀌면 이 층을 다시 쓰지 않는다
+COPY --from=uv /uv /usr/local/bin/uv
+WORKDIR /app/worker
+COPY pyproject.toml uv.lock ./
+RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-dev --no-install-project
+ENV PATH=/opt/venv/bin:/opt/libredwg/bin:$PATH
+COPY . .
+# python -m worker는 /app을 기준으로 worker 패키지를 찾는다
+WORKDIR /app
+# 폴링이 성공할 때만 갱신하는 파일을 본다. 변환 한도 300초보다 긴 330초를 허용한다
+HEALTHCHECK --interval=5s --timeout=3s --retries=6   CMD python -c "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/worker.alive') > 330)"
+CMD ["python", "-m", "worker"]
