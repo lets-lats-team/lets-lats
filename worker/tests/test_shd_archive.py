@@ -6,6 +6,7 @@ import pytest
 
 from worker.export.shd_archive import ShdFormatError, read_shd, read_shdx, write_shd, write_shdx
 from worker.export.shd_tree import build_tree
+from worker.export.skeleton import SNAPSHOT
 
 
 def _idu(model, real, elbows, liquid=6.35):
@@ -16,11 +17,7 @@ def _br(real, elbows, a, b):
     return {"type": "BRANCH", "pipe": {"real_m": real, "elbows": elbows, "liquid_mm": 9.52}, "children": [a, b]}
 
 
-CASCADE = {  # 실내기 3대: 분기관 → (실내기, 분기관 → (실내기, 실내기))
-    "project_name": "합성 캐스케이드", "system_name": "Multi V 1", "outdoor": {"model": "RPUW082X9V"},
-    "root": _br(13.7, 3, _idu("RNW100PA2S", 6.7, 2, 9.52),
-                _br(4.0, 1, _idu("RNW0721C2S", 3.5, 0), _idu("RNW0721C2S", 2.25, 4))),
-}
+CASCADE = SNAPSHOT  # 실내기 3대: 분기관 → (실내기, 분기관 → (실내기, 실내기)). 골격의 고정 계통과 같다
 BALANCED = {  # 실내기 4대: 분기관 → (분기관 → 2대, 분기관 → 2대)
     "project_name": "합성 균형형", "system_name": "Multi V 1", "outdoor": {"model": "RPUW082X9V"},
     "root": _br(10.0, 2, _br(5.0, 1, _idu("RNW0721C2S", 3.0, 1), _idu("RNW0721C2S", 3.0, 1)),
