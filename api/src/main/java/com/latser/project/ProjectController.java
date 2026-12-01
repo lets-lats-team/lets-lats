@@ -1,9 +1,10 @@
 package com.latser.project;
 
+import com.latser.auth.LoginUser;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
 import com.latser.common.NotImplementedException;
-import com.latser.common.Skeleton;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.Valid;
@@ -41,8 +42,8 @@ class ProjectController {
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     @ErrorResponses({VALIDATION_FAILED, UNAUTHENTICATED})
-    ProjectCreated createProject(@Valid @RequestBody CreateProjectRequest request) {
-        return new ProjectCreated(projects.create(Skeleton.SEED_USER, request));
+    ProjectCreated createProject(@Valid @RequestBody CreateProjectRequest request, @AuthenticationPrincipal LoginUser user) {
+        return new ProjectCreated(projects.create(user.id(), request));
     }
 
     @Operation(summary = "A10 내 프로젝트 목록")

@@ -227,8 +227,9 @@ class ValidationTest {
             ObjectNode body = examples.body("CreateExportRequest");
             body.put("format", format);
             body.remove("targetVersion");
+            // 본문 검사(400)를 통과한 뒤 소유자 확인에서 없는 분석이라 404가 된다
             mvc.perform(request(HttpMethod.POST, ANALYSIS + "/exports").contentType(MediaType.APPLICATION_JSON).content(body.toString()))
-                    .andExpect(status().isNotImplemented());
+                    .andExpect(status().isNotFound());
         }
         ObjectNode upper = examples.body("CreateLatsCheckRequest");
         upper.put("sha256", upper.path("sha256").asString().toUpperCase());
