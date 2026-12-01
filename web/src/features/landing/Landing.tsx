@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { AccountMenu } from '../auth/AccountMenu';
+import { useLastWork, useResumeHref } from '../../hooks/useResume';
 import { Icon } from '../../components/Sprite';
 import { initHero } from './heroCanvas';
 import { initBuildingCarousel } from './buildingCarousel';
@@ -6,6 +8,8 @@ import { initBuildingCarousel } from './buildingCarousel';
 /** 소개 페이지 — 기존 웹사이트 구조 · 문구 · 클래스명을 그대로 유지합니다. */
 export function Landing({ section }: { section: string }) {
   const [introDone, setIntroDone] = useState(() => !!section && section !== 'top');
+  const resume = useResumeHref();
+  const lastWork = useLastWork();
   const sky = useRef<HTMLCanvasElement>(null);
   const hero = useRef<HTMLElement>(null);
   const cap = useRef<HTMLDivElement>(null);
@@ -56,8 +60,10 @@ export function Landing({ section }: { section: string }) {
           <a className="logo" href="#top"><span className="mk"><i /><i /><i /></span>LET'S LATS</a>
           <nav aria-label="주요 메뉴">
             <a href="#overview">프로젝트</a><a href="#inside">공조 설계</a><a href="#how">작동 방식</a><a href="#product">제품 체험</a><a href="#guide">사용 가이드</a><a href="#output">산출물</a>
+            <a className="nav-work" href={resume} title={lastWork ? '마지막으로 보던 작업 화면으로 이동' : '작업 목록으로 이동'}>내 작업</a>
           </nav>
-          <a className="btn sm b-pri mobile-cta" href="#projects">시작하기</a>
+          <AccountMenu />
+          <a className="btn sm b-pri mobile-cta" href={resume}>{lastWork ? '내 작업' : '시작하기'}</a>
         </div>
       </header>
       <main id="top">

@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
-import type { Project } from '../../api/contracts';
+import { ApiError, type Project } from '../../api/contracts';
 import { Badge, Empty, ErrorBox, Info, Skeleton } from '../../components/ui';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
@@ -14,29 +14,24 @@ const FILTERS: [string, Project['state'] | null][] = [['전체', null], ['작성
 
 export function ProjectsPage() {
   const q = useProjects();
-  const qc = useQueryClient();
   const { currentProjectId, setProject, notify } = useUi();
+  const qc = useQueryClient();
+  const sample = useMutation({
+    mutationFn: () => api.createProject({ name: '새 작업', aiEnabled: false }),
+    onSuccess: (p) => {
+      void qc.invalidateQueries({ queryKey: qk.projects });
+      setProject(p.projectId);
+      go('register', p.projectId);
+    },
+    onError: (e) => notify(e.message),
+  });
   const [text, setText] = useState('');
   const [filter, setFilter] = useState<Project['state'] | null>(null);
-  const [creating, setCreating] = useState(false);
 
   const open = (p: Project) => {
     setProject(p.projectId);
     const v = p.state === 'DRAFT' || p.state === 'RUNNING' || p.state === 'QUEUED' || p.state === 'FAILED' ? 'register' : p.stageLabel === '역할 지정 대기' ? 'layers' : 'review';
     go(v, p.projectId);
-  };
-  const create = async () => {
-    setCreating(true);
-    try {
-      const p = await api.createProject({ name: '새 작업', aiEnabled: false });
-      await qc.invalidateQueries({ queryKey: qk.projects });
-      setProject(p.projectId);
-      go('register', p.projectId);
-    } catch (e) {
-      notify((e as Error).message);
-    } finally {
-      setCreating(false);
-    }
   };
 
   const rows = (q.data ?? []).filter(
@@ -52,11 +47,12 @@ export function ProjectsPage() {
           <p>UI-00 · 작업을 고르거나 새로 만드세요</p>
         </div>
         <span className="sp" />
-        <button className="btn b-pri sm" onClick={create} disabled={creating}>
+        {api.mode === 'mock' && <button className="btn b-sec sm" disabled={sample.isPending}
+          onClick={() => sample.mutate()}>상세 등록 체험</button>}
+        <button className="btn b-pri sm" onClick={() => go('register')}>
           + 새 작업
         </button>
       </div>
-      {api.mode === 'real' && <Info kind="demo">작업 목록 조회 API는 설계서에 계약이 없어, 이 브라우저에서 만든 작업만 표시합니다.</Info>}
       <div className="card toolbar">
         <input type="text" placeholder="작업명 · 현장 키 검색" value={text} onChange={(e) => setText(e.target.value)} aria-label="작업 검색" style={{ maxWidth: 320 }} />
         <div className="chips">
@@ -69,6 +65,8 @@ export function ProjectsPage() {
       </div>
       {q.isLoading ? (
         <Skeleton rows={5} />
+      ) : q.error instanceof ApiError && q.error.status === 501 ? (
+        <Info kind="demo">서버의 작업 목록(A10)이 아직 준비 중입니다. 새 작업에서 도면을 등록할 수 있습니다.</Info>
       ) : q.error ? (
         <ErrorBox error={q.error} onRetry={() => q.refetch()} />
       ) : rows.length === 0 ? (

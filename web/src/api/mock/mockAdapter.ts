@@ -1,3 +1,5 @@
+import { readCookie, setAccount, useSession } from '../session';
+import { mockSessionCookie } from './config';
 import type { ApiAdapter } from '../adapter';
 import {
   ApiError, type Analysis, type AnalysisErrorCode, type AppEvent, type CreateExportBody, type CreateProjectBody,
@@ -38,7 +40,18 @@ interface DB {
   requests: Record<string, string>; // requestId → 결과 id (중복 요청 방지)
 }
 
-const store = safeStorage<DB | null>('letslats-mock-db-v2', null);
+function mockAccount() {
+  const { account } = useSession.getState();
+  if (!account || !readCookie(mockSessionCookie)) {
+    setAccount(null);
+    throw new ApiError(401, 'UNAUTHENTICATED', '다시 로그인해 주세요.');
+  }
+  return account;
+}
+function requireVerifier() {
+  if (mockAccount().role !== 'VERIFIER') throw new ApiError(403, 'FORBIDDEN', '검증 담당자만 사용할 수 있습니다.');
+}
+const store = () => safeStorage<DB | null>('letslats-mock-db-v2:' + mockAccount().userId, null);
 const T = { queued: 1100, convert: 2400, extract: 3600 };
 
 function seedDb(): DB {
@@ -66,13 +79,13 @@ function seedDb(): DB {
 }
 
 function load(): DB {
-  const db = store.get();
+  const db = store().get();
   if (db && db.v === 2) return db;
   const fresh = seedDb();
-  store.set(fresh);
+  store().set(fresh);
   return fresh;
 }
-const save = (db: DB) => store.set(db);
+const save = (db: DB) => store().set(db);
 const latency = () => sleep(120 + Math.random() * 180);
 
 function materialize(sa: StoredAnalysis): Analysis {
@@ -296,15 +309,18 @@ export class MockApiAdapter implements ApiAdapter {
   }
   async listVerifierExports() {
     await latency();
+    requireVerifier();
     const ids = Object.keys(load().exports);
     return Promise.all(ids.map((id) => this.getExport(id)));
   }
   async requestEvidenceUpload(exportId: string, fileName: string) {
     await latency();
+    requireVerifier();
     return { objectKey: `mock/evidence/${exportId}/${fileName}`, putUrl: 'mock://s3' };
   }
   async submitLatsCheck(_exportId: string, _body: LatsCheckBody): Promise<ExportJob> {
     await latency();
+    requireVerifier();
     throw new ApiError(422, 'MOCK_NO_LATS_RECORD', 'Mock 모드에서는 Windows LATS 실물 시험 기록을 등록하지 않습니다. PASS · FAIL은 서버에 등록된 기록이 있을 때만 표시됩니다.');
   }
   async sendEvent(event: AppEvent) {
