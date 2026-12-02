@@ -1,0 +1,110 @@
+# AWS EC2 한 대 배포(D-043, D-046): PostgreSQL, api, worker, web, proxy(Nginx), certbot(도구)
+# 파일 저장소는 S3이고 EC2 역할 자격 증명을 쓴다. 호스트에는 proxy의 80과 443만 연다
+# 저장소 루트에서 실행한다:
+#   docker compose --env-file .env -f deploy/docker-compose.aws.yml up -d --build
+# .env를 바꾼 뒤에는 바뀐 서비스를 다시 만든다(예: up -d --force-recreate proxy)
+#
+# 최초 인증서 발급(80이 열려 있고 DNS A 레코드가 이 서버를 가리켜야 한다):
+#   docker compose --env-file .env -f deploy/docker-compose.aws.yml run --rm certbot \
+#     certonly --webroot -w /var/www/certbot -d <도메인> --email <연락 메일> --agree-tos --no-eff-email
+#   docker compose --env-file .env -f deploy/docker-compose.aws.yml restart proxy
+# shortcut: 인증서 자동 갱신이 없다(90일 인증서, 운영은 2027년 1월 첫 주까지). 운영을 늘리면 certbot renew 주기 실행을 더한다
+name: latser-aws
+
+x-always: &always
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  db:
+    <<: *always
+    image: postgres:17.12@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?.env에 POSTGRES_DB가 필요하다}
+      POSTGRES_USER: ${POSTGRES_USER:?.env에 POSTGRES_USER가 필요하다}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env에 POSTGRES_PASSWORD가 필요하다}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    <<: *always
+    build: ../api
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET:?.env에 S3_BUCKET이 필요하다}
+      # 주소와 키를 비우면 서명 주소를 AWS S3 기본 주소와 EC2 역할로 만든다
+      S3_REGION: ap-northeast-2
+      LATSER_SIGNUP_CODE: ${LATSER_SIGNUP_CODE:?.env에 LATSER_SIGNUP_CODE(16자 이상)가 필요하다}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    <<: *always
+    build: ../worker
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+      S3_REGION: ap-northeast-2
+    # api가 healthy면 Flyway 적용이 끝난 뒤다
+    depends_on:
+      api:
+        condition: service_healthy
+
+  web:
+    <<: *always
+    build:
+      context: ../web
+      args:
+        VITE_SESSION_AUTH: "true"
+    # web 이미지의 Nginx는 시작할 때 api 이름을 찾는다(화면 요청은 proxy가 api로 바로 넘긴다)
+    depends_on:
+      api:
+        condition: service_started
+
+  proxy:
+    <<: *always
+    image: nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883
+    # 실행 권한에 기대지 않게 sh로 부른다. 스크립트가 끝에 Nginx 기본 진입점을 잇는다
+    entrypoint: ["sh", "/etc/nginx/select-conf.sh"]
+    command: ["nginx", "-g", "daemon off;"]
+    environment:
+      DOMAIN: ${DOMAIN:?.env에 DOMAIN이 필요하다}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # 기본 templates 폴더에 두면 Nginx 진입점이 두 템플릿을 모두 렌더링하므로 따로 둔다
+      - ./nginx/http.conf.template:/etc/nginx/aws-templates/http.conf.template:ro
+      - ./nginx/https.conf.template:/etc/nginx/aws-templates/https.conf.template:ro
+      - ./nginx/app-locations.conf:/etc/nginx/includes/app-locations.conf:ro
+      - ./nginx/select-conf.sh:/etc/nginx/select-conf.sh:ro
+      - letsencrypt:/etc/letsencrypt:ro
+      - acme-www:/var/www/certbot:ro
+
+  certbot:
+    image: certbot/certbot:v5.10.0@sha256:c5698da859429ccee0fcc299a8000368198222d1f9e789ab6e388b491e8ce06d
+    profiles: [tools]
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - acme-www:/var/www/certbot
+
+volumes:
+  db-data:
+  letsencrypt:
+  acme-www:

@@ -1,0 +1,21 @@
+# 인증서가 없을 때 쓴다. 80에서 ACME 확인 경로와 앱을 같이 연다
+# 인증서를 받은 뒤 proxy를 다시 시작하면 select-conf.sh가 https 설정으로 바꾼다
+
+# GET(/api/auth/me)은 화면을 열 때마다 부르므로 빼고 상태 변경 요청만 센다. 키가 비면 세지 않는다
+map $request_method $auth_limit_key {
+    GET "";
+    HEAD "";
+    default $binary_remote_addr;
+}
+limit_req_zone $auth_limit_key zone=auth:10m rate=10r/m;
+
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    include /etc/nginx/includes/app-locations.conf;
+}
