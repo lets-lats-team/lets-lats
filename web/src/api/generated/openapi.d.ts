@@ -221,7 +221,13 @@ export interface paths {
         get: operations["getProject"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * A16 프로젝트 삭제
+         * @description 소유자만 지운다. 이 프로젝트의 문서, 분석, 검토, 출력, 검증 기록, 이벤트 행과 S3의 업로드 원본, 분석 산출물, 출력 파일을 그 자리에서 함께 지운다.
+         *     분석이나 출력이 대기 중이거나 실행 중이면 409다. 파일 삭제가 실패하면 503이고 DB는 그대로 남으므로 다시 요청하면 된다.
+         *     S3 백업은 만든 지 3일이 지나면 수명 주기 규칙으로 차례로 지워진다.
+         */
+        delete: operations["deleteProject"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1374,7 +1380,7 @@ export interface components {
              */
             allowedExtensions?: string[] | null;
             /**
-             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED. 새 값이 더해질 수 있다.
+             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.
              * @example REVIEW_VERSION_CONFLICT
              */
             code: string;
@@ -2598,6 +2604,72 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @example 0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61 */
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
