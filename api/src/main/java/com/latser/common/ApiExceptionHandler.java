@@ -2,6 +2,7 @@ package com.latser.common;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.support.DefaultMessageSourceResolvable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
@@ -14,11 +15,14 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.net.URI;
+import java.sql.SQLException;
 import java.util.List;
 
 /** 오류를 Problem 형식(application/problem+json)으로 바꾼다. */
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+    private static final String FOREIGN_KEY_VIOLATION = "23503";
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ProblemDetail invalidBody(MethodArgumentNotValidException e, HttpServletRequest request) {
@@ -80,6 +84,19 @@ public class ApiExceptionHandler {
     @ExceptionHandler(NotFoundException.class)
     ProblemDetail notFound(NotFoundException e, HttpServletRequest request) {
         return problem(ErrorCode.NOT_FOUND, request);
+    }
+
+    /**
+     * 등록(POST)의 확인과 INSERT 사이에 부모 행이 지워지면(A16) 외래 키 위반이다. 그런 자료는 이제 없으므로 404다.
+     * 삭제(A16) 자체의 외래 키 위반은 지울 행을 빠뜨린 것이므로 다른 무결성 오류처럼 500으로 남긴다.
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    ProblemDetail integrityViolation(DataIntegrityViolationException e, HttpServletRequest request) {
+        if ("POST".equals(request.getMethod())
+                && e.getMostSpecificCause() instanceof SQLException s && FOREIGN_KEY_VIOLATION.equals(s.getSQLState())) {
+            return problem(ErrorCode.NOT_FOUND, request);
+        }
+        throw e;
     }
 
     @ExceptionHandler(NotImplementedException.class)
