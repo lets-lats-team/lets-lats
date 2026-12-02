@@ -19,9 +19,11 @@ public enum ErrorCode {
     REVIEW_VERSION_CONFLICT(HttpStatus.CONFLICT, "다른 화면에서 먼저 저장했습니다. 최신 검토 버전으로 다시 불러오세요."),
     ANALYSIS_NOT_READY(HttpStatus.CONFLICT, "분석이 아직 검토 단계가 아닙니다."),
     EXPORT_NOT_CHECKABLE(HttpStatus.CONFLICT, "SHD 출력이 아니거나 아직 준비되지 않았습니다."),
+    PROJECT_BUSY(HttpStatus.CONFLICT, "분석이나 출력이 진행 중입니다. 끝난 뒤 다시 지우세요."),
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "이 문서 역할에서 받지 않는 파일 형식입니다."),
     UNSUPPORTED_CONTENT_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "요청 본문은 application/json이어야 합니다."),
     SHD_REQUIRED_UNCONFIRMED(HttpStatus.UNPROCESSABLE_CONTENT, "SHD에 필요한 항목 가운데 확정하지 않은 항목이 있습니다."),
+    STORAGE_DELETE_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "파일을 지우지 못했습니다. 잠시 뒤 다시 시도하세요."),
     /** 이번 판의 컨트롤러 껍데기 전용. openapi.json에는 넣지 않는다. */
     NOT_IMPLEMENTED(HttpStatus.NOT_IMPLEMENTED, "아직 구현하지 않은 API입니다.");
 
