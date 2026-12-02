@@ -273,3 +273,13 @@
 .themeb:hover { border-color: var(--brand); color: var(--brand); }
 .themeb svg { width: 18px; height: 18px; }
 .nav:not(.solid) .themeb { background: #ffffff14; border-color: #ffffff40; color: #fff; }
+
+/* 도면만 라이트 · 다크 (CadViewer 해 · 달 버튼). 화면 테마와 따로 고를 수 있다 */
+.viewer.cad-light {
+  --cad-bg: #fbfaf7; --cad-arch: #bdb6b0; --cad-pipe: #0e7490; --cad-br: #c2410c; --cad-unit: #1d4ed8; --cad-sel: #7c3aed; --cad-other: #9ca3af;
+  --cad-lbl: #4b4650; --cad-unit-fill: #fff;
+}
+.viewer.cad-dark {
+  --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f08a4b; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
+  --cad-lbl: #d8dce2; --cad-unit-fill: #161b22;
+}

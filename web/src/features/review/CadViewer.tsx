@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as RPointer
 import type { Analysis, PlanNode, ReviewItem } from '../../api/contracts';
 import { Icon } from '../../components/Sprite';
 import { safeStorage } from '../../lib/util';
+import { useTheme } from '../../lib/theme';
 
 /** 배관 흐름 애니메이션 켜기/끄기. 눈이 피로할 수 있어 사용자가 끌 수 있고, 모든 도면 화면에서 같은 값을 쓴다 */
 const flowStore = safeStorage<boolean>('letslats-cad-flow', true);
+/** 도면만 라이트 · 다크. 고르지 않았으면 화면 테마를 따른다 */
+const cadThemeStore = safeStorage<'light' | 'dark' | null>('letslats-cad-theme', null);
 
 /**
  * 도면 뷰어 (SVG 좌표 기반 벡터 렌더링).
@@ -36,7 +39,14 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
   const [vb, setVb] = useState<VB>(FULL);
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>({ arch: true, pipe: true, br: true, unit: true, lbl: true, other: true });
   const [lyrOpen, setLyrOpen] = useState(false);
-  const [bg, setBg] = useState(0);
+  const appTheme = useTheme((s) => s.resolved);
+  const [cadTheme, setCadTheme] = useState(cadThemeStore.get);
+  const dark = (cadTheme ?? appTheme) === 'dark';
+  const toggleCadTheme = () => {
+    const next = dark ? 'light' : 'dark';
+    setCadTheme(next);
+    cadThemeStore.set(next);
+  };
   const [flow, setFlow] = useState(flowStore.get);
   const toggleFlow = () => {
     setFlow(!flow);
@@ -140,7 +150,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
   const selU = sel?.to;
 
   return (
-    <div className={`viewer ${['', 'warm', 'dim'][bg]} ${compact ? 'compact' : ''}`} ref={wrap}>
+    <div className={`viewer ${dark ? 'cad-dark' : 'cad-light'} ${compact ? 'compact' : ''}`} ref={wrap}>
       <svg
         id="cad"
         ref={svg}
@@ -222,7 +232,13 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
         <button onClick={() => zoom(1.25)} aria-label="축소"><Icon name="i-zout" /></button>
         <button onClick={() => setVb(FULL)} aria-label="맞춤 보기"><Icon name="i-fit" /></button>
         {!compact && <button onClick={() => setLyrOpen(!lyrOpen)} aria-label="레이어" aria-pressed={lyrOpen}><Icon name="i-layers" /></button>}
-        {!compact && <button onClick={() => setBg((bg + 1) % 3)} aria-label="캔버스 밝기"><Icon name="i-sun" /></button>}
+        {!compact && (
+          <button onClick={toggleCadTheme} aria-pressed={dark} aria-label={dark ? '도면 라이트 모드로' : '도면 다크 모드로'} title={dark ? '도면 다크 모드 · 누르면 라이트' : '도면 라이트 모드 · 누르면 다크'}>
+            {dark
+              ? <svg className="ico" viewBox="0 0 24 24" aria-hidden><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" /></svg>
+              : <Icon name="i-sun" />}
+          </button>
+        )}
         <button onClick={toggleFlow} aria-pressed={flow} aria-label={flow ? '배관 흐름 표시 끄기' : '배관 흐름 표시 켜기'} title={flow ? '흐름 표시 끄기 (눈이 피로하면 끄세요)' : '흐름 표시 켜기'}>
           <svg className="ico" viewBox="0 0 24 24" aria-hidden><path d="M3 9c3-3 6 3 9 0s6 3 9 0M3 15c3-3 6 3 9 0s6 3 9 0" />{!flow && <path d="M4 4l16 16" />}</svg>
         </button>

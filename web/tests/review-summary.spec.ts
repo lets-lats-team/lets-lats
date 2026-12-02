@@ -29,6 +29,18 @@ test('73구간 작업: 위험한 것부터 확인하고 정상 후보는 샘플�
   await expect(page.locator('#cad polyline.flow')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '배관 흐름 표시 켜기' })).toBeVisible();
 
+  // 해 · 달 버튼은 도면만 라이트 ↔ 다크로 바꾸고, 고른 값을 기억한다
+  const viewer = page.locator('.viewer').first();
+  await expect(viewer).toHaveClass(/cad-light/);
+  await page.getByRole('button', { name: '도면 다크 모드로' }).click();
+  await expect(viewer).toHaveClass(/cad-dark/);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  if (process.env.AUTH_SHOTS_DIR) await page.screenshot({ path: `${process.env.AUTH_SHOTS_DIR}/cad-dark.png` });
+  await page.reload();
+  await expect(page.locator('.viewer').first()).toHaveClass(/cad-dark/);
+  await page.getByRole('button', { name: '도면 라이트 모드로' }).click();
+  await expect(page.locator('.viewer').first()).toHaveClass(/cad-light/);
+
   // 오류 · 보류 · 확정은 문서 대조 위 메뉴
   await page.goto('/#summary?p=p_a');
   await expect(page.getByRole('heading', { name: '위험한 것부터 보세요' })).toBeVisible();
