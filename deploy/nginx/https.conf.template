@@ -1,0 +1,35 @@
+# 인증서가 있을 때 쓴다. 80은 ACME 확인 경로만 열고 나머지는 443으로 보낸다
+# HSTS는 넣지 않는다. 운영 기간이 짧고 도메인을 정리한 뒤 브라우저에 남지 않게 하려는 것이다
+
+# GET(/api/auth/me)은 화면을 열 때마다 부르므로 빼고 상태 변경 요청만 센다. 키가 비면 세지 않는다
+map $request_method $auth_limit_key {
+    GET "";
+    HEAD "";
+    default $binary_remote_addr;
+}
+limit_req_zone $auth_limit_key zone=auth:10m rate=10r/m;
+
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    # 요청의 Host 대신 정한 도메인으로 보낸다
+    location / {
+        return 301 https://${DOMAIN}$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${DOMAIN};
+
+    ssl_certificate /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+
+    include /etc/nginx/includes/app-locations.conf;
+}
