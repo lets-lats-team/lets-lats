@@ -266,7 +266,7 @@
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: #fff;
+  background: var(--card);
   width: 100%;
   font: inherit;
   color: inherit;
@@ -314,7 +314,7 @@ button.mcard:active {
   .bnav {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    background: #fff;
+    background: var(--card);
     border-top: 1px solid var(--line);
     padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
     position: relative;
@@ -355,7 +355,7 @@ button.mcard:active {
     position: absolute;
     right: 0;
     bottom: 60px;
-    background: #fff;
+    background: var(--card);
     border: 1px solid var(--line);
     border-radius: 14px;
     box-shadow: 0 16px 40px -20px #2121214d;
@@ -474,3 +474,38 @@ button.mcard:active {
 .nav.solid nav a.nav-work { border-color: var(--line); color: var(--brand); }
 /* 상단 메뉴에 계정 메뉴가 붙으면서 히어로 안내 꼬리표와 겹치지 않게 아래로 내린다 */
 .hero .cv-tag { top: 112px; }
+
+/* 로딩 — components/Loading.tsx. 격자 칸은 글자색(currentColor)을 따라가서 버튼 안에서도 보입니다. */
+.ld { display: inline-flex; flex-direction: column; gap: 4px; color: var(--t1); }
+.ld-row { display: inline-flex; align-items: center; gap: 10px; }
+.ld-grid { display: inline-grid; grid-template-columns: repeat(3, 4px); gap: 1.5px; flex: none; }
+.ld-grid > span { width: 4px; height: 4px; border-radius: 1px; background: currentColor; opacity: .15; }
+.ld-grid.round > span { border-radius: 50%; }
+.ld-label {
+  font-size: 13px; font-weight: 600; color: transparent; -webkit-background-clip: text; background-clip: text;
+  background-image: linear-gradient(90deg, var(--t2) 35%, var(--t1) 50%, var(--t2) 65%);
+  background-size: 200% 100%; animation: ld-shimmer 1.4s linear infinite;
+}
+.ld-time { font: 500 12px var(--n, ui-monospace, monospace); color: var(--t2); font-variant-numeric: tabular-nums; }
+.ld-hint { font-size: 12px; color: var(--t2); padding-left: 26px; }
+.ld-panel { padding: 22px 20px; display: flex; }
+.btn .ld-grid { margin-right: -2px; }
+@keyframes ld-pixel { 0%, 100% { opacity: .15; } 35% { opacity: 1; } }
+@keyframes ld-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .ld-label { color: var(--t1); background: none; } }
+
+/* ---------- 다크 모드 — lib/theme.ts가 <html data-theme>를 정한다 ----------
+   토큰만 바꾼다. 상태색은 어두운 바탕에서 4.5:1 이상 나오도록 밝게 올리고, 브랜드 빨강은 흰 글자가 읽히는 선에서 밝게. */
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121417; --card: #1a1d21; --sub: #20242a; --t1: #eceef1; --t2: #a4a9b1;
+  --brand: #d8386a; --brand-h: #ee5a87; --tint: #3a1a26; --line: #2f343b;
+  --ok: #45c584; --okt: #14301f; --warn: #e6a740; --warnt: #33280f; --err: #f2705f; --errt: #3b1815; --neu: #9aa4b2; --neut: #262b31;
+  --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f08a4b; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
+  --charcoal: #e4e4e4; --charcoal-2: #c4c4c4;
+}
+[data-theme='dark'] .skel { background: linear-gradient(90deg, var(--sub), #2a2f36, var(--sub)); background-size: 200% 100%; }
+[data-theme='dark'] .drop { border-color: #3a4048; }
+[data-theme='dark'] .switch { background: #3a4048; }
+[data-theme='dark'] .t03, [data-theme='dark'] .lyr, [data-theme='dark'] .legend, [data-theme='dark'] .vt { color: var(--t1); }
+[data-theme='dark'] img { filter: brightness(.92); }

@@ -1,3 +1,4 @@
+import { newRequestId } from '../../lib/util';
 import { compare, hash } from 'bcryptjs';
 import { openDB, type DBSchema } from 'idb';
 import { http, HttpResponse } from 'msw';
@@ -78,7 +79,7 @@ export const authHandlers = [
     if (!loginIdPattern.test(input.loginId) || !validPassword(input.password) ||
         !input.displayName.trim() || Array.from(input.displayName.trim()).length > 40)
       return authProblem(400, 'VALIDATION_FAILED');
-    const account: Account = { userId: crypto.randomUUID(), loginId: input.loginId, displayName: input.displayName.trim(), role: 'USER' };
+    const account: Account = { userId: newRequestId(), loginId: input.loginId, displayName: input.displayName.trim(), role: 'USER' };
     const database = await db;
     const passwordHash = await hash(input.password, 10);
     const tx = database.transaction('users', 'readwrite');
@@ -93,8 +94,8 @@ export const authHandlers = [
     const user = await database.get('users', input.loginId);
     const valid = await compare(input.password, user?.passwordHash ?? '$2b$10$C6UzMDM.H6dfI/f/IKcEe.yrqCs6IvS4mI3X8mN34W.yFgbppFRU2');
     if (!valid || !user) return authProblem(401, 'LOGIN_FAILED');
-    const id = crypto.randomUUID();
-    const csrf = crypto.randomUUID();
+    const id = newRequestId();
+    const csrf = newRequestId();
     const tx = database.transaction('sessions', 'readwrite');
     await tx.store.delete(readCookie(sessionCookie));
     // 로그인 유지를 끄면 쿠키는 세션 쿠키로, 서버 쪽 만료는 12시간으로 둔다

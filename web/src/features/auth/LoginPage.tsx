@@ -3,6 +3,7 @@ import { auth } from '../../api/auth';
 import { ApiError } from '../../api/contracts';
 import { loginIdPattern, normalizeLoginId, rememberChoice, setAccount, validPassword } from '../../api/session';
 import { AuthHero } from './AuthHero';
+import { BusyLabel } from '../../components/Loading';
 
 type Mode = 'login' | 'signup' | 'find-id' | 'reset';
 
@@ -207,7 +208,7 @@ export function LoginPage() {
 
             {error && <p className="auth-error" role="alert">{error}</p>}
             {notice && <p className="auth-notice" role="status">{notice}</p>}
-            <button className="btn b-pri auth-submit" disabled={busy}>{busy ? '처리 중…' : primary}</button>
+            <button className="btn b-pri auth-submit" disabled={busy}>{busy ? <BusyLabel>처리 중</BusyLabel> : primary}</button>
           </form>
         )}
 

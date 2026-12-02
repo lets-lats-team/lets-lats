@@ -7,7 +7,8 @@ import {
   type RegisterDocumentBody, type ReviewItem, type ReviewPatchBody, type StartAnalysisBody, type UploadRequestBody,
   type UploadTicket,
 } from '../contracts';
-import { buildPlan, SAMPLE_DRAWING } from './data';
+import { BIG_DRAWING, buildPlan, SAMPLE_DRAWING } from './data';
+import { summarizeAnalysis } from '../../lib/triage';
 import { newId, nowLabel, safeStorage, seeded, sleep } from '../../lib/util';
 
 /**
@@ -32,7 +33,7 @@ interface StoredAnalysis {
 }
 interface StoredExport extends Omit<ExportJob, 'state' | 'sha256'> { startedAt: number; sha: string }
 interface DB {
-  v: 2;
+  v: 3;
   projects: Record<string, Project>;
   analyses: Record<string, StoredAnalysis>;
   files: Record<string, { fileName: string; sizeBytes: number }>;
@@ -51,13 +52,13 @@ function mockAccount() {
 function requireVerifier() {
   if (mockAccount().role !== 'VERIFIER') throw new ApiError(403, 'FORBIDDEN', '검증 담당자만 사용할 수 있습니다.');
 }
-const store = () => safeStorage<DB | null>('letslats-mock-db-v2:' + mockAccount().userId, null);
+const store = () => safeStorage<DB | null>('letslats-mock-db-v3:' + mockAccount().userId, null);
 const T = { queued: 1100, convert: 2400, extract: 3600 };
 
 function seedDb(): DB {
   const now = Date.now();
   const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
-  const db: DB = { v: 2, projects: {}, analyses: {}, files: {}, exports: {}, requests: {} };
+  const db: DB = { v: 3, projects: {}, analyses: {}, files: {}, exports: {}, requests: {} };
   const mk = (id: string, name: string, site: string, rev: string, floor: string, scope: Project['scope'], drawing: string, size: number, ago: number, roles: boolean, fail: AnalysisErrorCode | null, startedAgo: number) => {
     const docId = `doc_${id}`;
     const anId = `an_${id}`;
@@ -71,16 +72,29 @@ function seedDb(): DB {
       layerRoles: roles ? {} : null, fail, startedAt: now - startedAgo, items: null, reviewVersion: 1,
     };
   };
-  mk('p_inha', '인하대 공조 교체 · OAC-5-1', 'INHA-2026', 'B', '5F', '설치', SAMPLE_DRAWING, 4.8e6, 6e5, true, null, 6e5);
-  mk('p_a', 'A동 냉매배관 평면도', 'SAMPLE-A', 'A', '3F', '설치', 'A동_냉매배관_A.dxf', 2.1e6, 6e4, false, null, -60_000);
-  mk('p_b', 'B동 설비도면 재등록', 'SAMPLE-B', 'C', '', '설치', 'B동_설비도면_C.dwg', 5.2e6, 864e5, false, 'DWG_CONVERSION_FAILED', 864e5);
-  mk('p_c', 'C동 교체 공사 (철거)', 'SAMPLE-C', 'A', '2F', '철거', 'C동_교체_A.dwg', 3.3e6, 2592e5, false, null, 2592e5);
+  mk('p_a', 'A동 냉매배관 평면도', 'SAMPLE-A', 'A', '3F', '설치', BIG_DRAWING, 2.1e6, 6e5, true, null, 6e5);
+  mk('p_inha', '인하대 공조 교체 · OAC-5-1', 'INHA-2026', 'B', '5F', '설치', SAMPLE_DRAWING, 4.8e6, 3 * 36e5, true, null, 3 * 36e5);
+  mk('p_done', '산학협력관 3F 냉난방 신설', 'SANHAK-3F', 'C', '3F', '설치', '산학협력관_3F_C.dwg', 3.9e6, 2 * 864e5, true, null, 2 * 864e5);
+  mk('p_b', 'B동 설비도면 재등록', 'SAMPLE-B', 'C', '', '설치', 'B동_설비도면_C.dwg', 5.2e6, 3 * 864e5, false, 'DWG_CONVERSION_FAILED', 3 * 864e5);
+  mk('p_c', 'C동 교체 공사 (철거)', 'SAMPLE-C', 'A', '2F', '철거', 'C동_교체_A.dwg', 3.3e6, 5 * 864e5, false, null, 5 * 864e5);
+  // 완료된 작업: 모든 항목 확정 + SHD 저장
+  const done = db.analyses.an_p_done;
+  const plan = buildPlan(done.drawingName, done.drawingSize, {});
+  done.items = plan.items.map((i) => ({
+    ...i, status: 'CONFIRMED', holdCode: null, holdReason: '', source: 'CAD', check: undefined, adoptedLengthM: i.planLengthM,
+    history: [...i.history, { who: '김현장', what: '확정 · v4', at: '2일 전' }],
+  }));
+  done.reviewVersion = 4;
+  db.exports.ex_p_done = {
+    exportId: 'ex_p_done', analysisId: done.analysisId, systemId: 'SYS-1', format: 'SHD', reviewVersion: 4, targetVersion: '1.9.14.0',
+    downloadUrl: null, latsCheck: { status: 'UNVERIFIED' }, isDemo: true, createdAt: iso(2 * 864e5), startedAt: now - 2 * 864e5, sha: hex('ex_p_done'),
+  };
   return db;
 }
 
 function load(): DB {
   const db = store().get();
-  if (db && db.v === 2) return db;
+  if (db && db.v === 3) return db;
   const fresh = seedDb();
   store().set(fresh);
   return fresh;
@@ -114,7 +128,9 @@ function summarize(db: DB, p: Project): Project {
   const a = materialize(sa);
   const label = a.state === 'QUEUED' ? '대기열' : a.state === 'RUNNING' ? (a.stage === 'CONVERTING' ? '판독 중 · DWG 변환' : '판독 중 · 레이어 추출')
     : a.state === 'FAILED' ? 'DWG 변환 실패' : a.stage === 'LAYER_ROLES' ? '역할 지정 대기' : '검토 대기';
-  return { ...p, state: a.state, stageLabel: label };
+  const shdSaved = Object.values(db.exports).some((e) => e.analysisId === sa.analysisId && (e.format === 'SHD' || e.format === 'SHDX'));
+  const summary = a.stage === 'SYSTEM_REVIEW' ? summarizeAnalysis(a, shdSaved) : undefined;
+  return { ...p, state: a.state, stageLabel: label, summary };
 }
 
 const hex = (seedText: string) => {
@@ -253,16 +269,22 @@ export class MockApiAdapter implements ApiAdapter {
         if (o.action === 'CONFIRM') {
           if (n.status === 'HELD' && n.verticalLengthM == null && n.adoptedLengthM == null) throw new ApiError(422, 'EVIDENCE_REQUIRED', `${n.itemId}: 근거 없이 확정할 수 없습니다.`);
           n = { ...n, status: 'CONFIRMED', adoptedLengthM: n.adoptedLengthM ?? n.planLengthM };
-          n.history.push({ who: body.actor, what: `확정 · v${next}`, at });
+          n.history.push({ who: body.actor, what: `확정 · v${next}${o.reason ? ` · ${o.reason}` : ''}`, at });
         } else if (o.action === 'HOLD') {
           n = { ...n, status: 'HELD', holdReason: o.reason ?? n.holdReason ?? '근거 부족', holdNote: o.evidence ?? n.holdNote };
           n.history.push({ who: body.actor, what: `보류 · ${n.holdReason}`, at });
         } else if (o.action === 'EDIT') {
-          if (!(o.value && o.value > 0)) throw new ApiError(400, 'INVALID_VALUE', '0보다 큰 값을 입력해 주세요.');
+          const v = o.value ?? 0;
+          if (!o.diameter && !(v > 0)) throw new ApiError(400, 'INVALID_VALUE', '0보다 큰 값을 입력해 주세요.');
           if (!o.reason?.trim()) throw new ApiError(400, 'REASON_REQUIRED', '수정 근거를 입력해 주세요.');
-          n = o.valueKind === 'VERTICAL' ? { ...n, verticalLengthM: o.value, lengthType: '수직 보정값' } : { ...n, adoptedLengthM: o.value };
+          n = o.diameter ? { ...n, diameterMm: o.diameter }
+            : o.valueKind === 'VERTICAL' ? { ...n, verticalLengthM: v, lengthType: '수직 보정값' } : { ...n, adoptedLengthM: v };
+          // 사람이 값을 넣었으므로 보류 · AI 추천 · 오차 표시는 풀린다 (확정은 따로 누른다)
           if (n.status === 'HELD') n = { ...n, status: 'PENDING', holdCode: null, holdReason: '' };
-          n.history.push({ who: body.actor, what: `수정 · ${o.valueKind === 'VERTICAL' ? '수직 보정값' : '채택값'} ${o.value.toFixed(2)} m · ${o.evidence ?? ''} · “${o.reason}”`, at });
+          n = { ...n, source: 'MANUAL', check: undefined };
+          if (o.diameter && n.verticalLengthM == null && n.adoptedLengthM == null) n = { ...n, adoptedLengthM: n.planLengthM };
+          const what = o.diameter ? `관경 Ø${o.diameter}` : `${o.valueKind === 'VERTICAL' ? '수직 보정값' : '채택값'} ${v.toFixed(2)} m`;
+          n.history.push({ who: body.actor, what: `수정 · ${what} · ${o.evidence ?? ''} · “${o.reason}”`, at });
         }
         n.updatedBy = body.actor;
         n.updatedAt = at;

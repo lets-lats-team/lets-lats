@@ -6,6 +6,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
 import './styles/legacy.css';
 import './styles/app.css';
+import './styles/work.css';
+import { initTheme } from './lib/theme';
+
+initTheme();
 
 function Workspace() {
   const [client] = useState(() => new QueryClient({

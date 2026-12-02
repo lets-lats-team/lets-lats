@@ -4,6 +4,7 @@ import { ApiError } from '../../api/contracts';
 import { sessionEnabled, setAccount, useSession } from '../../api/session';
 import { useRoute } from '../../lib/router';
 import { LoginPage } from './LoginPage';
+import { Loading } from '../../components/Loading';
 
 export function SessionGate({ children }: { children: ReactNode }) {
   const { account, checked } = useSession();
@@ -44,9 +45,10 @@ export function SessionGate({ children }: { children: ReactNode }) {
   }, [account, checked, onLoginPage, route]);
 
   if (!sessionEnabled) return <>{children}</>;
-  if (!checked) return <main className="auth-screen"><div role="status">
-    {error ? <>{error} <button className="btn b-sec sm" onClick={() => { setError(''); setAttempt(attempt + 1); }}>다시 시도</button></> : '로그인 상태 확인 중…'}
-  </div></main>;
+  if (!checked) return <main className="auth-screen">
+    {error ? <div role="status">{error} <button className="btn b-sec sm" onClick={() => { setError(''); setAttempt(attempt + 1); }}>다시 시도</button></div>
+      : <Loading label="로그인 상태 확인 중" />}
+  </main>;
   if (!account || onLoginPage) return <LoginPage />;
   return <Fragment key={account.userId}>{children}</Fragment>;
 }

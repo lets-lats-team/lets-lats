@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { LAYER_ROLE_LABEL, type LayerRole } from '../../api/contracts';
 import { Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
+import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { useCurrent } from '../../hooks/useCurrent';
 import { qk } from '../../hooks/queries';
@@ -41,9 +42,9 @@ export function LayersPage() {
   if (a.state !== 'REVIEW') {
     return (
       <section className="view">
-        <Info kind={a.state === 'FAILED' ? 'err' : undefined}>
-          {a.state === 'FAILED' ? '판독이 실패해서 레이어 목록이 없습니다. 작업 등록에서 원인을 확인하세요.' : '첫 분석이 진행 중입니다. 레이어 목록은 역할 지정 대기 단계에서 나타납니다.'}
-        </Info>
+        {a.state === 'FAILED'
+          ? <Info kind="err">판독이 실패해서 레이어 목록이 없습니다. 작업 등록에서 원인을 확인하세요.</Info>
+          : <LoadingPanel label={`${STAGE_LABEL[a.stage] ?? '첫 분석'} 중`} hint="레이어 목록은 역할 지정 대기 단계에서 자동으로 나타납니다" />}
         <button className="btn b-sec sm" onClick={() => go('register', projectId)}>작업 등록으로</button>
       </section>
     );
@@ -116,8 +117,8 @@ export function LayersPage() {
         <h2>역할 확정 · 새 분석 만들기</h2>
         <p>layerRoles {a.layers.length}개를 포함해 A03으로 새 분석을 생성합니다. 이전 분석 <b className="num">{a.analysisId}</b>은 그대로 보존됩니다.{unknown ? ` 미지정 ${unknown}개 레이어는 판독에서 제외됩니다.` : ''}</p>
         <div className="mact">
-          <button className="btn b-ghost sm" onClick={() => setConfirm(false)}>취소</button>
-          <button className="btn b-pri sm" onClick={submit} disabled={busy}>새 분석 생성</button>
+          <button className="btn b-ghost sm" onClick={() => setConfirm(false)} disabled={busy}>취소</button>
+          <button className="btn b-pri sm" onClick={submit} disabled={busy}>{busy ? <BusyLabel>분석 요청 중</BusyLabel> : '새 분석 생성'}</button>
         </div>
       </Modal>
     </section>

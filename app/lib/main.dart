@@ -1,29 +1,26 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'web_shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // 웹 화면이 흰 바탕이라 상태 표시줄도 흰 바탕 · 어두운 아이콘으로 맞춘다
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.white,
-    statusBarIconBrightness: Brightness.dark,
-    systemNavigationBarColor: Colors.white,
-    systemNavigationBarIconBrightness: Brightness.dark,
-  ));
   runApp(const LetsLatsApp());
 }
+
+const _brand = Color(0xFFA50034);
 
 class LetsLatsApp extends StatelessWidget {
   const LetsLatsApp({super.key});
 
   @override
   Widget build(BuildContext context) {
+    // 기기의 라이트 · 다크 설정을 따른다. 웹 화면도 웹뷰의 prefers-color-scheme으로 같은 테마를 고른다
     return MaterialApp(
       title: "LET'S LATS",
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: const Color(0xFFA50034), useMaterial3: true),
+      themeMode: ThemeMode.system,
+      theme: ThemeData(colorSchemeSeed: _brand, useMaterial3: true, brightness: Brightness.light),
+      darkTheme: ThemeData(colorSchemeSeed: _brand, useMaterial3: true, brightness: Brightness.dark),
       home: const WebShell(),
     );
   }

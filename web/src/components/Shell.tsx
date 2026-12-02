@@ -8,10 +8,11 @@ import { Badge } from './ui';
 import { Icon } from './Sprite';
 import { AccountMenu } from '../features/auth/AccountMenu';
 import { GUIDES } from './guides';
+import { ThemeToggle } from './ThemeToggle';
 
 const RAIL: { v: View; icon: string; tag?: string }[] = [
   { v: 'projects', icon: 'i-list' }, { v: 'register', icon: 'i-up' }, { v: 'layers', icon: 'i-layers' }, { v: 'review', icon: 'i-branch' },
-  { v: 'table', icon: 'i-table' }, { v: 'compare', icon: 'i-cols', tag: 'P2' }, { v: 'exports', icon: 'i-send' },
+  { v: 'table', icon: 'i-table' }, { v: 'summary', icon: 'i-shield' }, { v: 'compare', icon: 'i-cols', tag: 'P2' }, { v: 'exports', icon: 'i-send' },
 ];
 
 function stateBadge(state?: string, stage?: string) {
@@ -70,12 +71,13 @@ export function Shell({ view, children, loadProject = true }: { view: View; chil
           <span>{isAccount ? '계정과 로그인 정보' : p ? sub || '작업 정보를 입력하고 저장하세요' : '작업 목록에서 열거나 새로 만드세요'}</span>
         </div>
         {GUIDES[view] && (
-          <button className="helpb" onClick={() => setGuide(view, !guideClosed[view])} title="이 화면의 사용 가이드 열기/닫기">
+          <button className="helpb" onClick={() => setGuide(view, !(guideClosed[view] ?? innerWidth < 600))} title="이 화면의 사용 가이드 열기/닫기">
             <Icon name="i-info" />
             사용 가이드
           </button>
         )}
         <span className="sp" />
+        <ThemeToggle />
         <AccountMenu />
         {stateBadge(a?.state, a?.stage)}
         {a && <span className="ver num hide-s">{a.analysisId}</span>}
@@ -120,7 +122,7 @@ export function Shell({ view, children, loadProject = true }: { view: View; chil
 
 /** 980px 이하: 왼쪽 레일 대신 하단 내비게이션 (목록 · 등록 · 도면 · 표 · 더보기) */
 function BottomNav({ view, projectId }: { view: View; projectId: string | null }) {
-  const more: View[] = ['layers', 'compare', 'exports'];
+  const more: View[] = ['layers', 'summary', 'compare', 'exports'];
   const href = (v: View) => `#${v}${projectId ? `?p=${projectId}` : ''}`;
   const items: { v: View; icon: string; label: string }[] = [
     { v: 'projects', icon: 'i-list', label: '목록' }, { v: 'register', icon: 'i-up', label: '등록' },
@@ -154,7 +156,9 @@ function BottomNav({ view, projectId }: { view: View; projectId: string | null }
 export function Guide({ view, float }: { view: View; float?: boolean }) {
   const { guideClosed, setGuide } = useUi();
   const g = GUIDES[view];
-  if (!g || guideClosed[view]) return null;
+  // 휴대폰에서는 가이드가 첫 화면을 다 가리므로, 사용자가 한 번도 열거나 닫지 않았으면 접어 둔다 (상단 ⓘ로 연다)
+  const closed = guideClosed[view] ?? (typeof innerWidth === 'number' && innerWidth < 600);
+  if (!g || closed) return null;
   return (
     <div className={`vguide ${float ? 'float' : ''}`} role="note">
       <div className="vg-h">
