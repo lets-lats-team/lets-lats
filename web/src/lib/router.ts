@@ -4,10 +4,10 @@ import { useEffect, useState } from 'react';
  * 기존 웹사이트와 같은 해시 URL을 유지합니다 (#projects, #register, #review …).
  * 작업별 URL: #review?p=<projectId>  — 새로고침 · 뒤로 가기 시 같은 작업으로 복원됩니다.
  */
-export const VIEWS = ['projects', 'register', 'layers', 'review', 'table', 'compare', 'exports', 'account'] as const;
+export const VIEWS = ['projects', 'register', 'layers', 'summary', 'review', 'table', 'compare', 'exports', 'account'] as const;
 export type View = (typeof VIEWS)[number];
 /** 작업 단계 순서([뒤로] 버튼용). 내 정보(account)는 단계가 아니라 빠진다 */
-export const ORDER: View[] = ['projects', 'register', 'layers', 'review', 'table', 'compare', 'exports'];
+export const ORDER: View[] = ['projects', 'register', 'layers', 'review', 'table', 'summary', 'compare', 'exports'];
 /** 작업(projectId)과 묶이는 화면 */
 export const WORK_VIEWS: View[] = ORDER;
 
@@ -36,5 +36,5 @@ export function useRoute(): Route {
 }
 
 export const VIEW_LABEL: Record<View, string> = {
-  projects: '작업 목록', register: '작업 등록', layers: '레이어 역할', review: '계통 · 도면', table: '배관 상세표', compare: '문서 대조', exports: '산출물', account: '내 정보',
+  projects: '내 작업', register: '작업 등록', layers: '레이어 역할', summary: '오류 · 보류 · 확정', review: '계통 · 도면', table: '배관 상세표', compare: '문서 대조', exports: '산출물', account: '내 정보',
 };

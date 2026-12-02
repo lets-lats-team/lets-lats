@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
 import type { Analysis, PlanNode, ReviewItem } from '../../api/contracts';
 import { Icon } from '../../components/Sprite';
+import { safeStorage } from '../../lib/util';
+
+/** 배관 흐름 애니메이션 켜기/끄기. 눈이 피로할 수 있어 사용자가 끌 수 있고, 모든 도면 화면에서 같은 값을 쓴다 */
+const flowStore = safeStorage<boolean>('letslats-cad-flow', true);
 
 /**
  * 도면 뷰어 (SVG 좌표 기반 벡터 렌더링).
@@ -20,8 +24,12 @@ const FULL: VB = { x: 0, y: 0, w: 1000, h: 700 };
 export const segPoints = (it: ReviewItem, nodes: Record<string, PlanNode>): [number, number][] =>
   it.points ?? [[nodes[it.from].x, nodes[it.from].y], [nodes[it.to].x, nodes[it.to].y]];
 
-export function CadViewer({ analysis, selected, onSelect, focusKey, sample, children }: {
+export function CadViewer({ analysis, selected, onSelect, focusKey, sample, children, marks, compact }: {
   analysis: Analysis; selected: string | null; onSelect: (id: string) => void; focusKey: number; sample: boolean; children?: ReactNode;
+  /** 확인할 구간 표시 (itemId → 필수 누락 · 검토 필요). 구간 가운데에 번호 표식을 그린다 */
+  marks?: Record<string, 'missing' | 'review'>;
+  /** 좁은 자리(카드 · 시트)에 넣을 때: 범례 · 레이어 패널을 숨긴다 */
+  compact?: boolean;
 }) {
   const svg = useRef<SVGSVGElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
@@ -29,6 +37,11 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>({ arch: true, pipe: true, br: true, unit: true, lbl: true, other: true });
   const [lyrOpen, setLyrOpen] = useState(false);
   const [bg, setBg] = useState(0);
+  const [flow, setFlow] = useState(flowStore.get);
+  const toggleFlow = () => {
+    setFlow(!flow);
+    flowStore.set(!flow);
+  };
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const drag = useRef<{ x: number; y: number; vb: VB; moved: boolean; pinch?: number } | null>(null);
   const nodes = Object.fromEntries(analysis.nodes.map((n) => [n.id, n]));
@@ -127,7 +140,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
   const selU = sel?.to;
 
   return (
-    <div className={`viewer ${['', 'warm', 'dim'][bg]}`} ref={wrap}>
+    <div className={`viewer ${['', 'warm', 'dim'][bg]} ${compact ? 'compact' : ''}`} ref={wrap}>
       <svg
         id="cad"
         ref={svg}
@@ -150,7 +163,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
             <g key={it.itemId}>
               {on && <polyline className="halo" points={p} />}
               <polyline className={`seg ${it.status} ${on ? 'on' : ''}`} points={p} />
-              <polyline className="flow" points={p} />
+              {flow && <polyline className="flow" points={p} />}
               <polyline className="hit" data-id={it.itemId} points={p}><title>{`${it.itemId} · ${nodes[it.from]?.label} → ${nodes[it.to]?.label}`}</title></polyline>
             </g>
           );
@@ -172,6 +185,21 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
         {layers.lbl && analysis.nodes.map((n) => (
           <text key={n.id} className="lbl" x={n.kind === 'BRANCH' ? n.x + 12 : n.x} y={n.kind === 'OU' ? n.y + 55 : n.kind === 'IDU' ? (n.y < 365 ? n.y - 36 : n.y + 48) : n.y - 14} textAnchor={n.kind === 'BRANCH' ? 'start' : 'middle'} style={n.kind === 'BRANCH' ? { fontSize: 12 } : undefined}>{n.label}</text>
         ))}
+        {marks && Object.entries(marks).map(([id, t]) => {
+          const it = analysis.reviewItems.find((i) => i.itemId === id);
+          if (!it || !nodes[it.from] || !nodes[it.to]) return null;
+          const p = segPoints(it, nodes);
+          const m = Math.floor((p.length - 1) / 2);
+          const x = (p[m][0] + p[m + 1][0]) / 2;
+          const y = (p[m][1] + p[m + 1][1]) / 2;
+          return (
+            <g key={id} className={`mark ${t} ${id === selected ? 'on' : ''}`} data-id={id} transform={`translate(${x} ${y})`}>
+              <circle r={id === selected ? 17 : 13} />
+              <text y="5" textAnchor="middle">{t === 'missing' ? '!' : '?'}</text>
+              <title>{`${it.itemId} · ${t === 'missing' ? '필수 누락' : '검토 필요'}`}</title>
+            </g>
+          );
+        })}
         {layers.lbl && sel && (() => {
           const p = segPoints(sel, nodes);
           const m = Math.floor((p.length - 1) / 2);
@@ -193,27 +221,31 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
         <button onClick={() => zoom(0.8)} aria-label="확대"><Icon name="i-zin" /></button>
         <button onClick={() => zoom(1.25)} aria-label="축소"><Icon name="i-zout" /></button>
         <button onClick={() => setVb(FULL)} aria-label="맞춤 보기"><Icon name="i-fit" /></button>
-        <button onClick={() => setLyrOpen(!lyrOpen)} aria-label="레이어" aria-pressed={lyrOpen}><Icon name="i-layers" /></button>
-        <button onClick={() => setBg((bg + 1) % 3)} aria-label="캔버스 밝기"><Icon name="i-sun" /></button>
+        {!compact && <button onClick={() => setLyrOpen(!lyrOpen)} aria-label="레이어" aria-pressed={lyrOpen}><Icon name="i-layers" /></button>}
+        {!compact && <button onClick={() => setBg((bg + 1) % 3)} aria-label="캔버스 밝기"><Icon name="i-sun" /></button>}
+        <button onClick={toggleFlow} aria-pressed={flow} aria-label={flow ? '배관 흐름 표시 끄기' : '배관 흐름 표시 켜기'} title={flow ? '흐름 표시 끄기 (눈이 피로하면 끄세요)' : '흐름 표시 켜기'}>
+          <svg className="ico" viewBox="0 0 24 24" aria-hidden><path d="M3 9c3-3 6 3 9 0s6 3 9 0M3 15c3-3 6 3 9 0s6 3 9 0" />{!flow && <path d="M4 4l16 16" />}</svg>
+        </button>
         <button onClick={fullscreen} aria-label="전체 화면"><Icon name="i-expand" /></button>
       </div>
-      {lyrOpen && (
+      {lyrOpen && !compact && (
         <div className="lyr">
           <b style={{ fontSize: 12, color: 'var(--t2)' }}>원본 레이어</b>
           {LAYER_NAMES.map(([k, n, c]) => (
             <label key={k}><input type="checkbox" checked={layers[k]} onChange={(e) => setLayers({ ...layers, [k]: e.target.checked })} /><i style={{ background: c }} />{n}</label>
           ))}
-          <label style={{ opacity: 0.55 }}><input type="checkbox" disabled /><i style={{ background: '#7C3AED' }} />AI 후보 오버레이 · P1</label>
+          <label style={{ opacity: 0.55 }}><input type="checkbox" disabled /><i style={{ background: '#7C3AED' }} />AI 추천 오버레이 · P1</label>
         </div>
       )}
-      <div className="legend">
+      {!compact && <div className="legend">
         <span><i className="dot" style={{ background: 'var(--cad-pipe)' }} />냉매 배관</span>
         <span><svg width="10" height="10"><rect x="1.5" y="1.5" width="7" height="7" transform="rotate(45 5 5)" fill="var(--cad-br)" /></svg>분기</span>
         <span><svg width="12" height="12"><circle cx="6" cy="6" r="4" fill="#fff" stroke="var(--cad-pipe)" strokeWidth="2" /></svg>단순 교차</span>
         <span><i className="dot" style={{ background: 'var(--cad-unit)', borderRadius: 2 }} />실내기</span>
         <span><i className="dot" style={{ background: 'var(--cad-sel)' }} />선택</span>
         <span style={{ color: 'var(--t2)' }}>점선 = 보류</span>
-      </div>
+        {marks && <span><b style={{ color: 'var(--err)' }}>!</b> 필수 누락 · <b style={{ color: 'var(--warn)' }}>?</b> 검토 필요</span>}
+      </div>}
       {children}
     </div>
   );

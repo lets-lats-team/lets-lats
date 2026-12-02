@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { ApiError, type ExportFormat, type MissingRequiredItem } from '../../api/contracts';
 import { Badge, Info, Modal } from '../../components/ui';
+import { BusyLabel, Loading } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
 import { useExportJob } from '../../hooks/queries';
@@ -34,6 +35,7 @@ export function ExportsPage() {
   const sys = a.systems[0];
   const missing = a.reviewItems.filter((i) => i.systemId === sys?.systemId && i.shdRequired && i.status !== 'CONFIRMED');
   const e = job.data;
+  const running = !!e && ['QUEUED', 'RUNNING'].includes(e.state);
 
   const gen = async () => {
     if (!tv.trim()) return notify('targetVersion이 필요합니다 (400)');
@@ -97,13 +99,15 @@ export function ExportsPage() {
           ) : (
             <Info kind="ok" style={{ margin: 0 }}>shd_required 항목이 모두 확정되었습니다. 출력할 수 있어요.</Info>
           )}
-          <button className="btn b-pri" onClick={gen} disabled={busy || (!!e && ['QUEUED', 'RUNNING'].includes(e.state))}>출력 생성 (A06)</button>
+          <button className="btn b-pri" onClick={gen} disabled={busy || running}>{busy ? <BusyLabel>출력 요청 중</BusyLabel> : running ? <BusyLabel>출력 생성 중</BusyLabel> : '출력 생성 (A06)'}</button>
         </div>
         <div className="stack14">
           <div className="card pad20">
             <div className="row" style={{ marginBottom: 12 }}><b style={{ flex: 1 }}>출력 상태</b>{e ? <Badge s={e.state} /> : <span className="mut13">아직 없음</span>}</div>
+            {exportId && !e && job.isLoading && <Loading label="출력 상태 불러오는 중" />}
             {e ? (
               <>
+                {running && <div style={{ marginBottom: 12 }}><Loading label={e.state === 'QUEUED' ? '대기열에서 순서 기다리는 중' : `${e.format} 파일 만드는 중`} hint="완료되면 내려받기 버튼이 나타납니다" /></div>}
                 <dl className="kv">
                   <dt>exportId</dt><dd>{e.exportId}</dd>
                   <dt>형식 · targetVersion</dt><dd>{e.format} · {e.targetVersion}</dd>
@@ -113,7 +117,7 @@ export function ExportsPage() {
                 {e.state === 'READY' && e.reviewVersion !== a.reviewVersion && <Info kind="warn" style={{ margin: '12px 0 0' }}>출력 시점 v{e.reviewVersion} · 이후 v{a.reviewVersion}로 수정됨 — 재생성 권장</Info>}
                 {e.state === 'READY' && e.downloadUrl
                   ? <a className="btn b-sec sm" href={e.downloadUrl}><Icon name="i-down" />내려받기</a>
-                  : <span className="mut12">{e.state === 'READY' ? '다운로드 파일 없음' : '출력 준비 중'}</span>}
+                  : <span className="mut12">{e.state === 'READY' ? '다운로드 파일 없음' : e.state === 'FAILED' ? '출력 실패' : ''}</span>}
                 {e.isDemo && <div className="mut12" style={{ marginTop: 8 }}>Mock 모드: 실제 SHD 파일은 생성하지 않습니다.</div>}
               </>
             ) : <div className="mut13">분석 상태와 출력 상태(QUEUED · RUNNING · READY · FAILED)는 따로 표시됩니다.</div>}
@@ -129,7 +133,7 @@ export function ExportsPage() {
             {role === 'VERIFIER' ? (
               <div className="verbox">
                 <b className="fs13">VERIFIER · 검증 대상 (A07A)</b>
-                {verifierList.data?.length ? verifierList.data.map((x) => (
+                {verifierList.isLoading ? <Loading label="검증 대상 불러오는 중" timer={false} /> : verifierList.data?.length ? verifierList.data.map((x) => (
                   <div key={x.exportId} className="row fs13"><span className="num" style={{ flex: 1 }}>{x.exportId} · {x.format} · v{x.reviewVersion}</span><Badge s={x.state} /><button className="btn b-ghost sm" style={{ minHeight: 30 }} disabled={x.state !== 'READY'} onClick={() => setVerOpen(x.exportId)}>결과 등록</button></div>
                 )) : <div className="mut12">검증할 SHD/SHDX 출력이 없습니다.</div>}
               </div>
@@ -150,21 +154,26 @@ function VerifyModal({ exportId, sha, onClose }: { exportId: string | null; sha:
   const [file, setFile] = useState<File | null>(null);
   const [steps, setSteps] = useState({ importCad: true, saveReopen: true, systemCheck: true });
   const [err, setErr] = useState<string | null>(null);
+  const [sending, setSending] = useState('');
   const submit = async () => {
-    if (!exportId) return;
+    if (!exportId || sending) return;
     setErr(null);
+    setSending(file ? '근거 파일 올리는 중' : '검증 결과 등록 중');
     try {
       let evidenceKey: string | undefined;
       if (file) {
         const t = await api.requestEvidenceUpload(exportId, file.name); // A08A
         await api.putFile(t, file, () => undefined);
         evidenceKey = t.objectKey;
+        setSending('검증 결과 등록 중');
       }
       await api.submitLatsCheck(exportId, { appVersion: app, sha256: sha, steps, evidenceKey }); // A08
       notify('검증 결과를 등록했습니다');
       onClose();
     } catch (e) {
       setErr((e as Error).message);
+    } finally {
+      setSending('');
     }
   };
   return (
@@ -183,8 +192,8 @@ function VerifyModal({ exportId, sha, onClose }: { exportId: string | null; sha:
         {err && <Info kind="err" style={{ margin: 0 }}>{err}</Info>}
       </div>
       <div className="mact">
-        <button className="btn b-ghost sm" onClick={onClose}>취소</button>
-        <button className="btn b-pri sm" onClick={submit}>등록 (A08A → A08)</button>
+        <button className="btn b-ghost sm" onClick={onClose} disabled={!!sending}>취소</button>
+        <button className="btn b-pri sm" onClick={submit} disabled={!!sending}>{sending ? <BusyLabel>{sending}</BusyLabel> : '등록 (A08A → A08)'}</button>
       </div>
     </Modal>
   );

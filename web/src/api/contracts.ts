@@ -66,6 +66,8 @@ export interface Project {
   stageLabel: string;
   updatedAt: string; // ISO
   isDemo: boolean;
+  /** 목록 카드 요약. 서버가 주지 않으면 없다 */
+  summary?: WorkSummary;
 }
 
 /* ---------- 분석 결과 (A04) ---------- */
@@ -99,6 +101,26 @@ export interface ReviewItem {
   history: ReviewHistory[];
   updatedBy?: string;
   updatedAt?: string;
+  /** 값의 출처. 계약의 sourceRefs[].kind (CAD = 도면 선 · 글자에서 바로 읽음, AI = AI 추천, MANUAL = 사람이 입력) */
+  source?: 'CAD' | 'AI' | 'MANUAL';
+  /** AI 추천일 때 주담당 모델 이름 (신뢰도 점수는 보여주지 않는다) */
+  aiModel?: string;
+  /** 사람이 한 번 봐야 하는 이유 (예: 현장 입력 +7.0% · 허용 ±5% 초과). 없으면 검사 통과 */
+  check?: string;
+}
+
+/** 작업 목록 카드용 요약 (분석이 계통 검토 단계일 때만) */
+export interface WorkSummary {
+  total: number;
+  missing: number;
+  review: number;
+  candidate: number;
+  confirmed: number;
+  outdoor: number;
+  indoor: number;
+  /** 평면 계산값 합계 (m). 길이 종류를 섞지 않는다 */
+  planTotalM: number;
+  shdSaved: boolean;
 }
 
 /** T03 검증 기준값 (종류별로 분리 표시, 합산 금지) */
@@ -137,6 +159,8 @@ export interface ReviewAction {
   action: ReviewActionKind;
   value?: number;
   valueKind?: 'VERTICAL' | 'ADOPTED';
+  /** 관경을 고칠 때 (예: '12.70/6.35'). 계약의 SEGMENT_DIAMETER 값 */
+  diameter?: string;
   evidence?: string;
   reason?: string;
 }

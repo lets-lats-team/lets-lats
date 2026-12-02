@@ -1,0 +1,84 @@
+import { expect, test, type Page } from '@playwright/test';
+
+test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
+
+async function login(page: Page) {
+  await page.goto('/#projects');
+  await page.getByLabel('아이디').fill('123');
+  await page.getByLabel('비밀번호').fill('123456');
+  await page.getByRole('button', { name: '로그인하기' }).click();
+  await expect(page).toHaveURL(/#top$/);
+}
+
+const tile = (page: Page, name: string) => page.locator('.tile', { hasText: name }).locator('b');
+
+test('73구간 작업: 위험한 것부터 확인하고 정상 후보는 샘플만 보고 한 번에 확정한다', async ({ page }) => {
+  await login(page);
+  await page.goto('/#projects');
+
+  // 카드에 남은 확인 개수가 보이고, 누르면 원래 계통 · 도면 화면으로 간다
+  const card = page.locator('.work-card', { hasText: 'A동 냉매배관 평면도' });
+  await expect(card).toContainText('확인할 곳 10 (필수 3)');
+  await card.click();
+  await expect(page).toHaveURL(/#review\?p=p_a$/);
+
+  // 도면의 배관 흐름 표시는 버튼으로 끄고, 끈 상태를 기억한다
+  const flowBtn = page.getByRole('button', { name: '배관 흐름 표시 끄기' });
+  await expect(page.locator('#cad polyline.flow').first()).toBeAttached();
+  await flowBtn.click();
+  await expect(page.locator('#cad polyline.flow')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '배관 흐름 표시 켜기' })).toBeVisible();
+
+  // 오류 · 보류 · 확정은 문서 대조 위 메뉴
+  await page.goto('/#summary?p=p_a');
+  await expect(page.getByRole('heading', { name: '위험한 것부터 보세요' })).toBeVisible();
+  await expect(tile(page, '필수 누락')).toHaveText('3');
+  await expect(tile(page, '검토 필요')).toHaveText('7');
+  await expect(tile(page, '정상 후보')).toHaveText('58');
+
+  // 하나씩 검토: 입상 구간은 층고 버튼으로 채우고, 같은 근거를 남은 입상 구간에도 적용한다
+  await page.getByRole('button', { name: '하나씩 검토 시작' }).click();
+  const sheet = page.getByRole('dialog', { name: '하나씩 검토' });
+  await expect(sheet).toContainText('필수 누락 1 / 3');
+  await sheet.getByRole('button', { name: '4.0 m' }).click();
+  await expect(sheet.locator('#fv')).toHaveValue('4.00');
+  await expect(sheet.getByLabel('사유')).toHaveValue('공사 조건 층고 4.0 m × 1개 층 적용');
+  await expect(sheet.locator('.apply-all input')).toBeChecked();
+  await sheet.getByRole('button', { name: /^확정하고 다음/ }).click();
+
+  // 남은 필수 누락은 관경 1개
+  await expect(sheet.locator('.focus-title')).toContainText('BR-207 → IDU-214');
+  await sheet.getByRole('radio', { name: /^Ø15\.88\/9\.52/ }).click();
+  await sheet.getByRole('button', { name: /^확정하고 다음/ }).click();
+  await expect(sheet.locator('.tier-pill')).toContainText('검토 필요');
+  await sheet.getByRole('button', { name: '목록으로 돌아가기' }).click();
+  await expect(tile(page, '필수 누락')).toHaveText('0');
+
+  // 정상 후보 일괄 확정은 샘플 근거 확인을 체크해야 누를 수 있다
+  await page.getByRole('button', { name: '정상 58개 확정' }).click();
+  const bulk = page.getByRole('dialog', { name: '정상 후보 일괄 확정' });
+  await expect(bulk.locator('.bulk-rows li')).toHaveCount(5);
+  await bulk.locator('.bulk-rows button').first().click();
+  await expect(bulk.locator('.bulk-peek svg#cad')).toBeVisible();
+  const go = bulk.getByRole('button', { name: /58개 확정/ });
+  await expect(go).toBeDisabled();
+  await bulk.getByLabel('샘플 근거를 확인했습니다').check();
+  await go.click();
+  await expect(bulk).toBeHidden();
+  await expect(tile(page, '정상 후보')).toHaveText('0');
+  await expect(page.locator('.sum-prog')).toContainText('확정 66 / 73');
+});
+
+test('다크 모드: 기기 설정을 따르고, 버튼으로 바꾼 값을 기억한다', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await login(page);
+  await page.goto('/#projects');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const toggle = page.locator('.top .themeb');
+  await toggle.click(); // 기기 설정 → 라이트
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.locator('.top .themeb').click(); // 라이트 → 다크
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+});

@@ -3,6 +3,7 @@ import { api } from '../../api/adapter';
 import { auth } from '../../api/auth';
 import { rememberChoice, sessionEnabled, setAccount, useSession } from '../../api/session';
 import { Badge } from '../../components/ui';
+import { BusyLabel, LoaderGrid } from '../../components/Loading';
 import { useProject } from '../../hooks/queries';
 import { useLastWork, useResumeHref } from '../../hooks/useResume';
 import { VIEW_LABEL, type View } from '../../lib/router';
@@ -82,7 +83,7 @@ export function AccountPage() {
               <Row k="연결 서버">{api.mode === 'mock' ? <Badge s="DEMO" text="Mock · 이 브라우저에만 저장" /> : '실제 API'}</Row>
             </dl>
             <p className="mut12 acct-note">비밀번호를 바꾸려면 로그아웃한 뒤 로그인 화면의 [비밀번호 재설정]을 이용하세요.</p>
-            <button type="button" className="btn b-sec sm" disabled={busy} onClick={logout}>{busy ? '처리 중…' : '로그아웃'}</button>
+            <button type="button" className="btn b-sec sm" disabled={busy} onClick={logout}>{busy ? <BusyLabel>로그아웃 중</BusyLabel> : '로그아웃'}</button>
           </div>
 
           <div className="card pad20">
@@ -90,7 +91,7 @@ export function AccountPage() {
             {last ? (
               <a className="acct-resume" href={resume}>
                 <span>
-                  <b>{lastProject.data?.name || (lastProject.isLoading ? '불러오는 중…' : '열 수 없는 작업')}</b>
+                  <b>{lastProject.data?.name || (lastProject.isLoading ? <span className="row" style={{ gap: 6, display: 'inline-flex' }}><LoaderGrid />불러오는 중</span> : '열 수 없는 작업')}</b>
                   <small>{VIEW_LABEL[last.view as View] ?? last.view} · {ago(last.at)}</small>
                 </span>
                 <span aria-hidden="true">→</span>

@@ -143,7 +143,7 @@
   font-weight: 600;
   transition: background .15s, color .15s, box-shadow .15s;
 }
-.auth-tabs button[aria-pressed="true"] { background: #fff; color: var(--t1); box-shadow: 0 1px 3px #120d141f; }
+.auth-tabs button[aria-pressed="true"] { background: var(--card); color: var(--t1); box-shadow: 0 1px 3px #120d141f; }
 
 /* 입력 칸 */
 .auth-form { display: grid; gap: 16px; }
@@ -157,7 +157,7 @@
   padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #fff;
+  background: var(--card);
   color: var(--t1);
   font: 16px var(--f); /* 16px 미만이면 iOS 웹뷰가 확대한다 */
   transition: border-color .15s, box-shadow .15s;

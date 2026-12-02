@@ -3,18 +3,39 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { ApiError, type Project } from '../../api/contracts';
 import { Badge, Empty, ErrorBox, Info, Skeleton } from '../../components/ui';
+import { BusyLabel, LoaderGrid } from '../../components/Loading';
+import { HeroArt } from '../../components/HeroArt';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
 import { qk, useProjects } from '../../hooks/queries';
-import { go } from '../../lib/router';
+import { useLastWork } from '../../hooks/useResume';
+import { go, VIEW_LABEL, type View } from '../../lib/router';
 import { ago } from '../../lib/util';
 import { useUi } from '../../store/uiStore';
 
-const FILTERS: [string, Project['state'] | null][] = [['전체', null], ['작성 중', 'DRAFT'], ['검토 대기', 'REVIEW'], ['판독 중', 'RUNNING'], ['실패', 'FAILED']];
+/** 목록 탭. 담당자가 먼저 알아야 하는 것(확인할 곳이 남은 작업)을 앞에 둔다 */
+type Tab = 'all' | 'todo' | 'running' | 'done' | 'error';
+const TABS: [Tab, string][] = [['all', '전체'], ['todo', '확인 필요'], ['running', '판독 중'], ['done', '완료'], ['error', '오류']];
+
+function tabOf(p: Project): Tab {
+  if (p.state === 'FAILED') return 'error';
+  if (p.state === 'QUEUED' || p.state === 'RUNNING') return 'running';
+  const s = p.summary;
+  if (s && s.confirmed === s.total && s.total > 0) return 'done';
+  return 'todo';
+}
+
+/** 카드를 누르면 그 작업에서 지금 해야 할 화면으로 바로 간다 */
+function nextView(p: Project): View {
+  if (p.state === 'DRAFT' || p.state === 'RUNNING' || p.state === 'QUEUED' || p.state === 'FAILED') return 'register';
+  if (p.stageLabel === '역할 지정 대기') return 'layers';
+  return 'review';
+}
 
 export function ProjectsPage() {
   const q = useProjects();
   const { currentProjectId, setProject, notify } = useUi();
+  const last = useLastWork();
   const qc = useQueryClient();
   const sample = useMutation({
     mutationFn: () => api.createProject({ name: '새 작업', aiEnabled: false }),
@@ -26,85 +47,113 @@ export function ProjectsPage() {
     onError: (e) => notify(e.message),
   });
   const [text, setText] = useState('');
-  const [filter, setFilter] = useState<Project['state'] | null>(null);
+  const [tab, setTab] = useState<Tab>('all');
 
   const open = (p: Project) => {
     setProject(p.projectId);
-    const v = p.state === 'DRAFT' || p.state === 'RUNNING' || p.state === 'QUEUED' || p.state === 'FAILED' ? 'register' : p.stageLabel === '역할 지정 대기' ? 'layers' : 'review';
-    go(v, p.projectId);
+    go(nextView(p), p.projectId);
   };
 
-  const rows = (q.data ?? []).filter(
-    (p) => (!filter || p.state === filter || (filter === 'RUNNING' && p.state === 'QUEUED')) && (!text || `${p.name} ${p.siteKey}`.toLowerCase().includes(text.toLowerCase())),
-  );
+  const all = q.data ?? [];
+  const count = (t: Tab) => (t === 'all' ? all.length : all.filter((p) => tabOf(p) === t).length);
+  const rows = all.filter((p) => (tab === 'all' || tabOf(p) === tab)
+    && (!text || `${p.name} ${p.siteKey} ${p.drawing?.fileName ?? ''}`.toLowerCase().includes(text.toLowerCase())));
+  const lastProject = last && all.find((p) => p.projectId === last.projectId);
 
   return (
-    <section className="view">
+    <section className="view work">
       <Guide view="projects" />
       <div className="vh">
         <div>
-          <h1>작업 목록</h1>
-          <p>UI-00 · 작업을 고르거나 새로 만드세요</p>
+          <h1>내 작업</h1>
+          <p>남은 확인 개수와 상태로 어떤 현장인지 바로 찾으세요</p>
         </div>
         <span className="sp" />
-        {api.mode === 'mock' && <button className="btn b-sec sm" disabled={sample.isPending}
-          onClick={() => sample.mutate()}>상세 등록 체험</button>}
-        <button className="btn b-pri sm" onClick={() => go('register')}>
-          + 새 작업
-        </button>
+        {api.mode === 'mock' && <button className="btn b-sec sm hide-s" disabled={sample.isPending}
+          onClick={() => sample.mutate()}>{sample.isPending ? <BusyLabel>준비 중</BusyLabel> : '상세 등록 체험'}</button>}
+        <button className="btn b-pri sm" onClick={() => go('register')}>+ 새 작업</button>
       </div>
-      <div className="card toolbar">
-        <input type="text" placeholder="작업명 · 현장 키 검색" value={text} onChange={(e) => setText(e.target.value)} aria-label="작업 검색" style={{ maxWidth: 320 }} />
-        <div className="chips">
-          {FILTERS.map(([l, v]) => (
-            <button key={l} className="chip" aria-pressed={filter === v} onClick={() => setFilter(v)}>
-              {l}
-            </button>
+
+      <div className="work-banner card">
+        <div className="wb-text">
+          <b>도면에서<br />LATS까지 연결</b>
+          <span>DWG/DXF 판독부터 원본 근거 검토까지. 확인할 곳만 골라 드려요.</span>
+          <button className="btn b-pri sm" onClick={() => go('register')}>새 작업 등록 <Icon name="i-arrow" /></button>
+        </div>
+        <HeroArt />
+      </div>
+
+      {lastProject && (
+        <a className="work-resume card" href={`#${last!.view}?p=${encodeURIComponent(last!.projectId)}`}>
+          <Icon name="i-ref" />
+          <span><small>이어서 하기 · {ago(last!.at)}</small><b>{lastProject.name}</b></span>
+          <em>{VIEW_LABEL[last!.view as View] ?? '작업'} <Icon name="i-right" /></em>
+        </a>
+      )}
+
+      <div className="work-tools">
+        <label className="work-search">
+          <svg viewBox="0 0 24 24" aria-hidden><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          <input type="search" placeholder="현장명, 파일명 검색" value={text} onChange={(e) => setText(e.target.value)} aria-label="작업 검색" />
+        </label>
+        <div className="work-tabs" role="tablist" aria-label="작업 상태">
+          {TABS.map(([t, l]) => (
+            <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{l}<span className="num">{count(t)}</span></button>
           ))}
         </div>
       </div>
+
       {q.isLoading ? (
-        <Skeleton rows={5} />
+        <Skeleton rows={5} label="작업 목록 불러오는 중" />
       ) : q.error instanceof ApiError && q.error.status === 501 ? (
         <Info kind="demo">서버의 작업 목록(A10)이 아직 준비 중입니다. 새 작업에서 도면을 등록할 수 있습니다.</Info>
       ) : q.error ? (
         <ErrorBox error={q.error} onRetry={() => q.refetch()} />
       ) : rows.length === 0 ? (
-        <Empty title="조건에 맞는 작업이 없습니다.">필터를 바꾸거나 [+ 새 작업]으로 시작하세요.</Empty>
+        <Empty title={all.length ? '조건에 맞는 작업이 없습니다.' : '아직 작업이 없습니다.'}>
+          {all.length ? '검색어나 탭을 바꿔 보세요.' : '[+ 새 작업]으로 도면을 올리면 판독을 시작합니다.'}
+        </Empty>
       ) : (
-        <>
-          <div className="card hide-m" style={{ overflow: 'auto' }}>
-            <table className="t">
-              <thead>
-                <tr><th>작업명</th><th>현장 · 개정</th><th>최근 분석</th><th className="r">업데이트</th></tr>
-              </thead>
-              <tbody>
-                {rows.map((p) => (
-                  <tr key={p.projectId} className={p.projectId === currentProjectId ? 'sel' : ''} onClick={() => open(p)} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && open(p)}>
-                    <td>
-                      <b>{p.name || '새 작업'}</b>
-                      <div className="mut12">{p.drawing ? p.drawing.fileName : '도면 미등록'}{p.isDemo ? ' · Mock' : ''}</div>
-                    </td>
-                    <td className="num">{[p.siteKey, p.revision && `개정 ${p.revision}`, p.floor].filter(Boolean).join(' · ') || '—'}</td>
-                    <td><Badge s={p.state} text={p.stageLabel} /></td>
-                    <td className="r">{ago(p.updatedAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {/* 모바일 카드형 */}
-          <div className="mcards show-m">
-            {rows.map((p) => (
-              <button key={p.projectId} className="mcard" onClick={() => open(p)}>
-                <span className="mcard-h"><b>{p.name || '새 작업'}</b><Badge s={p.state} text={p.stageLabel} /></span>
-                <span className="mut12">{[p.siteKey, p.revision && `개정 ${p.revision}`, p.floor].filter(Boolean).join(' · ') || '현장 정보 없음'} · {ago(p.updatedAt)}</span>
-                <span className="mut12"><Icon name="i-file" style={{ width: 13, height: 13 }} /> {p.drawing ? p.drawing.fileName : '도면 미등록'}</span>
+        <ul className="work-list">
+          {rows.map((p) => (
+            <li key={p.projectId}>
+              <button className={`work-card ${p.projectId === currentProjectId ? 'sel' : ''}`} onClick={() => open(p)}>
+                <span className="wc-body">
+                  <span className="wc-top"><b>{p.name || '새 작업'}</b><time className="mut12">{ago(p.updatedAt)}</time></span>
+                  <span className="wc-file">{[p.drawing?.fileName ?? '도면 미등록', p.revision && `개정 ${p.revision}`].filter(Boolean).join(' · ')}{p.isDemo ? ' · 예시' : ''}</span>
+                  <StatusLine p={p} />
+                  {p.summary && p.summary.total > 0 && (
+                    <span className="wc-prog" aria-label={`확정 ${p.summary.confirmed} / ${p.summary.total}`}>
+                      <i style={{ width: `${(p.summary.confirmed / p.summary.total) * 100}%` }} />
+                    </span>
+                  )}
+                </span>
               </button>
-            ))}
-          </div>
-        </>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
+  );
+}
+
+/** 카드 한 줄 상태: 무엇을 해야 하는지를 숫자로 */
+function StatusLine({ p }: { p: Project }) {
+  const s = p.summary;
+  if (p.state === 'FAILED') return <span className="wc-st err"><Icon name="i-xc" />파일을 열 수 없음 · DXF로 다시 올려 주세요</span>;
+  if (p.state === 'QUEUED' || p.state === 'RUNNING') return <span className="wc-st"><LoaderGrid />{p.stageLabel}</span>;
+  if (p.state === 'DRAFT') return <span className="wc-st mut"><Icon name="i-pen" />{p.drawing ? '도면 등록됨 · 판독 전' : '도면 등록 전'}</span>;
+  if (p.stageLabel === '역할 지정 대기') return <span className="wc-st warn"><Icon name="i-alert" />레이어 지정 전</span>;
+  if (!s) return <span className="wc-st"><Badge s={p.state} text={p.stageLabel} /></span>;
+  const units = <span className="wc-units">실외기 {s.outdoor} · 실내기 {s.indoor}</span>;
+  if (s.confirmed === s.total) {
+    return <span className="wc-st ok"><Icon name="i-ok" />확인 완료 · {s.shdSaved ? 'SHD 저장됨' : 'SHD 출력 전'}<span className="wc-units num">{s.planTotalM.toFixed(1)} m</span></span>;
+  }
+  const todo = s.missing + s.review;
+  if (!todo) return <span className="wc-st"><Icon name="i-check" />정상 후보 {s.candidate}개 · 확정만 남음{units}</span>;
+  return (
+    <span className={`wc-st ${s.missing ? 'err' : 'warn'}`}>
+      <Icon name={s.missing ? 'i-xc' : 'i-alert'} />확인할 곳 {todo}{s.missing ? ` (필수 ${s.missing})` : ''}{units}
+    </span>
   );
 }

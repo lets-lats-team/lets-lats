@@ -4,6 +4,7 @@ import { api } from '../../api/adapter';
 import { ApiError, HTTP_GUIDE, type DocumentMeta, type DocumentRole, type Project } from '../../api/contracts';
 import { MockApiAdapter } from '../../api/mock/mockAdapter';
 import { Badge, Empty, ErrorBox, Info, Skeleton } from '../../components/ui';
+import { BusyLabel, Loading, LoaderGrid, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
 import { useCurrent } from '../../hooks/useCurrent';
@@ -158,7 +159,7 @@ export function RegisterPage() {
   const saveBar = (
     <>
       <span className={`savest ${dirty ? 'dirty' : ''}`}><Icon name={dirty ? 'i-alert' : 'i-ok'} />{dirty ? '저장 안 됨' : '저장됨'}</span>
-      <button className="btn b-pri sm" onClick={() => void save()} disabled={saving}><Icon name="i-check" />저장</button>
+      <button className="btn b-pri sm" onClick={() => void save()} disabled={saving}>{saving ? <BusyLabel>저장 중</BusyLabel> : <><Icon name="i-check" />저장</>}</button>
     </>
   );
 
@@ -244,6 +245,9 @@ export function RegisterPage() {
                 );
               })}
             </ol>
+            {(running || starting) && <div style={{ margin: '10px 0 2px' }}>
+              <Loading label={running ? `${STAGE_LABEL[a?.state === 'QUEUED' ? 'QUEUED' : a?.stage ?? ''] ?? '판독'} 중` : '판독 요청 중'} />
+            </div>}
             <div className="mut13" style={{ margin: '8px 0 12px' }} aria-live="polite">
               {!a ? (p?.drawing ? '도면이 등록되었습니다. [판독 시작]을 누르세요.' : '설비 도면을 등록하면 판독을 시작할 수 있습니다.')
                 : a.state === 'FAILED' ? <span style={{ color: 'var(--err)' }}><b>{a.errorCode}</b> · 같은 개정본의 DXF를 제출해 주세요. 원본 · 이전 분석 · 검토 이력은 보존됩니다.</span>
@@ -253,7 +257,7 @@ export function RegisterPage() {
             </div>
             <div className="row wrap">
               <button className="btn b-pri sm" onClick={() => start()} disabled={!p?.drawing || !!running || starting}>
-                {a?.state === 'FAILED' ? '다시 판독' : a ? '새로 판독' : '판독 시작'}
+                {starting ? <BusyLabel>요청 중</BusyLabel> : a?.state === 'FAILED' ? '다시 판독' : a ? '새로 판독' : '판독 시작'}
               </button>
               {api instanceof MockApiAdapter && <button className="btn b-ghost sm" onClick={() => start(true)} disabled={!p?.drawing || !!running}>실패 흐름 보기</button>}
               {a?.stage === 'LAYER_ROLES' && <button className="btn b-sec sm" onClick={() => go('layers', projectId)}>레이어 역할 지정으로 →</button>}
@@ -293,7 +297,7 @@ function FileRow({ u }: { u: UploadRow }) {
         {u.error && <><br /><span style={{ color: bad ? 'var(--err)' : 'var(--warn)', fontSize: 12 }}>{u.error}</span></>}
       </span>
       <span>
-        {bad ? <Badge s="FAILED" text="업로드 실패" /> : u.pct < 100 ? <span className="num mut12">{u.pct}%</span> : <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>{api.mode === 'mock' ? '등록됨 · 서버 미전송(Mock)' : '등록됨'}</span>}
+        {bad ? <Badge s="FAILED" text="업로드 실패" /> : u.pct < 100 ? <span className="row num mut12" style={{ gap: 6 }}><LoaderGrid />올리는 중 {u.pct}%</span> : <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>{api.mode === 'mock' ? '등록됨 · 서버 미전송(Mock)' : '등록됨'}</span>}
       </span>
       {!bad && <span className="pb"><i style={{ width: `${u.pct}%` }} /></span>}
     </div>

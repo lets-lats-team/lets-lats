@@ -4,6 +4,7 @@ import { ApiError, type Analysis, type ReviewAction, type ReviewItem, type Revie
 import { MockApiAdapter } from '../../api/mock/mockAdapter';
 import { SAMPLE_DRAWING } from '../../api/mock/data';
 import { Badge, Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
+import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
 import { useCurrent } from '../../hooks/useCurrent';
@@ -34,7 +35,7 @@ export function useReviewReady() {
     : cur.project.error ? <ErrorBox error={cur.project.error} onRetry={() => cur.project.refetch()} />
     : !a ? <Empty title="아직 분석이 없습니다.">작업 등록에서 판독을 시작하세요.<div><button className="btn b-pri sm" style={{ marginTop: 10 }} onClick={() => go('register', cur.projectId)}>작업 등록으로</button></div></Empty>
     : a.state === 'FAILED' ? <Info kind="err">판독이 실패했습니다 ({a.errorCode}). 작업 등록에서 같은 개정본 DXF로 다시 시도하세요.</Info>
-    : a.state !== 'REVIEW' ? <Info>분석이 진행 중입니다 ({a.state} · {a.stage}). 완료되면 자동으로 열립니다.</Info>
+    : a.state !== 'REVIEW' ? <LoadingPanel label={`${STAGE_LABEL[a.stage] ?? '분석'} 중`} hint={`${a.state} · ${a.stage} · 완료되면 자동으로 열립니다`} />
     : a.stage === 'LAYER_ROLES' ? <Info kind="warn">레이어 역할을 지정해야 계통 분석이 시작됩니다.<div><button className="btn b-sec sm" style={{ marginTop: 8 }} onClick={() => go('layers', cur.projectId)}>레이어 역할 지정으로 →</button></div></Info>
     : null;
   return { ...cur, a: block ? null : a!, block };
@@ -248,7 +249,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
         <div className="acts">
           <button className="btn b-ghost sm" onClick={() => setMode(mode === 'EDIT' ? null : 'EDIT')}>수정</button>
           <button className="btn b-sec sm" onClick={() => setMode(mode === 'HOLD' ? null : 'HOLD')}>{it.status === 'HELD' ? '보류 유지' : '보류'}</button>
-          <button className="btn b-pri sm" disabled={!canConfirm || it.status === 'CONFIRMED' || busy} title={canConfirm ? '' : '근거 입력 후 확정 가능'} onClick={() => onSave([{ itemId: it.itemId, action: 'CONFIRM' }], '확정')}>확정</button>
+          <button className="btn b-pri sm" disabled={!canConfirm || it.status === 'CONFIRMED' || busy} title={canConfirm ? '' : '근거 입력 후 확정 가능'} onClick={() => onSave([{ itemId: it.itemId, action: 'CONFIRM' }], '확정')}>{busy ? <BusyLabel>저장 중</BusyLabel> : '확정'}</button>
         </div>
         {!canConfirm && <div className="mut12" style={{ marginTop: 8 }}>근거가 없어 확정할 수 없습니다. [수정]에서 값과 근거를 입력하세요.</div>}
         {mode && (
@@ -265,7 +266,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
             <label className="f">사유 메모<textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="수정 근거를 남겨 주세요" /></label>
             <div className="row">
               <button className="btn b-ghost sm" style={{ flex: 1 }} onClick={() => setMode(null)}>취소</button>
-              <button className="btn b-pri sm" style={{ flex: 2 }} onClick={submitForm} disabled={busy}>저장 · v{a.reviewVersion} 기준</button>
+              <button className="btn b-pri sm" style={{ flex: 2 }} onClick={submitForm} disabled={busy}>{busy ? <BusyLabel>저장 중</BusyLabel> : <>저장 · v{a.reviewVersion} 기준</>}</button>
             </div>
           </div>
         )}

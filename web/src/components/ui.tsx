@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon } from './Sprite';
+import { Loading } from './Loading';
 import { useUi } from '../store/uiStore';
 
 /* 상태 배지 — 색 + 아이콘 + 텍스트 (설계서 5.1) */
@@ -66,9 +67,10 @@ export function Toast() {
   );
 }
 
-export function Skeleton({ rows = 4 }: { rows?: number }) {
+export function Skeleton({ rows = 4, label = '불러오는 중' }: { rows?: number; label?: string }) {
   return (
-    <div className="card" style={{ padding: 16, display: 'grid', gap: 10 }} aria-busy="true" aria-label="불러오는 중">
+    <div className="card" style={{ padding: 16, display: 'grid', gap: 10 }} aria-busy="true">
+      <div style={{ marginBottom: 4 }}><Loading label={label} /></div>
       {Array.from({ length: rows }, (_, i) => (
         <div key={i} className="skel" style={{ height: 14, width: `${90 - i * 12}%` }} />
       ))}

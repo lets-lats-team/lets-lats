@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { drawingApi } from '../../api/drawing';
 import { Badge, ErrorBox, Info } from '../../components/ui';
+import { BusyLabel, Loading, STAGE_LABEL } from '../../components/Loading';
 import { newRequestId } from '../../lib/util';
 
 const pollMs = Number(import.meta.env.VITE_POLL_MS ?? 2000);
@@ -129,16 +130,19 @@ export function DrawingRegistration() {
               onChange={(e) => chooseFile(e.target.files?.[0] ?? null)} />
           </label>
           {canStart && <button className="btn b-pri sm" disabled={!name.trim() || !file || !!busy}>
-            {analysis.data?.state === 'FAILED' ? '판독 다시 요청' : '판독 시작'}
+            {busy ? <BusyLabel>처리 중</BusyLabel> : analysis.data?.state === 'FAILED' ? '판독 다시 요청' : '판독 시작'}
           </button>}
         </form>
-        {busy && <p role="status">{busy}</p>}
+        {busy && <Loading label={busy} />}
         {error && <ErrorBox error={error} />}
         {analysis.error && <ErrorBox error={analysis.error} onRetry={() => void analysis.refetch()} />}
         {analysisId && <div className="card pad20 stack14">
           <h2>판독 상태</h2>
           <div role="status">{analysis.data ? <Badge s={analysis.data.state} /> : '조회 중'}
             {' '}{analysis.data?.stage}</div>
+          {(!analysis.data || ['QUEUED', 'RUNNING'].includes(analysis.data.state)) && !analysis.error &&
+            <Loading label={`${STAGE_LABEL[analysis.data?.state === 'QUEUED' ? 'QUEUED' : analysis.data?.stage ?? ''] ?? '판독'} 중`}
+              hint="완료되면 이 화면이 자동으로 바뀝니다" />}
           {analysis.data?.state === 'FAILED' && <Info kind="err">{analysis.data.errorCode || '도면 판독에 실패했습니다.'}</Info>}
           {review && <>
             <h3>레이어 목록</h3>
@@ -147,20 +151,22 @@ export function DrawingRegistration() {
             )}</ul> : <p>도면에서 찾은 레이어가 없습니다.</p>}
             {!review.systems.length && <Info kind="warn">출력할 계통이 없습니다.</Info>}
             {(!exportId || artifact?.state === 'FAILED') && <button className="btn b-pri sm" type="button"
-              onClick={exportShd} disabled={!!busy || !review.systems.length}>SHD 출력</button>}
+              onClick={exportShd} disabled={!!busy || !review.systems.length}>{busy ? <BusyLabel>요청 중</BusyLabel> : 'SHD 출력'}</button>}
           </>}
         </div>}
         {output.error && <ErrorBox error={output.error} onRetry={() => void output.refetch()} />}
         {exportId && <div className="card pad20 stack14">
           <h2>SHD 출력 상태</h2>
           <div role="status">{artifact ? <Badge s={artifact.state} /> : '조회 중'}</div>
+          {(!artifact || ['QUEUED', 'RUNNING'].includes(artifact.state)) && !output.error &&
+            <Loading label="SHD 파일 만드는 중" hint="완료되면 내려받기 버튼이 나타납니다" />}
           {artifact?.state === 'FAILED' && <Info kind="err">{artifact.errorCode || '출력에 실패했습니다.'}</Info>}
           {artifact?.state === 'READY' && artifact.downloadUrl &&
             <a className="btn b-sec sm" href={artifact.downloadUrl} download={artifact.fileName || true}>
               {artifact.fileName || 'SHD'} 내려받기
             </a>}
           {artifact?.state === 'READY' && <button className="btn b-ghost sm" type="button"
-            disabled={output.isFetching} onClick={() => void output.refetch()}>내려받기 링크 갱신</button>}
+            disabled={output.isFetching} onClick={() => void output.refetch()}>{output.isFetching ? <BusyLabel>갱신 중</BusyLabel> : '내려받기 링크 갱신'}</button>}
         </div>}
       </div>
     </section>
