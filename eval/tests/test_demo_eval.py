@@ -102,3 +102,57 @@ def test_no_response_cause_recorded(have_files, tmp_path):
     sc = D.score(MODULE, tasks, res, d["response"], "claude-haiku-5-5")
     assert sc["counter"]["놓침"] == sc["total"] == 2
     assert {(r["보류"], r["검사"]) for r in sc["rows"]} == {("AI_NO_RESPONSE", "G1 형식 또는 무응답")}
+
+
+def test_percentile_nearest_rank():
+    assert run_demo_eval.percentile([4.0, 1.0, 10.0, 2.0, 3.0], 0.5) == 3.0
+    assert run_demo_eval.percentile([4.0, 1.0, 10.0, 2.0, 3.0], 0.95) == 10.0    # 표본이 적으면 최댓값
+    assert run_demo_eval.percentile([7.5], 0.95) == 7.5
+
+
+def _sc(rows, ok, total, wrong=0, num_ok=0, num_total=0, num_wrong=0):
+    from collections import Counter
+    return {"rows": rows, "total": total, "counter": Counter({"맞음": ok}), "wrong_pending": wrong,
+            "numeric_ok": num_ok, "numeric_total": num_total, "numeric_wrong_pending": num_wrong}
+
+
+def test_repeat_stats_spread_and_flips():
+    """반복 편차는 회차 정확도의 최대-최소(%p), 회차마다 판정이나 값이 달라진 줄만 흔들린 줄로 남긴다."""
+    same = {"pair_key": "a", "판정": "맞음", "모델": "('=', 'X', '')"}
+    r1 = {"doc": _sc([same, {"pair_key": "b", "판정": "맞음", "모델": "('>=', 25.0, 'kW')"}], 2, 2, num_ok=1, num_total=1)}
+    r2 = {"doc": _sc([same, {"pair_key": "b", "판정": "틀린 PENDING", "모델": "('>=', 2.5, 'kW')"}], 1, 2, wrong=1,
+                     num_total=1, num_wrong=1)}
+    st = run_demo_eval.repeat_stats([r1, r2])
+    assert [x["accuracy"] for x in st["runs"]] == [1.0, 0.5] and st["spread_pp"] == 50.0
+    assert st["runs"][1]["numeric_wrong_pending"] == 1
+    (f,) = st["flips"]
+    assert f["pair_key"] == "b" and f["회차별"] == ["맞음 ('>=', 25.0, 'kW')", "틀린 PENDING ('>=', 2.5, 'kW')"]
+    assert run_demo_eval.repeat_stats([r1])["spread_pp"] == 0.0
+
+
+def test_repeat_writes_summary_json(have_files, tmp_path):
+    """--repeat 2: 회차별 csv, 지표 표, summary.json. 숫자 칸은 시방서 25 kW 1줄 (모델 목록과 공사 방식은 숫자가 아님)."""
+    import json
+    run_dir, s = run_demo_eval.run(Namespace(role="L3", primary="gt", out=tmp_path, repeat=2), ANS)
+    j = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+    assert j["repeat"] == 2 and j["spread_pp"] == 0.0 and j["flips"] == [] and j["calls"] == {}
+    assert [(x["correct"], x["total"], x["numeric_ok"], x["numeric_total"]) for x in j["runs"]] == [(3, 3, 1, 1)] * 2
+    assert len(list(run_dir.glob("*_r2.csv"))) == 2 and "반복 편차 0.0%p" in (run_dir / "report.md").read_text(encoding="utf-8")
+    assert _by_role(s)["SPEC"]["numeric_ok"] == 1                                      # 반환값은 1회차
+
+
+def test_changed_number_held_by_g2(have_files, tmp_path):
+    """용량 숫자만 바꾼 응답(인용은 원문 그대로 25,000 W): G2가 인용과 값이 다르다고 보류해 틀린 숫자 PENDING이 생기지 않는다."""
+    from worker.roles.l3_spec.module import MODULE
+    from worker.roles.contract import RoleLimits
+    from worker.roles.testing import FakeContext, run_document
+    d = D.documents(ANS, "L3")[1]
+    def call(task, model):
+        r = D.gt_caller(d["response"])(task, model)
+        r["rules"][0]["value"] = "2500"
+        return r
+    tasks, res = run_document(MODULE, FakeContext(paths={d["doc"].id: d["path"]}, role_limits=RoleLimits()), d["doc"],
+                              call, "claude-haiku-5-5")
+    sc = D.score(MODULE, tasks, res, d["response"], "claude-haiku-5-5")
+    assert (sc["numeric_total"], sc["numeric_ok"], sc["numeric_wrong_pending"], sc["wrong_pending"]) == (1, 0, 0, 0)
+    assert [(r["판정"], r["보류"]) for r in sc["rows"]] == [("놓침", "AI_NO_EVIDENCE")]
