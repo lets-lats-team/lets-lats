@@ -69,7 +69,7 @@ class OpenApiContractTest {
     @Test
     void pathsMethodsAndResponseCodes() {
         Map<String, Set<String>> expected = new TreeMap<>(Map.ofEntries(
-                Map.entry("POST /api/projects", Set.of("201", "400", "401", "415")),
+                Map.entry("POST /api/projects", Set.of("201", "400", "401", "403", "415")),
                 Map.entry("GET /api/projects", Set.of("200", "400", "401")),
                 Map.entry("GET /api/projects/{projectId}", Set.of("200", "401", "403", "404")),
                 Map.entry("POST /api/projects/{projectId}/uploads", Set.of("200", "400", "401", "403", "404", "415")),
@@ -80,7 +80,11 @@ class OpenApiContractTest {
                 Map.entry("PATCH /api/analyses/{analysisId}/reviews", Set.of("200", "400", "401", "403", "404", "409", "415")),
                 Map.entry("POST /api/analyses/{analysisId}/exports", Set.of("202", "400", "401", "403", "404", "409", "415", "422")),
                 Map.entry("GET /api/exports/{exportId}", Set.of("200", "401", "403", "404")),
-                Map.entry("POST /api/exports/{exportId}/lats-checks", Set.of("201", "400", "401", "403", "404", "409", "415"))));
+                Map.entry("POST /api/exports/{exportId}/lats-checks", Set.of("201", "400", "401", "403", "404", "409", "415")),
+                Map.entry("POST /api/auth/signup", Set.of("201", "400", "403", "409", "415")),
+                Map.entry("POST /api/auth/login", Set.of("200", "400", "401", "415")),
+                Map.entry("POST /api/auth/logout", Set.of("204", "401", "403")),
+                Map.entry("GET /api/auth/me", Set.of("200", "401"))));
 
         Map<String, Set<String>> actual = new TreeMap<>();
         doc.path("paths").properties().forEach(path -> path.getValue().properties().forEach(op -> {
@@ -110,27 +114,32 @@ class OpenApiContractTest {
     @Test
     void errorCodesPerOperationAndInstance() {
         String body = "UNSUPPORTED_CONTENT_TYPE";
+        String csrf = "CSRF_TOKEN_INVALID";
         Map<String, Set<String>> expected = new TreeMap<>(Map.ofEntries(
-                Map.entry("POST /api/projects", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", body)),
+                Map.entry("POST /api/projects", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", body, csrf)),
                 Map.entry("GET /api/projects", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED")),
                 Map.entry("GET /api/projects/{projectId}", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
                 Map.entry("POST /api/projects/{projectId}/uploads", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
-                        "NOT_FOUND", "UNSUPPORTED_MEDIA_TYPE", body)),
+                        "NOT_FOUND", "UNSUPPORTED_MEDIA_TYPE", body, csrf)),
                 Map.entry("POST /api/projects/{projectId}/documents", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
-                        "NOT_FOUND", "IDEMPOTENCY_CONFLICT", "UNSUPPORTED_MEDIA_TYPE", body)),
+                        "NOT_FOUND", "IDEMPOTENCY_CONFLICT", "UNSUPPORTED_MEDIA_TYPE", body, csrf)),
                 Map.entry("POST /api/projects/{projectId}/analyses", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
-                        "NOT_FOUND", "IDEMPOTENCY_CONFLICT", body)),
+                        "NOT_FOUND", "IDEMPOTENCY_CONFLICT", body, csrf)),
                 Map.entry("GET /api/analyses/{analysisId}", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
                 Map.entry("GET /api/analyses/{analysisId}/background", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND",
                         "BACKGROUND_NOT_FOUND", "ANALYSIS_NOT_READY")),
                 Map.entry("PATCH /api/analyses/{analysisId}/reviews", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
-                        "NOT_FOUND", "REVIEW_VERSION_CONFLICT", "ANALYSIS_NOT_READY", body)),
+                        "NOT_FOUND", "REVIEW_VERSION_CONFLICT", "ANALYSIS_NOT_READY", body, csrf)),
                 Map.entry("POST /api/analyses/{analysisId}/exports", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
                         "NOT_FOUND", "IDEMPOTENCY_CONFLICT", "REVIEW_VERSION_CONFLICT", "ANALYSIS_NOT_READY",
-                        "SHD_REQUIRED_UNCONFIRMED", body)),
+                        "SHD_REQUIRED_UNCONFIRMED", body, csrf)),
                 Map.entry("GET /api/exports/{exportId}", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
                 Map.entry("POST /api/exports/{exportId}/lats-checks", Set.of("VALIDATION_FAILED", "CHECKSUM_MISMATCH",
-                        "TARGET_VERSION_MISMATCH", "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "EXPORT_NOT_CHECKABLE", body))));
+                        "TARGET_VERSION_MISMATCH", "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "EXPORT_NOT_CHECKABLE", body, csrf)),
+                Map.entry("POST /api/auth/signup", Set.of("VALIDATION_FAILED", "SIGNUP_CODE_INVALID", "LOGIN_ID_TAKEN", body)),
+                Map.entry("POST /api/auth/login", Set.of("VALIDATION_FAILED", "LOGIN_FAILED", body)),
+                Map.entry("POST /api/auth/logout", Set.of("UNAUTHENTICATED", csrf)),
+                Map.entry("GET /api/auth/me", Set.of("UNAUTHENTICATED"))));
         Map<String, Set<String>> extensions = Map.of(
                 "VALIDATION_FAILED", Set.of("errors"),
                 "REVIEW_VERSION_CONFLICT", Set.of("currentReviewVersion"),
@@ -148,7 +157,9 @@ class OpenApiContractTest {
                 Map.entry("IDEMPOTENCY_CONFLICT", "409"), Map.entry("REVIEW_VERSION_CONFLICT", "409"),
                 Map.entry("ANALYSIS_NOT_READY", "409"), Map.entry("EXPORT_NOT_CHECKABLE", "409"),
                 Map.entry("UNSUPPORTED_MEDIA_TYPE", "415"), Map.entry("UNSUPPORTED_CONTENT_TYPE", "415"),
-                Map.entry("SHD_REQUIRED_UNCONFIRMED", "422"));
+                Map.entry("SHD_REQUIRED_UNCONFIRMED", "422"),
+                Map.entry("LOGIN_FAILED", "401"), Map.entry("SIGNUP_CODE_INVALID", "403"),
+                Map.entry("CSRF_TOKEN_INVALID", "403"), Map.entry("LOGIN_ID_TAKEN", "409"));
         Map<String, Set<String>> expectedPairs = new TreeMap<>();
         expected.forEach((op, codes) -> expectedPairs.put(op, codes.stream()
                 .map(c -> statusOf.get(c) + " " + c).collect(java.util.stream.Collectors.toCollection(TreeSet::new))));

@@ -61,6 +61,8 @@ services:
       S3_PUBLIC_ENDPOINT: http://localhost:9000
       S3_ACCESS_KEY: ${MINIO_ROOT_USER}
       S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      # 베타 가입 코드(16자 이상). 비어 있으면 가입을 받지 않는다
+      LATSER_SIGNUP_CODE: ${LATSER_SIGNUP_CODE:-}
     depends_on:
       db:
         condition: service_healthy

@@ -13,6 +13,7 @@ import json
 import time
 
 CALL_LOG: list[dict] = []     # 호출 기록 (원문 없음): 작업 키, 모델, 걸린 초, 입력, 출력 토큰, 실패 사유
+FAILED_RAW: list[dict] = []   # 끊김, 해석 실패 호출의 원래 응답 (진단용, run_demo_eval이 failed_raw.json에 저장)
 L2_MAX_TOKENS = 4096          # 평가 실행기 RoleLimits(max_tokens=4096)와 같게
 L2_TIMEOUT = 40.0             # 평가 실행기 RoleLimits(timeout_s=40)와 같게
 SCHEMA_NAME = "boq_map"
@@ -20,9 +21,12 @@ SCHEMA_NAME = "boq_map"
 HAIKU_THINKING = {"type": "disabled"}
 
 
-def _log(task, model, t0, inp=0, out=0, error=""):
+def _log(task, model, t0, inp=0, out=0, error="", raw=None):
     CALL_LOG.append({"target_key": task.target_key, "model": model, "sec": round(time.monotonic() - t0, 2),
                      "in_tok": inp or 0, "out_tok": out or 0, "error": error})
+    if raw is not None:
+        FAILED_RAW.append({"target_key": task.target_key, "model": model, "error": error,
+                           "in_tok": inp or 0, "out_tok": out or 0, "raw": raw})
 
 
 def anthropic_caller(module, client=None):
@@ -43,14 +47,14 @@ def anthropic_caller(module, client=None):
             _log(task, model, t0, error=type(e).__name__)
             return None
         u = resp.usage
-        if resp.stop_reason in ("refusal", "max_tokens"):
-            _log(task, model, t0, u.input_tokens, u.output_tokens, f"stop_reason={resp.stop_reason}")
-            return None
         text = next((b.text for b in resp.content if b.type == "text"), "")
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            _log(task, model, t0, u.input_tokens, u.output_tokens, f"stop_reason={resp.stop_reason}", raw=text)
+            return None
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError:
-            _log(task, model, t0, u.input_tokens, u.output_tokens, "JSON 해석 실패")
+            _log(task, model, t0, u.input_tokens, u.output_tokens, "JSON 해석 실패", raw=text)
             return None
         _log(task, model, t0, u.input_tokens, u.output_tokens)
         return parsed
@@ -79,12 +83,12 @@ def openai_caller(module, effort: str | None = "low", client=None):
         u = getattr(resp, "usage", None)
         inp, out = (getattr(u, "input_tokens", 0), getattr(u, "output_tokens", 0)) if u else (0, 0)
         if getattr(resp, "status", "completed") != "completed":
-            _log(task, model, t0, inp, out, f"status={resp.status}")
+            _log(task, model, t0, inp, out, f"status={resp.status}", raw=getattr(resp, "output_text", "") or "")
             return None
         try:
             parsed = json.loads(resp.output_text or "")
         except json.JSONDecodeError:
-            _log(task, model, t0, inp, out, "JSON 해석 실패")
+            _log(task, model, t0, inp, out, "JSON 해석 실패", raw=resp.output_text or "")
             return None
         _log(task, model, t0, inp, out)
         return parsed

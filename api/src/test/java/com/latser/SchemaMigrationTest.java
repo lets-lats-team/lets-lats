@@ -29,7 +29,7 @@ class SchemaMigrationTest {
     static final List<String> TABLES = List.of(
             "analysis", "app_user", "document", "document_value", "drawing_layer", "event_log",
             "export_run", "lats_check", "project", "review_item", "review_revision", "source_ref",
-            "system_graph");
+            "system_graph", "spring_session", "spring_session_attributes");
 
     @Autowired
     JdbcTemplate jdbc;
@@ -38,7 +38,7 @@ class SchemaMigrationTest {
     void migrationsAreApplied() {
         List<String> applied = jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class);
-        assertThat(applied).containsExactly("1", "2");
+        assertThat(applied).containsExactly("1", "2", "3");
     }
 
     @Test
