@@ -78,6 +78,86 @@ export interface paths {
         patch: operations["saveReviews"];
         trace?: never;
     };
+    "/api/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A13 로그인
+         * @description 성공하면 기존 세션을 버리고 새 세션 쿠키와 새 XSRF-TOKEN 쿠키를 준다. 없는 아이디와 틀린 비밀번호는 같은 401이다.
+         */
+        post: operations["login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A14 로그아웃
+         * @description 현재 세션만 지우고 세션 쿠키를 지운다. 다른 기기의 세션은 남는다.
+         */
+        post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A15 내 정보
+         * @description XSRF-TOKEN 쿠키가 없으면 새로 준다. 앱을 다시 열면 이 쿠키가 없으므로 처음에 부른다.
+         */
+        get: operations["me"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/signup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A12 가입
+         * @description 가입 코드는 아이디 중복보다 먼저 확인한다. 가입한 계정은 USER이고 자동으로 로그인하지 않는다.
+         */
+        post: operations["signup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/exports/{exportId}": {
         parameters: {
             query?: never;
@@ -631,6 +711,30 @@ export interface components {
             /** @example OAC-5-1 */
             systemKey: string;
         };
+        /** @description A13, A15 로그인한 사용자 */
+        CurrentUser: {
+            /**
+             * @description 화면 머리에 보이는 이름
+             * @example 설계 담당 A
+             */
+            displayName: string;
+            /**
+             * @description 로그인 아이디(소문자)
+             * @example kim.design
+             */
+            loginId: string;
+            /**
+             * @description USER는 작업 담당, VERIFIER는 검증 담당
+             * @example USER
+             * @enum {string}
+             */
+            role: "USER" | "VERIFIER";
+            /**
+             * Format: uuid
+             * @example 8e5f7091-a2b3-4c45-fd67-08192a3b4c56
+             */
+            userId: string;
+        };
         DocumentCreated: {
             /**
              * Format: uuid
@@ -1069,6 +1173,19 @@ export interface components {
              */
             totalLengthM: number;
         };
+        /** @description A13 로그인 요청 */
+        LoginRequest: {
+            /**
+             * @description 로그인 아이디. 앞뒤 공백을 지우고 소문자로 바꿔 찾는다
+             * @example kim.design
+             */
+            loginId: string;
+            /**
+             * @description 공백을 자르지 않는다
+             * @example correct-horse-battery
+             */
+            password: string;
+        };
         /** @description 담당자 입력 근거. 서버가 MANUAL 근거로 저장한다 */
         ManualEvidence: {
             /**
@@ -1257,7 +1374,7 @@ export interface components {
              */
             allowedExtensions?: string[] | null;
             /**
-             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, BACKGROUND_NOT_FOUND, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED. 새 값이 더해질 수 있다.
+             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED. 새 값이 더해질 수 있다.
              * @example REVIEW_VERSION_CONFLICT
              */
             code: string;
@@ -1545,6 +1662,37 @@ export interface components {
              * @example 1.9.14.0
              */
             targetVersion: string;
+        };
+        /** @description A12 가입 요청 */
+        SignupRequest: {
+            /**
+             * @description 표시 이름 1~40자
+             * @example 설계 담당 A
+             */
+            displayName: string;
+            /**
+             * @description 영문 소문자, 숫자, `.`, `_`, `-`로 4~32자. 앞뒤 공백을 지우고 소문자로 바꿔 저장한다
+             * @example kim.design
+             */
+            loginId: string;
+            /**
+             * @description 10자 이상, UTF-8 72바이트 이하. 공백을 자르지 않는다
+             * @example correct-horse-battery
+             */
+            password: string;
+            /**
+             * @description 운영자에게 받은 베타 가입 코드. 비었거나 틀리면 403
+             * @example beta-2026-xxxxxxxx
+             */
+            signupCode?: string | null;
+        };
+        /** @description A12 가입 결과. 자동으로 로그인하지 않는다 */
+        SignupResult: {
+            /**
+             * Format: uuid
+             * @example 8e5f7091-a2b3-4c45-fd67-08192a3b4c56
+             */
+            userId: string;
         };
         /** @description 근거 위치. kind로 구분한다 */
         SourceRef: components["schemas"]["CadSourceRef"] | components["schemas"]["PdfSourceRef"] | components["schemas"]["XlsxSourceRef"] | components["schemas"]["HwpSourceRef"] | components["schemas"]["AiSourceRef"] | components["schemas"]["ManualSourceRef"];
@@ -1993,6 +2141,182 @@ export interface operations {
             };
         };
     };
+    login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrentUser"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    me: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrentUser"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    signup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignupRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getExport: {
         parameters: {
             query?: never;
@@ -2206,6 +2530,15 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
