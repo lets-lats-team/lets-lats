@@ -6,6 +6,10 @@ test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
 const shots = process.env.AUTH_SHOTS_DIR;
 
 test('내 계정 123 / 123456으로 바로 로그인한다', async ({ page }, info) => {
+  if (info.project.name === 'phone') {
+    // HTTP Android WebViews can provide getRandomValues without randomUUID.
+    await page.addInitScript(() => Reflect.deleteProperty(Crypto.prototype, 'randomUUID'));
+  }
   await page.goto('/#login');
   await expect(page.getByRole('heading', { name: '로그인' })).toBeVisible();
   if (shots) await page.screenshot({ path: `${shots}/login-${info.project.name}.png` });

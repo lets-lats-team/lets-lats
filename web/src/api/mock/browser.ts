@@ -1,3 +1,4 @@
+import { newRequestId } from '../../lib/util';
 import { http, HttpResponse } from 'msw';
 import { setupWorker } from 'msw/browser';
 import { authHandlers, authProblem, ownsProject, projectOwner } from './authHandlers';
@@ -25,7 +26,7 @@ export const worker = setupWorker(
   http.post('/api/projects', async ({ request }) => {
     const body = await request.json() as S['CreateProjectRequest'];
     if (!body.name?.trim()) return problem(request, 400, '작업명을 입력해 주세요.');
-    const projectId = crypto.randomUUID();
+    const projectId = newRequestId();
     const owner = await projectOwner();
     if (!owner) return authProblem(401, 'UNAUTHENTICATED');
     projects.set(projectId, owner);
@@ -37,7 +38,7 @@ export const worker = setupWorker(
     const file = await request.json() as S['CreateUploadRequest'];
     if (file.role !== 'DRAWING' || !/\.(dwg|dxf)$/i.test(file.fileName) || !(file.fileSize > 0))
       return problem(request, 415, 'DWG 또는 DXF 도면이 필요합니다.');
-    const objectKey = crypto.randomUUID();
+    const objectKey = newRequestId();
     uploads.set(objectKey, { projectId, file, uploaded: false });
     return HttpResponse.json<S['UploadTicket']>({
       objectKey, method: 'PUT', uploadUrl: new URL('/mock/uploads/' + objectKey, request.url).href,
