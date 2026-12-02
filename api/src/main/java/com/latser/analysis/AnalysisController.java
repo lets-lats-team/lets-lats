@@ -1,5 +1,8 @@
 package com.latser.analysis;
 
+import com.latser.auth.LoginUser;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import com.latser.common.Access;
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
 import com.latser.common.NotFoundException;
@@ -46,7 +49,10 @@ class AnalysisController {
     private final AnalysisRepository analyses;
     private final JsonMapper json;
 
-    AnalysisController(AnalysisRepository analyses, JsonMapper json) {
+    private final Access access;
+
+    AnalysisController(AnalysisRepository analyses, JsonMapper json, Access access) {
+        this.access = access;
         this.analyses = analyses;
         this.json = json;
     }
@@ -56,7 +62,9 @@ class AnalysisController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     @ErrorResponses({VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT})
     AnalysisAccepted createAnalysis(@Parameter(example = Examples.PROJECT_ID) @PathVariable UUID projectId,
-                                    @Valid @RequestBody CreateAnalysisRequest request) {
+                                    @Valid @RequestBody CreateAnalysisRequest request,
+                                    @AuthenticationPrincipal LoginUser user) {
+        access.requireProjectOwner(projectId, user);
         var existing = analyses.findByRequest(projectId, request.requestId());
         if (existing.isPresent()) {
             return existing.get();
@@ -87,7 +95,9 @@ class AnalysisController {
             @Parameter(description = "검토 상태로 거르기", example = "HELD") @RequestParam(required = false) ReviewStatus status,
             @Parameter(description = "이전 응답의 nextCursor", example = "eyJpdGVtIjoxMDB9") @RequestParam(required = false) String cursor,
             @Parameter(description = "검토 항목 한 쪽 개수(1~200)", example = "100")
-            @RequestParam(defaultValue = "100") @Min(1) @Max(200) int limit) {
+            @RequestParam(defaultValue = "100") @Min(1) @Max(200) int limit,
+            @AuthenticationPrincipal LoginUser user) {
+        access.requireAnalysisOwner(analysisId, user);
         // shortcut: MS 골격은 systemKey, status, cursor, limit을 무시하고 검토 항목과 미리보기를 비운다. PR 13에서 채운다
         AnalysisRepository.Row row = analyses.find(analysisId).orElseThrow(NotFoundException::new);
         List<Layer> layers = analyses.layers(analysisId).stream()

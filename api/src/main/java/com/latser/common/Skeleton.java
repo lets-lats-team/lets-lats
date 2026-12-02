@@ -6,10 +6,10 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.UUID;
 
-/** MS 골격의 임시 값과 요청 해시. 인증(PR 8)과 입력 해시 정규화(PR 10)가 오면 바뀐다. */
+/** MS 골격의 임시 값과 요청 해시. 입력 해시 정규화(PR 10)가 오면 바뀐다. */
 public final class Skeleton {
 
-    /** V2__seed_user.sql이 넣는 사용자. 인증 전까지 모든 요청의 주인이다 */
+    /** V2__seed_user.sql이 넣는 사용자. 비밀번호가 없어 로그인할 수 없고 시험의 기본 사용자로만 쓴다 */
     public static final UUID SEED_USER = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     private Skeleton() {

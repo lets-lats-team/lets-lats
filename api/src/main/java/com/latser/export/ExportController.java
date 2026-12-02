@@ -1,5 +1,8 @@
 package com.latser.export;
 
+import com.latser.auth.LoginUser;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import com.latser.common.Access;
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
 import com.latser.common.NotFoundException;
@@ -38,7 +41,10 @@ class ExportController {
     private final ObjectStorage storage;
     private final JsonMapper json;
 
-    ExportController(ExportRepository exports, ObjectStorage storage, JsonMapper json) {
+    private final Access access;
+
+    ExportController(ExportRepository exports, ObjectStorage storage, JsonMapper json, Access access) {
+        this.access = access;
         this.exports = exports;
         this.storage = storage;
         this.json = json;
@@ -50,7 +56,9 @@ class ExportController {
     @ErrorResponses({VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT,
             REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, SHD_REQUIRED_UNCONFIRMED})
     ExportAccepted createExport(@Parameter(example = Examples.ANALYSIS_ID) @PathVariable UUID analysisId,
-                                @Valid @RequestBody CreateExportRequest request) {
+                                @Valid @RequestBody CreateExportRequest request,
+                                @AuthenticationPrincipal LoginUser user) {
+        access.requireAnalysisOwner(analysisId, user);
         if (!(request instanceof CreateExportRequest.Shd shd)) {
             throw new NotImplementedException();   // CSV, PDF는 시연 뒤
         }
@@ -69,7 +77,8 @@ class ExportController {
     @Operation(summary = "A07 출력 상태와 내려받기 주소")
     @GetMapping("/api/exports/{exportId}")
     @ErrorResponses({UNAUTHENTICATED, FORBIDDEN, NOT_FOUND})
-    ExportView getExport(@Parameter(example = Examples.EXPORT_ID) @PathVariable UUID exportId) {
+    ExportView getExport(@Parameter(example = Examples.EXPORT_ID) @PathVariable UUID exportId, @AuthenticationPrincipal LoginUser user) {
+        access.requireExportReader(exportId, user);
         ExportRepository.Row row = exports.find(exportId).orElseThrow(NotFoundException::new);
         String fileName = null;
         ObjectStorage.SignedUrl download = null;

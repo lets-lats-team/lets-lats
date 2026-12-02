@@ -15,9 +15,6 @@ class DocumentRepository {
         this.jdbc = jdbc;
     }
 
-    boolean projectExists(UUID projectId) {
-        return jdbc.sql("SELECT count(*) FROM project WHERE id = ?").param(projectId).query(Long.class).single() > 0;
-    }
 
     Optional<UUID> findByRequest(UUID projectId, UUID requestId) {
         return jdbc.sql("SELECT id FROM document WHERE project_id = ? AND request_id = ?")

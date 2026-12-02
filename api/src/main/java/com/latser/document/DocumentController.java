@@ -1,9 +1,11 @@
 package com.latser.document;
 
+import com.latser.auth.LoginUser;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import com.latser.common.Access;
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
 import com.latser.common.InvalidRequestException;
-import com.latser.common.NotFoundException;
 import com.latser.common.ObjectStorage;
 import com.latser.common.Skeleton;
 import io.swagger.v3.oas.annotations.Operation;
@@ -37,8 +39,10 @@ class DocumentController {
     private final DocumentRepository documents;
     private final ObjectStorage storage;
     private final JsonMapper json;
+    private final Access access;
 
-    DocumentController(DocumentRepository documents, ObjectStorage storage, JsonMapper json) {
+    DocumentController(DocumentRepository documents, ObjectStorage storage, JsonMapper json, Access access) {
+        this.access = access;
         this.documents = documents;
         this.storage = storage;
         this.json = json;
@@ -48,11 +52,10 @@ class DocumentController {
     @PostMapping(value = "/uploads", consumes = MediaType.APPLICATION_JSON_VALUE)
     @ErrorResponses({VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, UNSUPPORTED_MEDIA_TYPE})
     UploadTicket createUpload(@Parameter(example = Examples.PROJECT_ID) @PathVariable UUID projectId,
-                              @Valid @RequestBody CreateUploadRequest request) {
+                              @Valid @RequestBody CreateUploadRequest request,
+                              @AuthenticationPrincipal LoginUser user) {
         request.role().requireAccepted(request.fileName());
-        if (!documents.projectExists(projectId)) {
-            throw new NotFoundException();
-        }
+        access.requireProjectOwner(projectId, user);
         // 원본 이름(한글, 공백, 경로 구분자)은 키에 넣지 않고 A02에서 file_name으로 남긴다
         String name = request.fileName();
         String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
@@ -66,11 +69,10 @@ class DocumentController {
     @ResponseStatus(HttpStatus.CREATED)
     @ErrorResponses({VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT, UNSUPPORTED_MEDIA_TYPE})
     DocumentCreated createDocument(@Parameter(example = Examples.PROJECT_ID) @PathVariable UUID projectId,
-                                   @Valid @RequestBody CreateDocumentRequest request) {
+                                   @Valid @RequestBody CreateDocumentRequest request,
+                                   @AuthenticationPrincipal LoginUser user) {
         request.role().requireAccepted(request.fileName());
-        if (!documents.projectExists(projectId)) {
-            throw new NotFoundException();
-        }
+        access.requireProjectOwner(projectId, user);
         var existing = documents.findByRequest(projectId, request.requestId());
         if (existing.isPresent()) {
             return new DocumentCreated(existing.get());
