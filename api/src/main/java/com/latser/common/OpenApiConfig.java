@@ -17,6 +17,7 @@ import org.springdoc.core.customizers.PropertyCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 
@@ -81,7 +82,8 @@ public class OpenApiConfig {
             }
             // 로그인이 필요한 상태 변경 요청은 X-XSRF-TOKEN 헤더가 없으면 403이다. 가입과 로그인은 로그인 전이라 빠진다
             boolean changesState = handlerMethod.hasMethodAnnotation(PostMapping.class)
-                    || handlerMethod.hasMethodAnnotation(PatchMapping.class);
+                    || handlerMethod.hasMethodAnnotation(PatchMapping.class)
+                    || handlerMethod.hasMethodAnnotation(DeleteMapping.class);
             if (changesState && codes.contains(ErrorCode.UNAUTHENTICATED)) {
                 codes.add(ErrorCode.CSRF_TOKEN_INVALID);
             }
