@@ -12,6 +12,8 @@ export function SessionGate({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const onLoginPage = route.section === 'login';
+  // 랜딩(route.view가 없는 화면)은 누구나 본다. 작업 화면만 로그인이 필요하다
+  const needsLogin = route.view !== null;
 
   useEffect(() => {
     if (!sessionEnabled) return;
@@ -39,16 +41,16 @@ export function SessionGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!sessionEnabled || !checked) return;
-    if (!account && !onLoginPage) location.replace('#login');
+    if (!account && needsLogin) location.replace('#login');
     // 로그인을 마치면 언제나 처음 화면(랜딩)으로 간다
     if (account && onLoginPage) location.replace('#top');
-  }, [account, checked, onLoginPage, route]);
+  }, [account, checked, needsLogin, onLoginPage, route]);
 
   if (!sessionEnabled) return <>{children}</>;
   if (!checked) return <main className="auth-screen">
     {error ? <div role="status">{error} <button className="btn b-sec sm" onClick={() => { setError(''); setAttempt(attempt + 1); }}>다시 시도</button></div>
       : <Loading label="로그인 상태 확인 중" />}
   </main>;
-  if (!account || onLoginPage) return <LoginPage />;
-  return <Fragment key={account.userId}>{children}</Fragment>;
+  if (onLoginPage || (!account && needsLogin)) return <LoginPage />;
+  return <Fragment key={account?.userId ?? 'guest'}>{children}</Fragment>;
 }

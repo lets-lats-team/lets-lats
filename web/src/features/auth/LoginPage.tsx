@@ -1,38 +1,41 @@
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { auth } from '../../api/auth';
 import { ApiError } from '../../api/contracts';
 import { loginIdPattern, normalizeLoginId, rememberChoice, setAccount, validPassword } from '../../api/session';
 import { AuthHero } from './AuthHero';
 import { BusyLabel } from '../../components/Loading';
 
-type Mode = 'login' | 'signup' | 'find-id' | 'reset';
+type Mode = 'login' | 'signup';
 
-const TITLE: Record<Mode, string> = { login: '로그인', signup: '회원가입', 'find-id': '아이디 찾기', reset: '비밀번호 재설정' };
+const TITLE: Record<Mode, string> = { login: '로그인', signup: '회원가입' };
 const LEAD: Record<Mode, string> = {
   login: '도면 검토와 SHD 산출물을 이어서 확인하세요.',
   signup: '회원가입하고 작업을 저장해 효율적으로 관리해 보세요.',
-  'find-id': '가입할 때 입력한 이름으로 아이디를 찾습니다.',
-  reset: '아이디와 이름을 확인한 뒤 새 비밀번호를 정합니다.',
 };
 
 const messages: Record<string, string> = {
   VALIDATION_FAILED: '입력한 내용을 확인해 주세요.',
   LOGIN_ID_TAKEN: '이미 사용 중인 아이디입니다.',
   LOGIN_FAILED: '아이디 또는 비밀번호가 올바르지 않습니다.',
-  ACCOUNT_NOT_FOUND: '입력한 정보와 일치하는 계정이 없습니다.',
   RATE_LIMITED: '요청이 많습니다. 잠시 뒤 다시 시도해 주세요.',
 };
+const CODE_INVALID = '가입 코드가 맞지 않거나 지금은 가입을 받지 않습니다.';
 
-const ID_RULE = '아이디는 영문 소문자와 숫자로 3~32자를 입력해 주세요.';
-const PW_RULE = '비밀번호는 6자 이상이고 UTF-8 기준 72바이트 이하여야 합니다.';
+const ID_RULE = '아이디는 영문 소문자, 숫자, ., _, -로 4~32자를 입력해 주세요.';
+const PW_RULE = '비밀번호는 10자 이상이고 UTF-8 기준 72바이트 이하여야 합니다.';
 const mock = import.meta.env.VITE_API_MODE !== 'real';
 
-function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (id: string) => ReactNode }) {
+/** #login?mode=signup이면 회원가입 탭을 연다(랜딩의 [회원가입] 버튼) */
+export const SIGNUP_HREF = '#login?mode=signup';
+const modeFromHash = (): Mode => new URLSearchParams(location.hash.split('?')[1] ?? '').get('mode') === 'signup' ? 'signup' : 'login';
+
+function Field({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string; children: (id: string) => ReactNode }) {
   const id = useId();
   return <div className="af">
     <label htmlFor={id}>{label}</label>
     {children(id)}
     {hint && <small>{hint}</small>}
+    {error && <small className="af-error" role="alert">{error}</small>}
   </div>;
 }
 
@@ -54,13 +57,14 @@ function PasswordInput({ id, value, onChange, disabled, autoComplete }: {
 }
 
 export function LoginPage() {
-  const [mode, setMode] = useState<Mode>('login');
+  const [mode, setMode] = useState<Mode>(modeFromHash);
+  const modeRef = useRef(mode);
+  const [signupCode, setSignupCode] = useState('');
+  const [codeError, setCodeError] = useState('');
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [remember, setRemember] = useState(true);
-  const [foundIds, setFoundIds] = useState<string[] | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -68,16 +72,25 @@ export function LoginPage() {
   useEffect(() => { document.title = TITLE[mode] + " · LET'S LATS"; }, [mode]);
 
   function switchMode(next: Mode, keepNotice = false) {
-    setMode(next); setPassword(''); setConfirm(''); setError(''); setFoundIds(null);
+    modeRef.current = next;
+    setMode(next); setPassword(''); setSignupCode(''); setCodeError(''); setError('');
     if (!keepNotice) setNotice('');
   }
+
+  // 로그인 화면에 머문 채 [로그인]·[회원가입] 주소로 옮겨 와도 탭을 맞춘다
+  useEffect(() => {
+    const on = () => { const next = modeFromHash(); if (next !== modeRef.current) switchMode(next); };
+    addEventListener('hashchange', on);
+    return () => removeEventListener('hashchange', on);
+  }, []);
 
   async function run(task: () => Promise<void>) {
     setBusy(true);
     try {
       await task();
     } catch (cause) {
-      setError(cause instanceof ApiError ? messages[cause.code] ?? cause.message : '요청을 완료하지 못했습니다. 다시 시도해 주세요.');
+      if (cause instanceof ApiError && cause.code === 'SIGNUP_CODE_INVALID') setCodeError(CODE_INVALID);
+      else setError(cause instanceof ApiError ? messages[cause.code] ?? cause.message : '요청을 완료하지 못했습니다. 다시 시도해 주세요.');
     } finally {
       setBusy(false);
     }
@@ -86,38 +99,28 @@ export function LoginPage() {
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
-    setError(''); setNotice('');
-    const name = displayName.trim();
-
-    if (mode === 'find-id') {
-      if (!name) return setError('이름을 입력해 주세요.');
-      return run(async () => setFoundIds((await auth.findId({ displayName: name })).loginIds));
-    }
-
+    setError(''); setNotice(''); setCodeError('');
     const id = normalizeLoginId(loginId);
     setLoginId(id);
-    if (!loginIdPattern.test(id)) return setError(ID_RULE);
 
-    if (mode === 'reset') {
-      if (!name) return setError('이름을 입력해 주세요.');
-      if (!validPassword(password)) return setError(PW_RULE);
-      if (password !== confirm) return setError('새 비밀번호와 확인 값이 다릅니다.');
-      return run(async () => {
-        await auth.resetPassword({ loginId: id, displayName: name, newPassword: password });
-        switchMode('login', true);
-        setNotice('비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요.');
-      });
-    }
-
-    if (!validPassword(password)) return setError(PW_RULE);
     if (mode === 'signup') {
+      const name = displayName.trim();
+      const code = signupCode.trim();
+      if (!code) return setCodeError('운영자에게 받은 가입 코드를 입력해 주세요.');
       if (!name || Array.from(name).length > 40) return setError('이름은 1~40자로 입력해 주세요.');
+      if (!loginIdPattern.test(id)) return setError(ID_RULE);
+      if (!validPassword(password)) return setError(PW_RULE);
+      // 가입 코드는 결과와 상관없이 화면에 남기지 않는다
+      setSignupCode('');
       return run(async () => {
-        await auth.signup({ loginId: id, password, displayName: name });
+        await auth.signup({ signupCode: code, loginId: id, password, displayName: name });
         switchMode('login', true);
         setNotice('회원가입을 마쳤습니다. 방금 만든 아이디로 로그인해 주세요.');
       });
     }
+
+    // 로그인 탭에는 형식 검사를 걸지 않는다. 판단은 서버가 한다
+    if (!id || !password) return setError('아이디와 비밀번호를 입력해 주세요.');
     return run(async () => {
       const account = await auth.login({ loginId: id, password, remember });
       rememberChoice.set(remember);
@@ -125,29 +128,31 @@ export function LoginPage() {
     });
   }
 
+  const signup = mode === 'signup';
+  const codeField = <Field label="가입 코드" hint="운영자에게 받은 가입 코드" error={codeError}>
+    {(id) => <input id={id} type="password" required autoComplete="off" autoCapitalize="none" spellCheck={false}
+      value={signupCode} disabled={busy} aria-invalid={!!codeError || undefined} onChange={(e) => setSignupCode(e.target.value)} />}
+  </Field>;
   const nameField = <Field label="이름">
     {(id) => <input id={id} required autoComplete="nickname" value={displayName} disabled={busy} onChange={(e) => setDisplayName(e.target.value)} />}
   </Field>;
-  const idField = <Field label="아이디" hint={mode === 'signup' ? '영문 소문자와 숫자 3~32자' : undefined}>
+  const idField = <Field label="아이디" hint={signup ? '영문 소문자, 숫자, . _ - 4~32자' : undefined}>
     {(id) => <input id={id} required autoComplete="username" autoCapitalize="none" spellCheck={false} inputMode="email"
       value={loginId} disabled={busy} onChange={(e) => setLoginId(e.target.value)} />}
   </Field>;
-  const pwLabel = mode === 'reset' ? '새 비밀번호' : '비밀번호';
-  const pwField = <Field label={pwLabel} hint={mode === 'login' ? undefined : '6자 이상 · UTF-8 기준 최대 72바이트'}>
-    {(id) => <PasswordInput id={id} value={password} onChange={setPassword} disabled={busy} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} />}
+  const pwField = <Field label="비밀번호" hint={signup ? '10자 이상 · UTF-8 기준 최대 72바이트' : undefined}>
+    {(id) => <PasswordInput id={id} value={password} onChange={setPassword} disabled={busy} autoComplete={signup ? 'new-password' : 'current-password'} />}
   </Field>;
 
-  const primary = { login: '로그인하기', signup: '회원가입하기', 'find-id': '아이디 찾기', reset: '비밀번호 바꾸기' }[mode];
-
   return <main className="auth-screen">
-    <aside className="auth-brand" aria-hidden="true">
-      <span className="auth-logo"><span className="mk"><i /><i /><i /></span>LET'S LATS</span>
-      <div className="auth-brand-copy">
+    <aside className="auth-brand">
+      <a className="auth-logo" href="#top" title="처음 화면으로"><span className="mk" aria-hidden="true"><i /><i /><i /></span>LET'S LATS</a>
+      <div className="auth-brand-copy" aria-hidden="true">
         <p className="auth-kicker">HVAC 설계 검토 플랫폼</p>
         <p className="auth-tagline">도면에서 SHD까지,<br />근거와 함께 확정합니다.</p>
       </div>
       {/* 단계 목록은 왼쪽, 건물 그림은 오른쪽에 겹쳐 놓아 세로 공간을 그림에 몰아준다 */}
-      <div className="auth-stage">
+      <div className="auth-stage" aria-hidden="true">
         <ol className="auth-steps">
           <li><b>01</b>도면 · 문서 등록</li>
           <li><b>02</b>오류 중심 검토</li>
@@ -155,66 +160,44 @@ export function LoginPage() {
         </ol>
         <AuthHero />
       </div>
-      <small>LG AX SCHOOL · TEAM 03</small>
+      <small aria-hidden="true">LG AX SCHOOL · TEAM 03</small>
     </aside>
 
     <section className="auth-panel">
       <div className="auth-card" aria-labelledby="auth-title">
-        <span className="auth-logo sm"><span className="mk"><i /><i /><i /></span>LET'S LATS</span>
+        <a className="auth-logo sm" href="#top" title="처음 화면으로"><span className="mk"><i /><i /><i /></span>LET'S LATS</a>
 
-        {(mode === 'find-id' || mode === 'reset') && (
-          <button type="button" className="auth-back" disabled={busy} onClick={() => switchMode('login')}>← 로그인으로</button>
-        )}
         <h1 id="auth-title">{TITLE[mode]}</h1>
         <p className="auth-lead">{LEAD[mode]}</p>
 
-        {(mode === 'login' || mode === 'signup') && (
-          <div className="auth-tabs" role="group" aria-label="계정 메뉴">
-            <button type="button" aria-pressed={mode === 'login'} disabled={busy} onClick={() => switchMode('login')}>로그인</button>
-            <button type="button" aria-pressed={mode === 'signup'} disabled={busy} onClick={() => switchMode('signup')}>회원가입</button>
-          </div>
-        )}
+        <div className="auth-tabs" role="group" aria-label="계정 메뉴">
+          <button type="button" aria-pressed={!signup} disabled={busy} onClick={() => switchMode('login')}>로그인</button>
+          <button type="button" aria-pressed={signup} disabled={busy} onClick={() => switchMode('signup')}>회원가입</button>
+        </div>
 
-        {mode === 'find-id' && foundIds ? (
-          <div className="auth-result" role="status">
-            <p>일치하는 아이디 {foundIds.length}개를 찾았습니다.</p>
-            <ul>{foundIds.map((id) => <li key={id} className="num">{id}</li>)}</ul>
-            <small>개인정보 보호를 위해 아이디 일부를 가렸습니다.</small>
-            <button type="button" className="btn b-pri auth-submit" onClick={() => switchMode('login')}>로그인하러 가기</button>
-            <button type="button" className="auth-link" onClick={() => switchMode('reset')}>비밀번호도 잊으셨나요?</button>
-          </div>
-        ) : (
-          <form className="auth-form" onSubmit={submit} noValidate>
-            {mode !== 'login' && nameField}
-            {mode !== 'find-id' && idField}
-            {mode !== 'find-id' && pwField}
-            {mode === 'reset' && <Field label="새 비밀번호 확인">
-              {(id) => <PasswordInput id={id} value={confirm} onChange={setConfirm} disabled={busy} autoComplete="new-password" />}
-            </Field>}
+        <form className="auth-form" onSubmit={submit} noValidate>
+          {signup && codeField}
+          {signup && nameField}
+          {idField}
+          {pwField}
 
-            {mode === 'login' && (
-              <div className="auth-row">
-                <label className="auth-check">
-                  <input type="checkbox" checked={remember} disabled={busy} onChange={(e) => setRemember(e.target.checked)} />
-                  로그인 상태 유지
-                </label>
-                <span className="auth-links">
-                  <button type="button" className="auth-link" disabled={busy} onClick={() => switchMode('find-id')}>아이디 찾기</button>
-                  <i aria-hidden="true" />
-                  <button type="button" className="auth-link" disabled={busy} onClick={() => switchMode('reset')}>비밀번호 재설정</button>
-                </span>
-              </div>
-            )}
+          {!signup && (
+            <div className="auth-row">
+              <label className="auth-check">
+                <input type="checkbox" checked={remember} disabled={busy} onChange={(e) => setRemember(e.target.checked)} />
+                로그인 상태 유지
+              </label>
+            </div>
+          )}
 
-            {error && <p className="auth-error" role="alert">{error}</p>}
-            {notice && <p className="auth-notice" role="status">{notice}</p>}
-            <button className="btn b-pri auth-submit" disabled={busy}>{busy ? <BusyLabel>처리 중</BusyLabel> : primary}</button>
-          </form>
-        )}
+          {error && <p className="auth-error" role="alert">{error}</p>}
+          {notice && <p className="auth-notice" role="status">{notice}</p>}
+          <button className="btn b-pri auth-submit" disabled={busy}>{busy ? <BusyLabel>처리 중</BusyLabel> : signup ? '회원가입하기' : '로그인하기'}</button>
+        </form>
 
-        {mock && mode === 'login' && (
-          <p className="auth-demo">내 계정 <code>123</code> / <code>123456</code></p>
-        )}
+        {mock && <p className="auth-demo">{signup
+          ? <>Mock 가입 코드 <code>mock-signup-code</code></>
+          : <>내 계정 <code>123</code> / <code>123456</code></>}</p>}
       </div>
     </section>
   </main>;

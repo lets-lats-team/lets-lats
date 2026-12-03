@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../../api/adapter';
 import { auth } from '../../api/auth';
-import { rememberChoice, sessionEnabled, setAccount, useSession } from '../../api/session';
+import { leaveAfterLogout, rememberChoice, sessionEnabled, setAccount, useSession } from '../../api/session';
 import { Badge } from '../../components/ui';
 import { BusyLabel, LoaderGrid } from '../../components/Loading';
 import { useProject } from '../../hooks/queries';
@@ -30,7 +30,7 @@ export function AccountPage() {
     setBusy(true);
     try {
       await auth.logout();
-      location.replace('#login');
+      leaveAfterLogout();
       setAccount(null);
     } catch (cause) {
       useUi.getState().notify((cause as Error).message);
@@ -82,7 +82,7 @@ export function AccountPage() {
               </Row>
               <Row k="연결 서버">{api.mode === 'mock' ? <Badge s="DEMO" text="Mock · 이 브라우저에만 저장" /> : '실제 API'}</Row>
             </dl>
-            <p className="mut12 acct-note">비밀번호를 바꾸려면 로그아웃한 뒤 로그인 화면의 [비밀번호 재설정]을 이용하세요.</p>
+            <p className="mut12 acct-note">비밀번호를 바꾸려면 운영자에게 문의하세요.</p>
             <button type="button" className="btn b-sec sm" disabled={busy} onClick={logout}>{busy ? <BusyLabel>로그아웃 중</BusyLabel> : '로그아웃'}</button>
           </div>
 

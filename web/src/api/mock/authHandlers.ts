@@ -3,10 +3,12 @@ import { compare, hash } from 'bcryptjs';
 import { openDB, type DBSchema } from 'idb';
 import { http, HttpResponse } from 'msw';
 import { loginIdPattern, readCookie, validPassword, type Account } from '../session';
-import type { FindIdInput, LoginInput, ResetPasswordInput, SignupInput } from '../auth';
+import type { LoginInput, SignupInput } from '../auth';
 import { mockSessionCookie as sessionCookie } from './config';
 
 const maxAge = 14 * 24 * 60 * 60;
+/** 목 모드 가입 코드. 실제 서버의 코드는 운영자가 따로 전달한다(D-036) */
+export const MOCK_SIGNUP_CODE = 'mock-signup-code';
 type MockUser = { account: Account; passwordHash: string };
 type MockSession = { loginId: string; csrf: string; expiresAt: number };
 interface MockDB extends DBSchema {
@@ -26,13 +28,6 @@ function cookie(name: string, value: string, age?: number) {
   const life = age === undefined ? '' : `; Max-Age=${age}`;
   document.cookie = `${name}=${encodeURIComponent(value)}; Path=/${life}; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
 }
-
-/** 아이디 가리기: 앞 절반만 보이고 나머지는 * (예: 123 → 12*, testuser → test****) */
-export function maskLoginId(id: string) {
-  const keep = Math.max(1, Math.ceil(id.length / 2));
-  return id.slice(0, keep) + '*'.repeat(id.length - keep);
-}
-const sameName = (a: string, b: string) => a.trim().normalize('NFC') === b.trim().normalize('NFC');
 
 export function authProblem(status: number, code: string): Response {
   return HttpResponse.json({ status, code, title: code, detail: code, type: 'about:blank' }, { status });
@@ -76,9 +71,12 @@ export const authHandlers = [
   }),
   http.post('/api/auth/signup', async ({ request }): Promise<Response> => {
     const input = await request.json() as SignupInput;
-    if (!loginIdPattern.test(input.loginId) || !validPassword(input.password) ||
+    if (typeof input.loginId !== 'string' || typeof input.password !== 'string' || typeof input.displayName !== 'string' ||
+        !loginIdPattern.test(input.loginId) || !validPassword(input.password) ||
         !input.displayName.trim() || Array.from(input.displayName.trim()).length > 40)
       return authProblem(400, 'VALIDATION_FAILED');
+    // 실제 API와 같이 가입 코드를 아이디 중복보다 먼저 본다. 코드가 틀리면 아이디가 있는지 알려 주지 않는다
+    if (input.signupCode !== MOCK_SIGNUP_CODE) return authProblem(403, 'SIGNUP_CODE_INVALID');
     const account: Account = { userId: newRequestId(), loginId: input.loginId, displayName: input.displayName.trim(), role: 'USER' };
     const database = await db;
     const passwordHash = await hash(input.password, 10);
@@ -106,32 +104,6 @@ export const authHandlers = [
     cookie(sessionCookie, id, age);
     cookie('XSRF-TOKEN', csrf, age);
     return HttpResponse.json(user.account);
-  }),
-  http.post('/api/auth/find-id', async ({ request }): Promise<Response> => {
-    const input = await request.json() as FindIdInput;
-    if (!input.displayName?.trim()) return authProblem(400, 'VALIDATION_FAILED');
-    const users = await (await db).getAll('users');
-    const found = users.filter((u) => sameName(u.account.displayName, input.displayName)).map((u) => maskLoginId(u.account.loginId));
-    if (!found.length) return authProblem(404, 'ACCOUNT_NOT_FOUND');
-    return HttpResponse.json({ loginIds: found.sort() });
-  }),
-  http.post('/api/auth/password-reset', async ({ request }): Promise<Response> => {
-    const input = await request.json() as ResetPasswordInput;
-    if (!validPassword(input.newPassword)) return authProblem(400, 'VALIDATION_FAILED');
-    const database = await db;
-    const user = await database.get('users', input.loginId);
-    if (!user || !sameName(user.account.displayName, input.displayName)) return authProblem(404, 'ACCOUNT_NOT_FOUND');
-    const passwordHash = await hash(input.newPassword, 10);
-    const tx = database.transaction(['users', 'sessions'], 'readwrite');
-    await tx.objectStore('users').put({ ...user, passwordHash }, input.loginId);
-    // 비밀번호를 바꾸면 그 계정의 기존 로그인은 모두 끝낸다
-    let cursor = await tx.objectStore('sessions').openCursor();
-    while (cursor) {
-      if (cursor.value.loginId === input.loginId) await cursor.delete();
-      cursor = await cursor.continue();
-    }
-    await tx.done;
-    return new HttpResponse(null, { status: 204 });
   }),
   http.get('/api/auth/me', async (): Promise<Response> => {
     const session = await currentSession();
