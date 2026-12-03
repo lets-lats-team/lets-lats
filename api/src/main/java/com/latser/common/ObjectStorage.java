@@ -25,12 +25,13 @@ import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 /**
- * 브라우저가 S3(로컬은 MinIO)에 직접 올리고 받는 서명 주소를 만든다. API가 S3에 직접 접속하는 것은 프로젝트를 지울 때뿐이다(A16).
+ * 브라우저가 S3(로컬은 MinIO)에 직접 올리고 받는 서명 주소를 만든다. API가 S3에 직접 접속하는 것은 업로드를 확인할 때(A02)와 프로젝트를 지울 때(A16)다.
  * 로컬은 S3_PUBLIC_ENDPOINT(브라우저 기준 주소), S3_ENDPOINT(컨테이너 안 주소)와 고정 키, AWS는 주소를 비우고 EC2 역할 자격 증명을 쓴다.
  */
 @Component
@@ -104,6 +105,29 @@ public class ObjectStorage {
         var signed = presigner.presignGetObject(
                 GetObjectPresignRequest.builder().signatureDuration(TTL).getObjectRequest(get).build());
         return new SignedUrl(signed.url().toString(), signed.expiration());
+    }
+
+    /**
+     * 올라온 객체의 크기를 돌려준다. 없거나 비었거나 maxBytes를 넘으면 400(objectKey)이다.
+     * 없는 키는 예외 종류가 SDK와 저장소마다 달라 상태 코드 404로 판정한다. 권한(403)이나 시간 초과는 설정 문제라 그대로 던진다
+     */
+    public long requireUploaded(String key, long maxBytes) {
+        Long size;
+        try {
+            size = s3.headObject(b -> b.bucket(bucket).key(key)).contentLength();
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404) {
+                throw new InvalidRequestException("objectKey", "업로드한 파일이 없습니다. A02A로 받은 주소에 파일을 올린 뒤 등록해 주세요.");
+            }
+            throw e;
+        }
+        if (size == null || size <= 0) {
+            throw new InvalidRequestException("objectKey", "업로드한 파일이 비어 있습니다.");
+        }
+        if (size > maxBytes) {
+            throw new InvalidRequestException("objectKey", "업로드한 파일이 %d바이트를 넘습니다.".formatted(maxBytes));
+        }
+        return size;
     }
 
     /**

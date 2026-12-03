@@ -624,7 +624,7 @@ export interface components {
         CreateDocumentRequest: {
             /** @example 붙임3_2 도면냉난방설비.dwg */
             fileName: string;
-            /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/drawing-01.dwg */
+            /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg */
             objectKey: string;
             /**
              * Format: uuid
@@ -1782,9 +1782,9 @@ export interface components {
              * @enum {string}
              */
             method: "PUT";
-            /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/drawing-01.dwg */
+            /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg */
             objectKey: string;
-            /** @example https://latser-files.s3.ap-northeast-2.amazonaws.com/projects/0b7c1d2e/uploads/drawing-01.dwg?X-Amz-Signature=abc123 */
+            /** @example https://latser-files.s3.ap-northeast-2.amazonaws.com/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=abc123 */
             uploadUrl: string;
         };
         /** @description 화면에 표시할 사용자 */
