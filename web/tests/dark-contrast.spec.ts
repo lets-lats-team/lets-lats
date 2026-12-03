@@ -1,0 +1,36 @@
+import { expect, test } from '@playwright/test';
+
+test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
+
+/** 다크 모드에서 버튼(.btn)이 바탕에 묻히지 않는지: 테두리나 바탕이 1.6:1, 글자가 3:1 이상 */
+const views = ['projects', 'register?p=p_inha', 'layers?p=p_inha', 'review?p=p_inha', 'table?p=p_inha', 'summary?p=p_inha', 'compare?p=p_inha', 'exports?p=p_inha', 'account'];
+test('다크 모드에서 버튼이 바탕에 묻히지 않는다', async ({ page }) => {
+  test.skip(test.info().project.name === 'phone', '같은 CSS라 데스크톱에서만 본다');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/#projects');
+  await page.getByLabel('아이디').fill('123'); await page.getByLabel('비밀번호').fill('123456');
+  await page.getByRole('button', { name: '로그인하기' }).click(); await page.waitForURL(/#top$/);
+  for (const v of views) {
+    await page.goto('/#' + v); await page.waitForTimeout(1500);
+    const bad = await page.evaluate(() => {
+      const rgb = (s: string) => (s.match(/[\d.]+/g) ?? []).map(Number);
+      const lum = ([r, g, b]: number[]) => { const f = (c: number) => { c /= 255; return c <= .03928 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }; return .2126 * f(r) + .7152 * f(g) + .0722 * f(b); };
+      const cr = (a: number[], b: number[]) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+      const behind = (el: Element | null): number[] => { while (el) { const c = rgb(getComputedStyle(el).backgroundColor); if (c.length >= 3 && (c[3] ?? 1) > 0.5) return c.slice(0, 3); el = el.parentElement; } return [18, 20, 23]; };
+      const out: string[] = [];
+      document.querySelectorAll('button.btn, a.btn').forEach((el) => {
+        const r = el.getBoundingClientRect(); if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') return;
+        const cs = getComputedStyle(el);
+        const own = rgb(cs.backgroundColor); const back = behind(el.parentElement);
+        const fill = own.length >= 3 && (own[3] ?? 1) > 0.5 ? own.slice(0, 3) : back;
+        const bw = parseFloat(cs.borderTopWidth); const bc = rgb(cs.borderTopColor);
+        const edge = Math.max(cr(fill, back), bw > 0 && (bc[3] ?? 1) > 0.3 ? cr(bc.slice(0, 3), back) : 1);
+        const text = cr(rgb(cs.color).slice(0, 3), fill);
+        if (el.classList.contains('btn') && (edge < 1.6 || text < 3)) out.push(`${(el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 24)} [${el.className}] edge=${edge.toFixed(2)} text=${text.toFixed(2)}`);
+      });
+      return out;
+    });
+    expect(bad, v).toEqual([]);
+  }
+});

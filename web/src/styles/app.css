@@ -509,3 +509,10 @@ button.mcard:active {
 [data-theme='dark'] .switch { background: #3a4048; }
 [data-theme='dark'] .t03, [data-theme='dark'] .lyr, [data-theme='dark'] .legend, [data-theme='dark'] .vt { color: var(--t1); }
 [data-theme='dark'] img { filter: brightness(.92); }
+/* 다크 모드 보조 버튼: 어두운 바탕에 묻히지 않게 빨간 테두리와 밝은 글자 */
+[data-theme='dark'] .btn.b-sec { background: #24161c; color: #ff8fb0; border: 1.5px solid var(--brand); }
+[data-theme='dark'] .btn.b-sec:hover:not(:disabled) { background: var(--tint); border-color: var(--brand-h); color: #ffb3c8; }
+[data-theme='dark'] .btn.b-ghost { background: #262a31; color: var(--t1); border: 1.5px solid #d8386a8c; }
+[data-theme='dark'] .btn.b-ghost:hover:not(:disabled) { background: #30353d; border-color: var(--brand-h); }
+[data-theme='dark'] .btn:focus-visible, [data-theme='dark'] button:focus-visible, [data-theme='dark'] a:focus-visible,
+[data-theme='dark'] select:focus-visible, [data-theme='dark'] input:focus-visible { outline-color: #ff8fb0; }
