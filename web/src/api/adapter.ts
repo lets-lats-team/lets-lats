@@ -19,6 +19,11 @@ export interface ApiAdapter {
   createProject(body: CreateProjectBody): Promise<Project>;
   /** Assumption: 작업 정보 수정 API는 미정 → 화면 저장용. 서버 계약 확정 시 교체 */
   updateProject(projectId: string, patch: Partial<Project>): Promise<Project>;
+  /**
+   * A16 — 작업과 그 도면 · 문서 · 분석 · 검토 · 출력 데이터를 즉시 지운다. 되돌릴 수 없다.
+   * 분석이나 출력이 진행 중이면 ApiError(409, PROJECT_BUSY), 파일 삭제 실패는 ApiError(503, STORAGE_DELETE_FAILED)
+   */
+  deleteProject(projectId: string): Promise<void>;
   /** A02A */
   requestUpload(projectId: string, body: UploadRequestBody): Promise<UploadTicket>;
   /** 서명 URL로 S3 직접 PUT */

@@ -92,6 +92,9 @@ export class RealApiAdapter implements ApiAdapter {
   async getProject(projectId: string) {
     return fromDetail(await http<components['schemas']['ProjectDetail']>('GET', `/api/projects/${projectId}`));
   }
+  deleteProject(projectId: string) {
+    return http<void>('DELETE', `/api/projects/${encodeURIComponent(projectId)}`);
+  }
   createProject(body: CreateProjectBody) {
     return http<Project>('POST', '/api/projects', body);
   }

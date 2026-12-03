@@ -54,6 +54,8 @@ function requireVerifier() {
 }
 const store = () => safeStorage<DB | null>('letslats-mock-db-v3:' + mockAccount().userId, null);
 const T = { queued: 1100, convert: 2400, extract: 3600 };
+/** Mock 출력은 이 시간(ms)이 지나면 READY */
+const EXPORT_READY_MS = 2300;
 
 function seedDb(): DB {
   const now = Date.now();
@@ -156,6 +158,25 @@ export class MockApiAdapter implements ApiAdapter {
     const p = db.projects[projectId];
     if (!p) throw new ApiError(404, 'NOT_FOUND', '작업을 찾을 수 없습니다.');
     return summarize(db, p);
+  }
+  /** A16. 실제 API처럼 분석이나 출력이 진행 중이면 409, 없으면 404 */
+  async deleteProject(projectId: string) {
+    await latency();
+    const db = load();
+    const p = db.projects[projectId];
+    if (!p) throw new ApiError(404, 'NOT_FOUND', '작업을 찾을 수 없습니다.');
+    const analysisIds = new Set(Object.values(db.analyses).filter((a) => a.projectId === projectId).map((a) => a.analysisId));
+    const exportIds = new Set(Object.values(db.exports).filter((e) => analysisIds.has(e.analysisId)).map((e) => e.exportId));
+    const busy = [...analysisIds].some((id) => ['QUEUED', 'RUNNING'].includes(materialize(db.analyses[id]).state))
+      || [...exportIds].some((id) => Date.now() - db.exports[id].startedAt < EXPORT_READY_MS);
+    if (busy) throw new ApiError(409, 'PROJECT_BUSY', '분석이나 출력이 진행 중입니다.');
+    const objectKeys = new Set([p.drawing, ...p.documents].flatMap((d) => (d ? [d.objectKey] : [])));
+    delete db.projects[projectId];
+    for (const id of analysisIds) delete db.analyses[id];
+    for (const id of exportIds) delete db.exports[id];
+    for (const key of objectKeys) delete db.files[key];
+    for (const [requestId, id] of Object.entries(db.requests)) if (analysisIds.has(id) || exportIds.has(id) || id === projectId) delete db.requests[requestId];
+    save(db);
   }
   async createProject(body: CreateProjectBody) {
     await latency();
@@ -325,7 +346,7 @@ export class MockApiAdapter implements ApiAdapter {
     const e = load().exports[exportId];
     if (!e) throw new ApiError(404, 'NOT_FOUND', '출력을 찾을 수 없습니다.');
     const el = Date.now() - e.startedAt;
-    const state = el < 900 ? 'QUEUED' : el < 2300 ? 'RUNNING' : 'READY';
+    const state = el < 900 ? 'QUEUED' : el < EXPORT_READY_MS ? 'RUNNING' : 'READY';
     const { startedAt: _s, sha, ...rest } = e;
     return { ...rest, state, sha256: state === 'READY' ? sha : null };
   }

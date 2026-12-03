@@ -32,6 +32,22 @@ export const worker = setupWorker(
     projects.set(projectId, owner);
     return HttpResponse.json<S['ProjectCreated']>({ projectId }, { status: 201 });
   }),
+  // A16. 분석이나 출력이 진행 중이면 409 PROJECT_BUSY
+  http.delete('/api/projects/:project', async ({ params, request }) => {
+    const projectId = String(params.project);
+    if (!projects.has(projectId)) return problem(request);
+    if (!await ownsProject(projects, projectId)) return authProblem(403, 'FORBIDDEN');
+    const owned = [...analyses].filter(([, job]) => job.projectId === projectId).map(([id]) => id);
+    const busy = owned.some((id) => Date.now() - analyses.get(id)!.started < 700)
+      || [...exports.values()].some((e) => owned.includes(e.analysisId) && Date.now() - Date.parse(e.createdAt) < 700);
+    if (busy) return authProblem(409, 'PROJECT_BUSY');
+    for (const [id, e] of exports) if (owned.includes(e.analysisId)) exports.delete(id);
+    for (const id of owned) analyses.delete(id);
+    for (const [id, owner] of documents) if (owner === projectId) documents.delete(id);
+    for (const [key, u] of uploads) if (u.projectId === projectId) uploads.delete(key);
+    projects.delete(projectId);
+    return new HttpResponse(null, { status: 204 });
+  }),
   http.post('/api/projects/:project/uploads', async ({ params, request }) => {
     const projectId = String(params.project);
     if (!await ownsProject(projects, projectId)) return authProblem(403, 'FORBIDDEN');

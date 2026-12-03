@@ -283,3 +283,16 @@
   --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f08a4b; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
   --cad-lbl: #d8dce2; --cad-unit-fill: #161b22;
 }
+
+/* 도면 관련 데이터 삭제 (A16) — 산출물 화면 맨 아래 */
+.btn.b-danger { background: var(--err); color: #fff; }
+.btn.b-danger:hover:not(:disabled) { filter: brightness(.9); }
+[data-theme='dark'] .btn.b-danger { color: #1b0c0a; }
+.del-zone { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-top: 16px; border: 1px solid var(--err); }
+.del-zone-body { flex: 1 1 280px; display: grid; gap: 4px; }
+.del-zone-body b { color: var(--err); }
+.del-zone-body p { margin: 0; }
+.del-title { margin: 0 0 10px; font-size: 18px; }
+.del-name { margin: 0 0 8px; }
+.del-error { display: block; margin: 12px 0 0; }
+.del-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
