@@ -19,6 +19,7 @@ import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
@@ -55,6 +56,9 @@ class SkeletonPathTest {
     @Autowired
     JdbcTemplate jdbc;
 
+    @Value("${s3.public-endpoint}")
+    String s3Endpoint;
+
     @Test
     void walksSkeletonPathFromProjectToDownload() throws Exception {
         String projectId = body(postJson("/api/projects", "{\"name\": \"골격 시험\"}").andExpect(status().isCreated()))
@@ -70,7 +74,7 @@ class SkeletonPathTest {
         // 원본 이름(한글, 공백, 대문자 확장자)은 키에 들어가지 않는다
         assertThat(objectKey).matches("projects/" + projectId + "/uploads/[0-9a-f-]{36}\\.dwg");
         assertThat(ticket.get("uploadUrl").asString())
-                .startsWith("http://localhost:9000/latser-test/" + objectKey + "?")
+                .startsWith(s3Endpoint + "/latser-test/" + objectKey + "?")
                 .contains("X-Amz-Signature=");
 
         String docRequest = """
@@ -157,7 +161,7 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.sha256").value("ab12"))
                 .andExpect(jsonPath("$.downloadExpiresAt").isNotEmpty()));
         assertThat(ready.get("downloadUrl").asString())
-                .startsWith("http://localhost:9000/latser-test/exports/" + exportId + ".shd?")
+                .startsWith(s3Endpoint + "/latser-test/exports/" + exportId + ".shd?")
                 .contains("response-content-disposition=attachment", "X-Amz-Signature=");
     }
 
