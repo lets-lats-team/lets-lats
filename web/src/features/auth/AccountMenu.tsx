@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { auth } from '../../api/auth';
-import { setAccount, useSession } from '../../api/session';
+import { leaveAfterLogout, setAccount, useSession } from '../../api/session';
 import { useUi } from '../../store/uiStore';
 import { BusyLabel } from '../../components/Loading';
 
@@ -13,7 +13,7 @@ export function AccountMenu() {
     setBusy(true);
     try {
       await auth.logout();
-      location.replace('#login');
+      leaveAfterLogout();
       setAccount(null);
     } catch (cause) {
       useUi.getState().notify((cause as Error).message);

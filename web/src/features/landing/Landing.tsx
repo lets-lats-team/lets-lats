@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { AccountMenu } from '../auth/AccountMenu';
+import { SIGNUP_HREF } from '../auth/LoginPage';
+import { sessionEnabled, useSession } from '../../api/session';
 import { ThemeToggle } from '../../components/ThemeToggle';
 import { Icon } from '../../components/Sprite';
 import { initHero } from './heroCanvas';
@@ -7,18 +9,12 @@ import { initBuildingCarousel } from './buildingCarousel';
 
 /** 소개 페이지 — 기존 웹사이트 구조 · 문구 · 클래스명을 그대로 유지합니다. */
 export function Landing({ section }: { section: string }) {
-  const [introDone, setIntroDone] = useState(() => !!section && section !== 'top');
+  const signedIn = useSession((s) => !!s.account);
   const sky = useRef<HTMLCanvasElement>(null);
   const hero = useRef<HTMLElement>(null);
   const cap = useRef<HTMLDivElement>(null);
   const nav = useRef<HTMLElement>(null);
   const track = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (introDone) return;
-    const t = setTimeout(() => setIntroDone(true), 2300);
-    return () => clearTimeout(t);
-  }, [introDone]);
 
   useEffect(() => {
     if (!sky.current || !hero.current || !cap.current) return;
@@ -43,30 +39,26 @@ export function Landing({ section }: { section: string }) {
 
   return (
     <div id="site">
-      {!introDone && (
-        <div id="intro" aria-hidden="true" onClick={() => setIntroDone(true)}>
-          <div className="intro-in">
-            <div className="bars"><i /><i /><i /></div>
-            <div className="intro-word">{"LET'S LATS".split('').map((c, i) => <span key={i} style={{ animationDelay: `${0.35 + i * 0.05}s` }}>{c === ' ' ? ' ' : c}</span>)}</div>
-            <div className="intro-sub">LG AX SCHOOL · TEAM 03 · 공조 설계 지원 AI Agent</div>
-            <div className="intro-line"><b /></div>
-          </div>
-        </div>
-      )}
       <header className="nav" id="nav" ref={nav}>
         <div className="wrap">
           <a className="logo" href="#top"><span className="mk"><i /><i /><i /></span>LET'S LATS</a>
           <nav aria-label="주요 메뉴">
-            <a href="#overview">프로젝트</a><a href="#inside">공조 설계</a><a href="#how">작동 방식</a><a href="#product">제품 체험</a><a href="#guide">사용 가이드</a><a href="#output">산출물</a>
+            <a href="#overview">프로젝트</a><a href="#inside">공조 설계</a><a href="#how">주요 기능</a><a href="#product">도면 검토</a><a href="#guide">사용 가이드</a><a href="#output">산출물</a>
             <a className="nav-work" href="#projects" title="내 작업 목록">내 작업</a>
           </nav>
           <ThemeToggle />
-          <AccountMenu />
-          <a className="btn sm b-pri mobile-cta" href="#projects">내 작업</a>
+          {sessionEnabled && !signedIn ? (
+            <div className="account-menu guest-menu">
+              <a href="#login">로그인</a>
+              <a className="btn sm b-pri" href={SIGNUP_HREF}>회원가입</a>
+            </div>
+          ) : <AccountMenu />}
+          {/* 로그인 전에는 휴대폰 상단을 [로그인]·[회원가입]에 내준다 */}
+          {!(sessionEnabled && !signedIn) && <a className="btn sm b-pri mobile-cta" href="#projects">내 작업</a>}
         </div>
       </header>
       <main id="top">
-        <section className={`hero ${introDone ? 'go' : ''}`} id="hero" ref={hero} aria-label="소개">
+        <section className="hero go" id="hero" ref={hero} aria-label="소개">
           <canvas id="sky" ref={sky} aria-hidden="true" />
           <div className="shade" />
           <span className="cv-tag">개념 시각화 · 실제 현장 아님</span>
@@ -132,7 +124,7 @@ export function Landing({ section }: { section: string }) {
 
         <section className="band how" id="how">
           <div className="wrap">
-            <div className="rv"><p className="k" style={{ color: '#ff8ab0' }}>작동 방식</p><h2>판독은 Agent가, 확정은 담당자가.</h2><p className="lede">다섯 단계 모두 워크벤치의 실제 화면으로 이어집니다.</p></div>
+            <div className="rv"><p className="k" style={{ color: '#ff8ab0' }}>주요 기능</p><h2>판독은 Agent가, 확정은 담당자가.</h2><p className="lede">다섯 단계 모두 워크벤치의 실제 화면으로 이어집니다.</p></div>
             <div className="track" id="track" ref={track}>
               <a href="#register" data-n="01"><b>도면 등록</b><span>DWG/DXF 1개와 선택 문서. AI 외부 전송은 기본 OFF.</span><u>작업 등록 →</u></a>
               <a href="#register" data-n="02"><b>첫 분석</b><span>레이어 목록 확인. 계통 분석 완료가 아닌 역할 지정 대기.</span><u>판독 진행 →</u></a>
@@ -150,8 +142,8 @@ export function Landing({ section }: { section: string }) {
         <section className="band" id="product">
           <div className="wrap prod">
             <div className="rv">
-              <p className="k">제품 체험</p><h2>밝고 정확한 CAD 검토 워크벤치</h2>
-              <p className="lede">도면 · 계통 트리 · 근거 패널이 한 화면에서 서로 연결됩니다. 기본 체험은 DWG/DXF 워크벤치이며, 샘플 도면으로 바로 확인할 수 있습니다.</p>
+              <p className="k">도면 검토</p><h2>밝고 정확한 CAD 검토 워크벤치</h2>
+              <p className="lede">도면 · 계통 트리 · 근거 패널이 한 화면에서 유기적으로 연결됩니다. DWG/DXF 기반의 검토 워크벤치를 제공하며, 샘플 도면을 통해 주요 기능을 바로 확인할 수 있습니다.</p>
               <ul className="demo-list">
                 <li><Icon name="i-check" />도면 ↔ 트리 ↔ 표 양방향 선택과 확대 · 팬 · 레이어 토글</li>
                 <li><Icon name="i-check" />평면 계산값 · 수직 보정값 · 설계 실장 · 상당장 · 현장 입력값 분리</li>
