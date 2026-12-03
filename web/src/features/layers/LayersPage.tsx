@@ -96,7 +96,7 @@ export function LayersPage() {
               <tr key={l.name}>
                 <td><b className="num">{l.name}</b></td>
                 <td className="r num">{l.entityCount.toLocaleString()}</td>
-                <td className="mut13">“{l.textSample}”</td>
+                <td className="mut13">{l.textSample ? `“${l.textSample}”` : '—'}</td>
                 <td><svg width="64" height="18"><line x1="2" y1="9" x2="62" y2="9" stroke={l.previewColor} strokeWidth="3" strokeDasharray={roles[l.name] === 'UNKNOWN' ? '4 3' : undefined} /></svg></td>
                 <td><RoleSelect name={l.name} value={roles[l.name]} onChange={(v) => setRoles({ ...roles, [l.name]: v })} /></td>
               </tr>
@@ -108,7 +108,7 @@ export function LayersPage() {
         {a.layers.map((l) => (
           <div key={l.name} className="mcard">
             <span className="mcard-h"><b className="num">{l.name}</b><span className="mut12 num">{l.entityCount.toLocaleString()}개</span></span>
-            <span className="mut12">“{l.textSample}”</span>
+            <span className="mut12">{l.textSample ? `“${l.textSample}”` : '—'}</span>
             <RoleSelect name={l.name} value={roles[l.name]} onChange={(v) => setRoles({ ...roles, [l.name]: v })} />
           </div>
         ))}

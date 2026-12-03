@@ -5,6 +5,7 @@ import {
   type StartAnalysisBody, type UploadRequestBody, type UploadTicket,
 } from '../contracts';
 import type { components } from '../generated/openapi';
+import { fromAnalysisView } from './analysisMapping';
 import { fromDetail, fromSummary } from './projectMapping';
 import { PUBLIC_AUTH_PATHS, readCookie, setAccount, useSession } from '../session';
 
@@ -118,8 +119,9 @@ export class RealApiAdapter implements ApiAdapter {
   startAnalysis(projectId: string, body: StartAnalysisBody) {
     return http<{ analysisId: string }>('POST', `/api/projects/${projectId}/analyses`, body);
   }
-  getAnalysis(analysisId: string, signal?: AbortSignal) {
-    return http<Analysis>('GET', `/api/analyses/${analysisId}`, undefined, signal);
+  /** A04 응답은 화면 타입과 모양이 달라(레이어 entityCounts · textSamples 등) 바꿔서 넘긴다 */
+  async getAnalysis(analysisId: string, signal?: AbortSignal): Promise<Analysis> {
+    return fromAnalysisView(await http<components['schemas']['AnalysisView']>('GET', `/api/analyses/${analysisId}`, undefined, signal));
   }
   saveReviews(analysisId: string, body: ReviewPatchBody) {
     return http<Analysis>('PATCH', `/api/analyses/${analysisId}/reviews`, body);
