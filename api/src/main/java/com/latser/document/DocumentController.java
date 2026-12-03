@@ -21,7 +21,6 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -57,11 +56,11 @@ class DocumentController {
         request.role().requireAccepted(request.fileName());
         access.requireProjectOwner(projectId, user);
         // 원본 이름(한글, 공백, 경로 구분자)은 키에 넣지 않고 A02에서 file_name으로 남긴다
-        String name = request.fileName();
-        String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        String ext = DocumentRole.extension(request.fileName());
         String key = "projects/%s/uploads/%s.%s".formatted(projectId, UUID.randomUUID(), ext);
-        ObjectStorage.SignedUrl put = storage.presignPut(key, request.contentType());
-        return new UploadTicket(key, put.url(), "PUT", Map.of("Content-Type", request.contentType()), put.expiresAt());
+        String contentType = DocumentRole.contentType(ext);
+        ObjectStorage.SignedUrl put = storage.presignPut(key, contentType, request.fileSize());
+        return new UploadTicket(key, put.url(), "PUT", Map.of("Content-Type", contentType), put.expiresAt());
     }
 
     @Operation(summary = "A02 문서 등록")
