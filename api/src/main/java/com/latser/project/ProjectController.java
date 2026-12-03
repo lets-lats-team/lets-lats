@@ -4,7 +4,6 @@ import com.latser.auth.LoginUser;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
-import com.latser.common.NotImplementedException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.Valid;
@@ -58,15 +57,17 @@ class ProjectController {
             @Parameter(description = "이전 응답의 nextCursor", example = "eyJjcmVhdGVkQXQiOiIyMDI2LTExLTI2In0")
             @RequestParam(required = false) String cursor,
             @Parameter(description = "한 쪽 개수(1~100)", example = "20")
-            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int limit) {
-        throw new NotImplementedException();
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int limit,
+            @AuthenticationPrincipal LoginUser user) {
+        return projects.list(user.id(), cursor, limit);
     }
 
     @Operation(summary = "A11 프로젝트 상세")
     @GetMapping("/{projectId}")
     @ErrorResponses({UNAUTHENTICATED, FORBIDDEN, NOT_FOUND})
-    ProjectDetail getProject(@Parameter(example = Examples.PROJECT_ID) @PathVariable UUID projectId) {
-        throw new NotImplementedException();
+    ProjectDetail getProject(@Parameter(example = Examples.PROJECT_ID) @PathVariable UUID projectId,
+                             @AuthenticationPrincipal LoginUser user) {
+        return projects.detail(projectId, user.id());
     }
 
     @Operation(summary = "A16 프로젝트 삭제", description = """

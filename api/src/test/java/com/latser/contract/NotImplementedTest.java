@@ -47,12 +47,9 @@ class NotImplementedTest {
     }
 
     Stream<Arguments> endpoints() {
-        String project = "/api/projects/" + Examples.PROJECT_ID;
         String analysis = "/api/analyses/" + Examples.ANALYSIS_ID;
         String export = "/api/exports/" + Examples.EXPORT_ID;
         return Stream.of(
-                Arguments.of("A10", HttpMethod.GET, "/api/projects", null),
-                Arguments.of("A11", HttpMethod.GET, project, null),
                 Arguments.of("A04A", HttpMethod.GET, analysis + "/background", null),
                 Arguments.of("A05", HttpMethod.PATCH, analysis + "/reviews", "SaveReviewsRequest"),
                 Arguments.of("A08", HttpMethod.POST, export + "/lats-checks", "CreateLatsCheckRequest"));
