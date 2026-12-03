@@ -107,6 +107,8 @@
 .auth-logo .mk i:nth-child(1) { height: 8px; }
 .auth-logo .mk i:nth-child(2) { height: 13px; }
 .auth-logo .mk i:nth-child(3) { height: 18px; }
+a.auth-logo { color: inherit; text-decoration: none; }
+a.auth-logo:hover { opacity: .8; }
 @media (min-width: 900px) { .auth-card .auth-logo.sm { display: none; } }
 
 /* 오른쪽 입력 영역 */
@@ -150,6 +152,8 @@
 .af { display: grid; gap: 6px; }
 .af label { font-size: 13px; font-weight: 600; color: var(--t1); }
 .af small { font-size: 12px; color: var(--t2); }
+.af small.af-error { color: var(--err); font-weight: 600; }
+.af input[aria-invalid="true"] { border-color: var(--err); }
 .af code, .auth-demo code { font: 600 12px var(--n); color: var(--t1); background: var(--sub); padding: 1px 6px; border-radius: 5px; }
 .af input {
   width: 100%;
@@ -212,6 +216,8 @@
 .account-menu a { text-decoration: none; font-weight: 600; }
 .account-menu a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .account-menu a { max-width: 9em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.guest-menu a { white-space: nowrap; }
+.guest-menu a.btn { max-width: none; text-decoration: none; }
 .account-menu button { min-height: 40px; border: 0; background: transparent; color: inherit; text-decoration: underline; }
 @media (max-width: 600px) {
   .account-menu { gap: 4px; }

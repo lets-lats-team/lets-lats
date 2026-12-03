@@ -87,7 +87,7 @@ test('다크 모드: 기기 설정을 따르고, 버튼으로 바꾼 값을 기�
   await page.goto('/#projects');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   const toggle = page.locator('.top .themeb');
-  await toggle.click(); // 기기 설정 → 라이트
+  await toggle.click(); // 기기 설정(다크) → 라이트
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
