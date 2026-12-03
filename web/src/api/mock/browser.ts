@@ -3,12 +3,15 @@ import { http, HttpResponse } from 'msw';
 import { setupWorker } from 'msw/browser';
 import { authHandlers, authProblem, ownsProject, projectOwner } from './authHandlers';
 import type { components } from '../generated/openapi';
+import { contentTypeFor, extOf, MAX_UPLOAD_BYTES, ROLE_EXTENSIONS } from '../uploadRules';
 
 type S = components['schemas'];
-type Upload = { projectId: string; file: S['CreateUploadRequest']; uploaded: boolean };
+type Upload = { projectId: string; file: S['CreateUploadRequest']; contentType: string; uploaded: boolean };
 const projects = new Map<string, string>();
 const uploads = new Map<string, Upload>();
 const documents = new Map<string, string>();
+/** A02 requestId → 보낸 본문 (같은 requestId에 다른 본문이면 409) */
+const documentBodies = new Map<string, string>();
 const analyses = new Map<string, { projectId: string; drawingId: string; started: number }>();
 const exports = new Map<string, S['ExportView']>();
 const systemKey = 'SKELETON-1';
@@ -19,6 +22,17 @@ function problem(request: Request, status = 404, detail = '요청한 항목을 �
     type: 'about:blank', title: detail, detail, instance: new URL(request.url).pathname,
     status, code: status === 404 ? 'NOT_FOUND' : 'VALIDATION_FAILED',
   }, { status });
+}
+
+/** 실제 API의 400 VALIDATION_FAILED · 415 · 409와 같은 모양 */
+function fieldProblem(request: Request, field: string, message: string): Response {
+  return HttpResponse.json<S['Problem']>({
+    type: 'about:blank', title: '입력한 내용을 확인해 주세요.', detail: message, instance: new URL(request.url).pathname,
+    status: 400, code: 'VALIDATION_FAILED', errors: [{ field, message }],
+  }, { status: 400 });
+}
+function codeProblem(request: Request, status: number, code: string, detail: string): Response {
+  return HttpResponse.json<S['Problem']>({ type: 'about:blank', title: detail, detail, instance: new URL(request.url).pathname, status, code }, { status });
 }
 
 export const worker = setupWorker(
@@ -52,31 +66,51 @@ export const worker = setupWorker(
     const projectId = String(params.project);
     if (!await ownsProject(projects, projectId)) return authProblem(403, 'FORBIDDEN');
     const file = await request.json() as S['CreateUploadRequest'];
-    if (file.role !== 'DRAWING' || !/\.(dwg|dxf)$/i.test(file.fileName) || !(file.fileSize > 0))
-      return problem(request, 415, 'DWG 또는 DXF 도면이 필요합니다.');
-    const objectKey = newRequestId();
-    uploads.set(objectKey, { projectId, file, uploaded: false });
+    // PR 9: fileSize 1~50 MiB, 역할별 확장자(BOQ xlsx · pdf, SPEC · NOTICE pdf · hwp · hwpx), Content-Type은 서버가 확장자로 정한다
+    if (!Number.isInteger(file.fileSize) || file.fileSize < 1 || file.fileSize > MAX_UPLOAD_BYTES)
+      return fieldProblem(request, 'fileSize', '파일 크기는 1바이트 이상 50 MiB 이하여야 합니다.');
+    if (!ROLE_EXTENSIONS[file.role]?.includes(extOf(file.fileName)))
+      return codeProblem(request, 415, 'UNSUPPORTED_MEDIA_TYPE', '이 문서 종류에 쓸 수 없는 파일 형식입니다.');
+    const objectKey = `projects/${projectId}/uploads/${newRequestId()}.${extOf(file.fileName)}`;
+    const contentType = contentTypeFor(file.fileName);
+    uploads.set(objectKey, { projectId, file, contentType, uploaded: false });
     return HttpResponse.json<S['UploadTicket']>({
-      objectKey, method: 'PUT', uploadUrl: new URL('/mock/uploads/' + objectKey, request.url).href,
-      headers: { 'Content-Type': file.contentType }, expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      objectKey, method: 'PUT', uploadUrl: new URL('/mock/uploads/' + encodeURIComponent(objectKey), request.url).href,
+      headers: { 'Content-Type': contentType }, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
     });
   }),
   http.put('/mock/uploads/:key', async ({ params, request }) => {
-    const upload = uploads.get(String(params.key));
+    const upload = uploads.get(decodeURIComponent(String(params.key)));
     if (!upload) return problem(request);
-    if (request.headers.get('Content-Type') !== upload.file.contentType ||
+    // S3처럼 서명한 헤더가 다르거나 크기가 1바이트라도 다르면 403.
+    // 시험용: sessionStorage에 letslats-mock-fail-upload가 있으면 한 번 실패한다(다시 올리기 흐름 확인)
+    const failOnce = sessionStorage.getItem('letslats-mock-fail-upload') === '1';
+    if (failOnce) sessionStorage.removeItem('letslats-mock-fail-upload');
+    if (failOnce || request.headers.get('Content-Type') !== upload.contentType ||
         (await request.arrayBuffer()).byteLength !== upload.file.fileSize)
-      return problem(request, 400, '파일 또는 업로드 헤더를 확인해 주세요.');
+      return new HttpResponse('SignatureDoesNotMatch', { status: 403 });
     upload.uploaded = true;
     return new HttpResponse(null, { status: 200 });
   }),
   http.post('/api/projects/:project/documents', async ({ params, request }) => {
     const body = await request.json() as S['CreateDocumentRequest'];
+    const projectId = String(params.project);
+    if (!projects.has(projectId)) return problem(request);
+    if (!await ownsProject(projects, projectId)) return authProblem(403, 'FORBIDDEN');
+    const sent = JSON.stringify({ ...body, requestId: undefined });
+    const before = documentBodies.get(body.requestId);
+    if (before !== undefined) {
+      if (before !== sent) return codeProblem(request, 409, 'IDEMPOTENCY_CONFLICT', '같은 요청 ID로 다른 내용을 보냈습니다.');
+      return HttpResponse.json<S['DocumentCreated']>({ documentId: body.requestId }, { status: 201 });
+    }
     const upload = uploads.get(body.objectKey);
-    if (!upload?.uploaded || upload.projectId !== params.project) return problem(request);
-    if (!await ownsProject(projects, upload.projectId)) return authProblem(403, 'FORBIDDEN');
+    if (!upload?.uploaded || upload.projectId !== projectId) return fieldProblem(request, 'objectKey', '올린 파일을 찾을 수 없습니다.');
+    if (extOf(body.objectKey) !== extOf(body.fileName)) return fieldProblem(request, 'fileName', '파일 이름의 확장자가 올린 파일과 다릅니다.');
+    if (!ROLE_EXTENSIONS[body.role]?.includes(extOf(body.fileName)))
+      return codeProblem(request, 415, 'UNSUPPORTED_MEDIA_TYPE', '이 문서 종류에 쓸 수 없는 파일 형식입니다.');
     const documentId = body.requestId;
-    documents.set(documentId, upload.projectId);
+    documents.set(documentId, projectId);
+    documentBodies.set(body.requestId, sent);
     return HttpResponse.json<S['DocumentCreated']>({ documentId }, { status: 201 });
   }),
   http.post('/api/projects/:project/analyses', async ({ params, request }) => {

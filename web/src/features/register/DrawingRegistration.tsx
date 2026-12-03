@@ -1,6 +1,11 @@
-import { useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../../api/adapter';
 import { drawingApi } from '../../api/drawing';
+import { uploadProblem } from '../../api/uploadRules';
+import { qk, useProject } from '../../hooks/queries';
+import { useRoute } from '../../lib/router';
+import { DocumentUploadCard, SavedRow, useDocumentUpload } from './DocumentUpload';
 import { Badge, ErrorBox, Info } from '../../components/ui';
 import { BusyLabel, Loading, STAGE_LABEL } from '../../components/Loading';
 import { newRequestId } from '../../lib/util';
@@ -8,9 +13,23 @@ import { newRequestId } from '../../lib/util';
 const pollMs = Number(import.meta.env.VITE_POLL_MS ?? 2000);
 
 export function DrawingRegistration() {
+  const route = useRoute();
+  const qc = useQueryClient();
+  // 실제 API 모드에서 #register?p=…로 연 작업은 그 작업에 문서를 더 올린다
+  const opened = api.mode === 'real' ? route.projectId : null;
   const [name, setName] = useState('');
   const [file, setFile] = useState<File | null>(null);
-  const [projectId, setProjectId] = useState('');
+  const [projectId, setProjectId] = useState(opened ?? '');
+  // 작업 상세(A11)의 문서 목록. Mock의 이 화면은 MSW 메모리 작업이라 A11이 없고, 올린 것만 보인다
+  const project = useProject(api.mode === 'real' && projectId ? projectId : null);
+  const uploader = useDocumentUpload(drawingApi, projectId || null, () => qc.invalidateQueries({ queryKey: qk.project(projectId) }));
+
+  useEffect(() => {
+    if (opened && opened !== projectId) { setProjectId(opened); uploader.clear(); }
+  }, [opened]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (project.data && !name) setName(project.data.name);
+  }, [project.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const [objectKey, setObjectKey] = useState('');
   const [documentId, setDocumentId] = useState('');
   const [analysisId, setAnalysisId] = useState('');
@@ -44,9 +63,10 @@ export function DrawingRegistration() {
     setAnalysisId('');
     setExportId('');
     setRequestIds({ document: newRequestId(), analysis: newRequestId(), output: newRequestId() });
-    if (next && (!/\.(dwg|dxf)$/i.test(next.name) || next.size === 0)) {
+    const problem = next && uploadProblem(next.name, next.size, 'DRAWING');
+    if (problem) {
       setFile(null);
-      setError(new Error('내용이 있는 DWG 또는 DXF 파일을 선택해 주세요.'));
+      setError(new Error(problem));
     } else {
       setFile(next);
     }
@@ -125,7 +145,7 @@ export function DrawingRegistration() {
           <label className="f">작업명
             <input value={name} onChange={(e) => setName(e.target.value)} required disabled={!!busy || !!projectId} />
           </label>
-          <label className="f">설비 도면 (DWG 또는 DXF)
+          <label className="f">설비 도면 (DWG 또는 DXF · 50 MB 이하)
             <input type="file" accept=".dwg,.dxf" disabled={!!busy || !canStart}
               onChange={(e) => chooseFile(e.target.files?.[0] ?? null)} />
           </label>
@@ -133,6 +153,15 @@ export function DrawingRegistration() {
             {busy ? <BusyLabel>처리 중</BusyLabel> : analysis.data?.state === 'FAILED' ? '판독 다시 요청' : '판독 시작'}
           </button>}
         </form>
+        {projectId
+          ? <>
+            {project.data && (project.data.drawing || project.data.documents.length > 0) && <div className="card pad20">
+              <b>등록된 도면</b>
+              <div className="files">{project.data.drawing ? <SavedRow doc={project.data.drawing} /> : <div className="mut12">아직 도면이 없습니다.</div>}</div>
+            </div>}
+            <DocumentUploadCard uploader={uploader} existing={project.data?.documents ?? []} mock={api.mode === 'mock'} disabled={!!busy} />
+          </>
+          : <Info kind="demo">작업을 만들면(판독 시작) 내역서 · 시방서 · 공고문을 올릴 수 있습니다.</Info>}
         {busy && <Loading label={busy} />}
         {error && <ErrorBox error={error} />}
         {analysis.error && <ErrorBox error={analysis.error} onRetry={() => void analysis.refetch()} />}

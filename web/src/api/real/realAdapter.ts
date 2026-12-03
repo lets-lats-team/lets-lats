@@ -1,11 +1,12 @@
 import type { ApiAdapter } from '../adapter';
 import {
-  ApiError, HTTP_GUIDE, type Analysis, type AppEvent, type CreateExportBody, type CreateProjectBody, type DocumentMeta,
+  ApiError, HTTP_GUIDE, type Analysis, type AppEvent, type CreateExportBody, type CreateProjectBody,
   type ExportJob, type LatsCheckBody, type Project, type RegisterDocumentBody, type ReviewPatchBody,
   type StartAnalysisBody, type UploadRequestBody, type UploadTicket,
 } from '../contracts';
 import type { components } from '../generated/openapi';
 import { fromAnalysisView } from './analysisMapping';
+import { drawingApi } from '../drawing';
 import { fromDetail, fromSummary } from './projectMapping';
 import { PUBLIC_AUTH_PATHS, readCookie, setAccount, useSession } from '../session';
 
@@ -102,22 +103,15 @@ export class RealApiAdapter implements ApiAdapter {
   async updateProject(_projectId: string, _patch: Partial<Project>): Promise<Project> {
     return notInContract('작업 정보 수정');
   }
+  // A02A · 서명 PUT · A02는 도면 등록과 같은 drawingApi(생성 타입)를 그대로 쓴다
   requestUpload(projectId: string, body: UploadRequestBody) {
-    return http<UploadTicket>('POST', `/api/projects/${projectId}/uploads`, body);
+    return drawingApi.requestUpload(projectId, body);
   }
   putFile(ticket: UploadTicket, file: File, onProgress: (pct: number) => void, signal?: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('PUT', ticket.putUrl);
-      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
-      xhr.onload = () => (xhr.status < 300 ? resolve() : reject(new ApiError(xhr.status, 'S3_PUT_FAILED', '파일 업로드에 실패했습니다.')));
-      xhr.onerror = () => reject(new ApiError(0, 'NETWORK', '업로드 중 연결이 끊겼습니다.'));
-      signal?.addEventListener('abort', () => xhr.abort());
-      xhr.send(file);
-    });
+    return drawingApi.putFile(ticket, file, onProgress, signal);
   }
   registerDocument(projectId: string, body: RegisterDocumentBody) {
-    return http<DocumentMeta>('POST', `/api/projects/${projectId}/documents`, body);
+    return drawingApi.registerDocument(projectId, body);
   }
   startAnalysis(projectId: string, body: StartAnalysisBody) {
     return http<{ analysisId: string }>('POST', `/api/projects/${projectId}/analyses`, body);

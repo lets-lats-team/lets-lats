@@ -1,6 +1,6 @@
 import type {
-  Analysis, AppEvent, CreateExportBody, CreateProjectBody, DocumentMeta, ExportJob, LatsCheckBody, Project,
-  RegisterDocumentBody, ReviewPatchBody, StartAnalysisBody, UploadRequestBody, UploadTicket,
+  Analysis, AppEvent, CreateExportBody, CreateProjectBody, ExportJob, LatsCheckBody, Project,
+  DocumentCreated, RegisterDocumentBody, ReviewPatchBody, StartAnalysisBody, UploadRequestBody, UploadTicket,
 } from './contracts';
 import { MockApiAdapter } from './mock/mockAdapter';
 import { RealApiAdapter } from './real/realAdapter';
@@ -24,12 +24,12 @@ export interface ApiAdapter {
    * 분석이나 출력이 진행 중이면 ApiError(409, PROJECT_BUSY), 파일 삭제 실패는 ApiError(503, STORAGE_DELETE_FAILED)
    */
   deleteProject(projectId: string): Promise<void>;
-  /** A02A */
+  /** A02A. 50 MiB 넘으면 400(fileSize), 역할에 맞지 않는 확장자는 415 */
   requestUpload(projectId: string, body: UploadRequestBody): Promise<UploadTicket>;
-  /** 서명 URL로 S3 직접 PUT */
+  /** 서명 URL로 S3 직접 PUT. ticket.headers를 그대로 붙인다 */
   putFile(ticket: UploadTicket, file: File, onProgress: (pct: number) => void, signal?: AbortSignal): Promise<void>;
-  /** A02 */
-  registerDocument(projectId: string, body: RegisterDocumentBody): Promise<DocumentMeta>;
+  /** A02. 올리지 않은 파일은 400(objectKey), 같은 requestId에 다른 본문은 409 IDEMPOTENCY_CONFLICT. 목록은 A11로 다시 읽는다 */
+  registerDocument(projectId: string, body: RegisterDocumentBody): Promise<DocumentCreated>;
   /** A03 */
   startAnalysis(projectId: string, body: StartAnalysisBody): Promise<{ analysisId: string }>;
   /** A04 */
