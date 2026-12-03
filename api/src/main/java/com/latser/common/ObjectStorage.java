@@ -87,9 +87,9 @@ public class ObjectStorage {
     public record SignedUrl(String url, Instant expiresAt) {
     }
 
-    /** 서명에 Content-Type을 넣으므로 클라이언트는 같은 값을 헤더로 보내야 한다 */
-    public SignedUrl presignPut(String key, String contentType) {
-        var put = PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build();
+    /** 서명에 Content-Type과 Content-Length를 넣으므로 클라이언트는 같은 형식과 같은 크기로만 올릴 수 있다 */
+    public SignedUrl presignPut(String key, String contentType, long contentLength) {
+        var put = PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).contentLength(contentLength).build();
         var signed = presigner.presignPutObject(
                 PutObjectPresignRequest.builder().signatureDuration(TTL).putObjectRequest(put).build());
         return new SignedUrl(signed.url().toString(), signed.expiration());

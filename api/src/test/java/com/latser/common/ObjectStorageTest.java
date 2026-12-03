@@ -22,9 +22,10 @@ class ObjectStorageTest {
     }
 
     @Test
-    void localEndpointUsesPathStyle() {
-        assertThat(storage.presignPut("projects/p/uploads/u.dwg", "application/octet-stream").url())
+    void localEndpointUsesPathStyleAndSignsLength() {
+        assertThat(storage.presignPut("projects/p/uploads/u.dwg", "application/octet-stream", 2048).url())
                 .startsWith("http://localhost:9000/latser-test/projects/p/uploads/u.dwg?")
-                .contains("X-Amz-SignedHeaders=content-type%3Bhost");
+                .contains("X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost")
+                .doesNotContainIgnoringCase("checksum");
     }
 }
