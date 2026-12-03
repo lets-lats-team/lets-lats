@@ -76,6 +76,7 @@ class SkeletonPathTest {
         assertThat(ticket.get("uploadUrl").asString())
                 .startsWith(s3Endpoint + "/latser-test/" + objectKey + "?")
                 .contains("X-Amz-Signature=");
+        SignedPut.put(ticket, 52428);
 
         String docRequest = """
                 {"objectKey": "%s", "fileName": "붙임3_2 도면냉난방설비.DWG", "role": "DRAWING", "requestId": "%s"}"""
@@ -269,9 +270,10 @@ class SkeletonPathTest {
     void revisionLabelIsStored() throws Exception {
         String projectId = body(postJson("/api/projects", "{\"name\": \"개정\"}")).get("projectId").asString();
         String project = "/api/projects/" + projectId;
-        String key = body(postJson(project + "/uploads",
-                "{\"fileName\": \"a.dxf\", \"contentType\": \"application/dxf\", \"fileSize\": 2048, \"role\": \"DRAWING\"}"))
-                .get("objectKey").asString();
+        JsonNode ticket = body(postJson(project + "/uploads",
+                "{\"fileName\": \"a.dxf\", \"contentType\": \"application/dxf\", \"fileSize\": 2048, \"role\": \"DRAWING\"}"));
+        SignedPut.put(ticket, 2048);
+        String key = ticket.get("objectKey").asString();
         String doc = body(postJson(project + "/documents", """
                 {"objectKey": "%s", "fileName": "a.dxf", "role": "DRAWING", "revisionLabel": "2026.08.28", "requestId": "%s"}"""
                 .formatted(key, UUID.randomUUID()))).get("documentId").asString();
@@ -286,9 +288,10 @@ class SkeletonPathTest {
     private Uploaded uploaded() throws Exception {
         String projectId = body(postJson("/api/projects", "{\"name\": \"출력\"}")).get("projectId").asString();
         String project = "/api/projects/" + projectId;
-        String key = body(postJson(project + "/uploads",
-                "{\"fileName\": \"a.dxf\", \"contentType\": \"application/dxf\", \"fileSize\": 2048, \"role\": \"DRAWING\"}"))
-                .get("objectKey").asString();
+        JsonNode ticket = body(postJson(project + "/uploads",
+                "{\"fileName\": \"a.dxf\", \"contentType\": \"application/dxf\", \"fileSize\": 2048, \"role\": \"DRAWING\"}"));
+        SignedPut.put(ticket, 2048);
+        String key = ticket.get("objectKey").asString();
         String doc = body(postJson(project + "/documents", """
                 {"objectKey": "%s", "fileName": "a.dxf", "role": "DRAWING", "requestId": "%s"}"""
                 .formatted(key, UUID.randomUUID()))).get("documentId").asString();

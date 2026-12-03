@@ -52,8 +52,11 @@ class AccessTest {
         other = user(Role.USER);
         verifier = user(Role.VERIFIER);
         project = "/api/projects/" + read(post("/api/projects"), "{\"name\": \"격리 시험\"}", "projectId");
-        String key = read(post(project + "/uploads"),
-                "{\"fileName\": \"a.dxf\", \"contentType\": \"application/dxf\", \"fileSize\": 2048, \"role\": \"DRAWING\"}", "objectKey");
+        var ticket = JSON.readTree(mvc.perform(post(project + "/uploads").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fileName\": \"a.dxf\", \"contentType\": \"application/dxf\", \"fileSize\": 2048, \"role\": \"DRAWING\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        SignedPut.put(ticket, 2048);
+        String key = ticket.get("objectKey").asString();
         documentId = read(post(project + "/documents"), """
                 {"objectKey": "%s", "fileName": "a.dxf", "role": "DRAWING", "requestId": "%s"}""".formatted(key, UUID.randomUUID()),
                 "documentId");
