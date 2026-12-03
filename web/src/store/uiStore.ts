@@ -26,6 +26,8 @@ interface UiState {
   setDirty: (d: boolean) => void;
   notify: (text: string) => void;
   setLastWork: (userKey: string, work: LastWork) => void;
+  /** 지운 작업을 열린 작업과 [이어서 할 작업]에서 뺀다 */
+  forgetProject: (projectId: string) => void;
 }
 
 export const useUi = create<UiState>()(
@@ -45,6 +47,11 @@ export const useUi = create<UiState>()(
       setDirty: (dirty) => set({ dirty }),
       notify: (text) => set({ toast: { id: Date.now(), text } }),
       setLastWork: (userKey, work) => set((s) => ({ lastWork: { ...s.lastWork, [userKey]: work } })),
+      forgetProject: (projectId) => set((s) => ({
+        currentProjectId: s.currentProjectId === projectId ? null : s.currentProjectId,
+        selectedItemId: s.currentProjectId === projectId ? null : s.selectedItemId,
+        lastWork: Object.fromEntries(Object.entries(s.lastWork).filter(([, w]) => w.projectId !== projectId)),
+      })),
     }),
     {
       name: 'letslats-ui',

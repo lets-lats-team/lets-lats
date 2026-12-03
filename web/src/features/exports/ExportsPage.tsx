@@ -12,13 +12,14 @@ import { newRequestId, safeStorage } from '../../lib/util';
 import { useUi } from '../../store/uiStore';
 import { useSession } from '../../api/session';
 import { useReviewReady } from '../review/ReviewPage';
+import { DeleteProjectData } from '../projects/DeleteProjectData';
 
 const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['SHDX', 'P0 · 실물 확인 전', true], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
 /** 작업별 마지막 exportId (새로고침 후 출력 상태 복원) */
 const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {});
 
 export function ExportsPage() {
-  const { projectId, a, block } = useReviewReady();
+  const { projectId, project, a, block } = useReviewReady();
   const { select, notify } = useUi();
   const role = useSession((s) => s.account?.role ?? 'USER');
   const [fmt, setFmt] = useState<ExportFormat>('SHD');
@@ -30,7 +31,14 @@ export function ExportsPage() {
   const job = useExportJob(exportId);
   const verifierList = useQuery({ queryKey: ['verifier-exports'], queryFn: () => api.listVerifierExports(), enabled: role === 'VERIFIER' });
 
-  if (block || !a) return <section className="view"><Guide view="exports" />{block}</section>;
+  // 마지막 단계라 검토가 끝나지 않았어도 도면 관련 데이터는 지울 수 있다.
+  // 불러오는 중 화면과 출력 화면에서 같은 key를 써서, 분석을 다 불러와도 열린 확인 창이 닫히지 않게 한다
+  const forget = () => { const all = { ...lastExport.get() }; delete all[projectId!]; lastExport.set(all); };
+  const deleteZone = projectId && project.data
+    ? <DeleteProjectData key="delete-zone" projectId={projectId} projectName={project.data.name} onDeleted={forget} />
+    : null;
+
+  if (block || !a) return <section className="view"><Guide view="exports" />{block}{deleteZone}</section>;
 
   const sys = a.systems[0];
   const missing = a.reviewItems.filter((i) => i.systemId === sys?.systemId && i.shdRequired && i.status !== 'CONFIRMED');
@@ -141,6 +149,7 @@ export function ExportsPage() {
           </div>
         </div>
       </div>
+      {deleteZone}
       <VerifyModal exportId={verOpen} sha={verifierList.data?.find((x) => x.exportId === verOpen)?.sha256 ?? ''} onClose={() => setVerOpen(null)} />
     </section>
   );
