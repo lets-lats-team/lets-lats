@@ -8,8 +8,16 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.test.context.DynamicPropertyRegistrar;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+
+import java.net.URI;
 
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -32,16 +40,52 @@ public class TestcontainersConfiguration {
         return new PostgreSQLContainer(POSTGRES);
     }
 
-    /** 서명 주소만 만들고 S3에는 접속하지 않으므로 가짜 자격 증명으로 충분하다. */
+    /** 로컬 Compose와 같은 MinIO 이미지 */
+    public static final String MINIO_IMAGE =
+            "cgr.dev/chainguard/minio@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059";
+    public static final String BUCKET = "latser-test";
+    /** 시험 컨테이너에만 쓰는 고정 값. 운영 키가 아니다 */
+    public static final String MINIO_USER = "test-access";
+    public static final String MINIO_KEY = "test-secret-key";
+
+    /** A02가 HeadObject로 업로드를 확인하므로 시험도 실제 MinIO에 올린다. 버킷은 여기서 만든다 */
     @Bean
-    DynamicPropertyRegistrar s3Properties() {
+    GenericContainer<?> minio() {
+        GenericContainer<?> minio = new GenericContainer<>(MINIO_IMAGE)
+                .withCommand("server", "/data")
+                .withEnv("MINIO_ROOT_USER", MINIO_USER)
+                .withEnv("MINIO_ROOT_PASSWORD", MINIO_KEY)
+                .withExposedPorts(9000)
+                .waitingFor(Wait.forHttp("/minio/health/ready").forPort(9000));
+        minio.start();
+        try (S3Client s3 = s3Client(endpoint(minio))) {
+            s3.createBucket(b -> b.bucket(BUCKET));
+        }
+        return minio;
+    }
+
+    @Bean
+    DynamicPropertyRegistrar s3Properties(GenericContainer<?> minio) {
+        String endpoint = endpoint(minio);
         return registry -> {
-            registry.add("s3.bucket", () -> "latser-test");
+            registry.add("s3.bucket", () -> BUCKET);
             registry.add("s3.region", () -> "us-east-1");
-            registry.add("s3.public-endpoint", () -> "http://localhost:9000");
-            registry.add("s3.access-key", () -> "test-access");
-            registry.add("s3.secret-key", () -> "test-secret");
+            registry.add("s3.public-endpoint", () -> endpoint);
+            registry.add("s3.endpoint", () -> endpoint);
+            registry.add("s3.access-key", () -> MINIO_USER);
+            registry.add("s3.secret-key", () -> MINIO_KEY);
         };
+    }
+
+    public static String endpoint(GenericContainer<?> minio) {
+        return "http://" + minio.getHost() + ":" + minio.getMappedPort(9000);
+    }
+
+    /** 시험에서 서명 없이 객체를 직접 넣고 읽는다 */
+    public static S3Client s3Client(String endpoint) {
+        return S3Client.builder().region(Region.US_EAST_1).forcePathStyle(true).endpointOverride(URI.create(endpoint))
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(MINIO_USER, MINIO_KEY)))
+                .build();
     }
 
     /** V2가 넣은 시드 사용자. 비밀번호가 없어 A13으로는 로그인할 수 없고 시험에서만 세션을 꾸며 쓴다 */
