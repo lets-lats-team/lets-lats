@@ -72,6 +72,7 @@ class OpenApiContractTest {
                 Map.entry("POST /api/projects", Set.of("201", "400", "401", "403", "415")),
                 Map.entry("GET /api/projects", Set.of("200", "400", "401")),
                 Map.entry("GET /api/projects/{projectId}", Set.of("200", "401", "403", "404")),
+                Map.entry("DELETE /api/projects/{projectId}", Set.of("204", "401", "403", "404", "409", "503")),
                 Map.entry("POST /api/projects/{projectId}/uploads", Set.of("200", "400", "401", "403", "404", "415")),
                 Map.entry("POST /api/projects/{projectId}/documents", Set.of("201", "400", "401", "403", "404", "409", "415")),
                 Map.entry("POST /api/projects/{projectId}/analyses", Set.of("202", "400", "401", "403", "404", "409", "415")),
@@ -119,6 +120,8 @@ class OpenApiContractTest {
                 Map.entry("POST /api/projects", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", body, csrf)),
                 Map.entry("GET /api/projects", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED")),
                 Map.entry("GET /api/projects/{projectId}", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
+                Map.entry("DELETE /api/projects/{projectId}", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "PROJECT_BUSY",
+                        "STORAGE_DELETE_FAILED", csrf)),
                 Map.entry("POST /api/projects/{projectId}/uploads", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
                         "NOT_FOUND", "UNSUPPORTED_MEDIA_TYPE", body, csrf)),
                 Map.entry("POST /api/projects/{projectId}/documents", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
@@ -159,7 +162,8 @@ class OpenApiContractTest {
                 Map.entry("UNSUPPORTED_MEDIA_TYPE", "415"), Map.entry("UNSUPPORTED_CONTENT_TYPE", "415"),
                 Map.entry("SHD_REQUIRED_UNCONFIRMED", "422"),
                 Map.entry("LOGIN_FAILED", "401"), Map.entry("SIGNUP_CODE_INVALID", "403"),
-                Map.entry("CSRF_TOKEN_INVALID", "403"), Map.entry("LOGIN_ID_TAKEN", "409"));
+                Map.entry("CSRF_TOKEN_INVALID", "403"), Map.entry("LOGIN_ID_TAKEN", "409"),
+                Map.entry("PROJECT_BUSY", "409"), Map.entry("STORAGE_DELETE_FAILED", "503"));
         Map<String, Set<String>> expectedPairs = new TreeMap<>();
         expected.forEach((op, codes) -> expectedPairs.put(op, codes.stream()
                 .map(c -> statusOf.get(c) + " " + c).collect(java.util.stream.Collectors.toCollection(TreeSet::new))));

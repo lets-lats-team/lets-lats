@@ -1684,6 +1684,157 @@
       }
     },
     "/api/projects/{projectId}" : {
+      "delete" : {
+        "description" : "소유자만 지운다. 이 프로젝트의 문서, 분석, 검토, 출력, 검증 기록, 이벤트 행과 S3의 업로드 원본, 분석 산출물, 출력 파일을 그 자리에서 함께 지운다.\n분석이나 출력이 대기 중이거나 실행 중이면 409다. 파일 삭제가 실패하면 503이고 DB는 그대로 남으므로 다시 요청하면 된다.\nS3 백업은 만든 지 3일이 지나면 수명 주기 규칙으로 차례로 지워진다.",
+        "operationId" : "deleteProject",
+        "parameters" : [
+          {
+            "example" : "0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61",
+            "in" : "path",
+            "name" : "projectId",
+            "required" : true,
+            "schema" : {
+              "type" : "string",
+              "format" : "uuid"
+            }
+          }
+        ],
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          },
+          "401" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "UNAUTHENTICATED" : {
+                    "summary" : "로그인이 필요합니다.",
+                    "value" : {
+                      "code" : "UNAUTHENTICATED",
+                      "detail" : "로그인이 필요합니다.",
+                      "instance" : "/api/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61",
+                      "status" : 401,
+                      "title" : "Unauthorized",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Unauthorized"
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "CSRF_TOKEN_INVALID" : {
+                    "summary" : "보안 토큰이 없거나 맞지 않습니다. 내 정보를 다시 불러온 뒤 시도하세요.",
+                    "value" : {
+                      "code" : "CSRF_TOKEN_INVALID",
+                      "detail" : "보안 토큰이 없거나 맞지 않습니다. 내 정보를 다시 불러온 뒤 시도하세요.",
+                      "instance" : "/api/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61",
+                      "status" : 403,
+                      "title" : "Forbidden",
+                      "type" : "about:blank"
+                    }
+                  },
+                  "FORBIDDEN" : {
+                    "summary" : "이 자료에 접근할 권한이 없습니다.",
+                    "value" : {
+                      "code" : "FORBIDDEN",
+                      "detail" : "이 자료에 접근할 권한이 없습니다.",
+                      "instance" : "/api/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61",
+                      "status" : 403,
+                      "title" : "Forbidden",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Forbidden"
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "NOT_FOUND" : {
+                    "summary" : "자료를 찾을 수 없습니다.",
+                    "value" : {
+                      "code" : "NOT_FOUND",
+                      "detail" : "자료를 찾을 수 없습니다.",
+                      "instance" : "/api/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61",
+                      "status" : 404,
+                      "title" : "Not Found",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Not Found"
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "PROJECT_BUSY" : {
+                    "summary" : "분석이나 출력이 진행 중입니다. 끝난 뒤 다시 지우세요.",
+                    "value" : {
+                      "code" : "PROJECT_BUSY",
+                      "detail" : "분석이나 출력이 진행 중입니다. 끝난 뒤 다시 지우세요.",
+                      "instance" : "/api/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61",
+                      "status" : 409,
+                      "title" : "Conflict",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Conflict"
+          },
+          "503" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "STORAGE_DELETE_FAILED" : {
+                    "summary" : "파일을 지우지 못했습니다. 잠시 뒤 다시 시도하세요.",
+                    "value" : {
+                      "code" : "STORAGE_DELETE_FAILED",
+                      "detail" : "파일을 지우지 못했습니다. 잠시 뒤 다시 시도하세요.",
+                      "instance" : "/api/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61",
+                      "status" : 503,
+                      "title" : "Service Unavailable",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Service Unavailable"
+          }
+        },
+        "summary" : "A16 프로젝트 삭제",
+        "tags" : [
+          "project-controller"
+        ]
+      },
       "get" : {
         "operationId" : "getProject",
         "parameters" : [
@@ -4657,7 +4808,7 @@
           },
           "code" : {
             "type" : "string",
-            "description" : "오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED. 새 값이 더해질 수 있다.",
+            "description" : "오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.",
             "example" : "REVIEW_VERSION_CONFLICT"
           },
           "currentReviewVersion" : {

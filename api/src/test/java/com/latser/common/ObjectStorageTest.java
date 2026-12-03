@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 
 class ObjectStorageTest {
 
-    final ObjectStorage storage = new ObjectStorage("latser-test", "us-east-1", "http://localhost:9000", "k", "s");
+    final ObjectStorage storage = new ObjectStorage("latser-test", "us-east-1", "http://localhost:9000", "http://localhost:9000", "k", "s");
 
     @Test
     void downloadNameIsPercentEncodedForRfc5987() {

@@ -5,9 +5,13 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
 
 import jakarta.annotation.PreDestroy;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -16,7 +20,9 @@ import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -24,20 +30,26 @@ import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignReques
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 /**
- * 브라우저가 S3(로컬은 MinIO)에 직접 올리고 받는 서명 주소를 만든다. API는 S3에 접속하지 않는다.
- * 로컬은 S3_PUBLIC_ENDPOINT(브라우저 기준 주소)와 고정 키, AWS는 주소를 비우고 EC2 역할 자격 증명을 쓴다.
+ * 브라우저가 S3(로컬은 MinIO)에 직접 올리고 받는 서명 주소를 만든다. API가 S3에 직접 접속하는 것은 프로젝트를 지울 때뿐이다(A16).
+ * 로컬은 S3_PUBLIC_ENDPOINT(브라우저 기준 주소), S3_ENDPOINT(컨테이너 안 주소)와 고정 키, AWS는 주소를 비우고 EC2 역할 자격 증명을 쓴다.
  */
 @Component
 public class ObjectStorage {
 
     static final Duration TTL = Duration.ofMinutes(15);
 
+    /** DeleteObjects 한 번에 지울 수 있는 최대 개수 */
+    static final int DELETE_BATCH = 1000;
+
     private final S3Presigner presigner;
+    private final S3Client s3;
     private final String bucket;
 
+    @Autowired
     ObjectStorage(@Value("${s3.bucket}") String bucket,
                   @Value("${s3.region}") String region,
                   @Value("${s3.public-endpoint:}") String publicEndpoint,
+                  @Value("${s3.endpoint:}") String endpoint,
                   @Value("${s3.access-key:}") String accessKey,
                   @Value("${s3.secret-key:}") String secretKey) {
         this.bucket = bucket;
@@ -53,6 +65,23 @@ public class ObjectStorage {
             builder.endpointOverride(URI.create(publicEndpoint));
         }
         this.presigner = builder.build();
+        var client = S3Client.builder()
+                .region(Region.of(region))
+                .credentialsProvider(credentials)
+                .forcePathStyle(!endpoint.isBlank())
+                // 삭제는 DB 잠금을 쥔 채 부르므로 오래 매달리지 않는다
+                .overrideConfiguration(o -> o.apiCallTimeout(Duration.ofSeconds(30)).apiCallAttemptTimeout(Duration.ofSeconds(10)));
+        if (!endpoint.isBlank()) {
+            client.endpointOverride(URI.create(endpoint));
+        }
+        this.s3 = client.build();
+    }
+
+    /** 시험에서 가짜 S3Client를 넣는다 */
+    ObjectStorage(S3Presigner presigner, S3Client s3, String bucket) {
+        this.presigner = presigner;
+        this.s3 = s3;
+        this.bucket = bucket;
     }
 
     public record SignedUrl(String url, Instant expiresAt) {
@@ -77,8 +106,32 @@ public class ObjectStorage {
         return new SignedUrl(signed.url().toString(), signed.expiration());
     }
 
+    /**
+     * 접두어마다 목록을 끝까지 읽고 1000개씩 지운다. 하나라도 지우지 못하면 예외를 던진다(호출한 쪽이 DB를 되돌린다).
+     * 접두어가 비어 있으면 버킷 전체가 대상이 되므로 막는다.
+     */
+    public void deletePrefixes(Collection<String> prefixes) {
+        List<ObjectIdentifier> keys = new ArrayList<>();
+        for (String prefix : prefixes) {
+            if (prefix == null || prefix.isBlank()) {
+                throw new IllegalArgumentException("빈 접두어로는 지우지 않는다");
+            }
+            s3.listObjectsV2Paginator(b -> b.bucket(bucket).prefix(prefix)).contents()
+                    .forEach(o -> keys.add(ObjectIdentifier.builder().key(o.key()).build()));
+        }
+        for (int from = 0; from < keys.size(); from += DELETE_BATCH) {
+            List<ObjectIdentifier> batch = keys.subList(from, Math.min(from + DELETE_BATCH, keys.size()));
+            var response = s3.deleteObjects(b -> b.bucket(bucket).delete(d -> d.objects(batch).quiet(true)));
+            if (response.hasErrors() && !response.errors().isEmpty()) {
+                var first = response.errors().getFirst();
+                throw new IllegalStateException("S3 삭제 실패 %d건(첫 키 %s, %s)".formatted(response.errors().size(), first.key(), first.code()));
+            }
+        }
+    }
+
     @PreDestroy
     void close() {
         presigner.close();
+        s3.close();
     }
 }

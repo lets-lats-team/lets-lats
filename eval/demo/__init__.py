@@ -6,6 +6,7 @@
 채점    정답 응답을 같은 모듈 postprocess에 넣어 만든 값을 기준으로, 모델 결과의 PENDING 후보를 pair_key로 맞댄다.
         맞음 = 같은 키, 같은 값으로 PENDING / 틀린 PENDING = 키는 같은데 값이 다르거나 정답에 없는 키가 PENDING
         놓침 = 정답 키가 PENDING이 아님(보류, 응답 없음). 정확도 = 맞음 / 정답 수 (개발 계획 v0.9: 목표 100%)
+        숫자 칸 = 정답 값에 숫자가 든 줄 중 PENDING 숫자가 같은 줄 (AI 설계 14.2, 합격선 제안 95% 이상, 틀린 숫자 0건)
 이 모듈은 worker.roles만 쓴다.
 """
 from __future__ import annotations
@@ -138,6 +139,16 @@ def score(module, tasks, results, response: dict, model: str) -> dict:
                      "인용": "" if ev is None else (ev.quote or ""),
                      "응답 원문": "" if raw is None else json.dumps(raw, ensure_ascii=False)})
     total = len(exp)
+    # 숫자 칸 (AI 설계 14.2): 정답 값에 숫자가 든 줄(L2 행 수량, L3 용량)만, 숫자끼리 맞는지 본다
+    num = {k: _numbers(e) for k, e in exp.items() if _numbers(e)}
+    num_got = {k: _numbers(got[k][0]) for k in num if k in got}
     return {"counter": cnt, "rows": rows, "total": total,
             "accuracy": cnt["맞음"] / total if total else 0.0,
-            "wrong_pending": cnt["틀린 PENDING"] + cnt["정답에 없는 PENDING"]}
+            "wrong_pending": cnt["틀린 PENDING"] + cnt["정답에 없는 PENDING"],
+            "numeric_total": len(num), "numeric_ok": sum(num_got[k] == num[k] for k in num_got),
+            # 틀린 숫자 = 숫자를 냈는데 다른 숫자. 분류가 틀려 숫자가 빠진 줄은 틀린 PENDING으로 이미 센다
+            "numeric_wrong_pending": sum(bool(num_got[k]) and num_got[k] != num[k] for k in num_got)}
+
+
+def _numbers(value: tuple) -> tuple:
+    return tuple(x for x in value if isinstance(x, (int, float)) and not isinstance(x, bool))
