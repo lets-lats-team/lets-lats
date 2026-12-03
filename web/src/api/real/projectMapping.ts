@@ -1,5 +1,5 @@
 import type { components } from '../generated/openapi';
-import type { AnalysisState, DocumentMeta, DocumentRole, Project } from '../contracts';
+import type { AnalysisState, DocumentMeta, Project } from '../contracts';
 
 /**
  * A10 · A11 계약 응답(ProjectSummary · ProjectDetail)을 화면이 쓰는 Project로 바꿉니다.
@@ -27,8 +27,7 @@ function toDocument(d: Schemas['DocumentSummary']): DocumentMeta {
     documentId: d.documentId,
     fileName: d.fileName,
     sizeBytes: d.fileSize,
-    // 계약에는 NOTICE(공고문)가 더 있다. 화면 타입은 W2에서 바꾼다
-    role: d.role as DocumentRole,
+    role: d.role,
     objectKey: '',
   };
 }

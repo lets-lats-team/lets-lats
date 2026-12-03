@@ -3,11 +3,12 @@ import { mockSessionCookie } from './config';
 import type { ApiAdapter } from '../adapter';
 import {
   ApiError, type Analysis, type AnalysisErrorCode, type AppEvent, type CreateExportBody, type CreateProjectBody,
-  type DocumentMeta, type ExportJob, type LatsCheckBody, type LayerRole, type MissingRequiredItem, type Project,
+  type DocumentCreated, type DocumentMeta, type ExportJob, type LatsCheckBody, type LayerRole, type MissingRequiredItem, type Project,
   type RegisterDocumentBody, type ReviewItem, type ReviewPatchBody, type StartAnalysisBody, type UploadRequestBody,
   type UploadTicket,
 } from '../contracts';
 import { BIG_DRAWING, buildPlan, SAMPLE_DRAWING } from './data';
+import { contentTypeFor, extOf, MAX_UPLOAD_BYTES, ROLE_EXTENSIONS } from '../uploadRules';
 import { summarizeAnalysis } from '../../lib/triage';
 import { newId, nowLabel, safeStorage, seeded, sleep } from '../../lib/util';
 
@@ -36,7 +37,10 @@ interface DB {
   v: 3;
   projects: Record<string, Project>;
   analyses: Record<string, StoredAnalysis>;
-  files: Record<string, { fileName: string; sizeBytes: number }>;
+  /** A02A로 받은 objectKey → 올릴 파일. uploaded는 서명 PUT이 끝났는지 */
+  files: Record<string, { fileName: string; sizeBytes: number; projectId?: string; uploaded?: boolean }>;
+  /** A02 requestId → 본문과 결과 (같은 requestId에 다른 본문이면 409) */
+  documentRequests?: Record<string, { body: string; documentId: string }>;
   exports: Record<string, StoredExport>;
   requests: Record<string, string>; // requestId → 결과 id (중복 요청 방지)
 }
@@ -48,6 +52,10 @@ function mockAccount() {
     throw new ApiError(401, 'UNAUTHENTICATED', '다시 로그인해 주세요.');
   }
   return account;
+}
+/** 실제 API의 400 VALIDATION_FAILED와 같은 모양 (errors[0].field) */
+function fieldError(field: string, message: string) {
+  return new ApiError(400, 'VALIDATION_FAILED', '입력한 내용을 확인해 주세요.', { errors: [{ field, message }] });
 }
 function requireVerifier() {
   if (mockAccount().role !== 'VERIFIER') throw new ApiError(403, 'FORBIDDEN', '검증 담당자만 사용할 수 있습니다.');
@@ -200,42 +208,64 @@ export class MockApiAdapter implements ApiAdapter {
     save(db);
     return summarize(db, db.projects[projectId]);
   }
+  /** A02A. 실제 API(PR 9)처럼 fileSize 1~50 MiB, 역할별 확장자, Content-Type 하나짜리 headers */
   async requestUpload(projectId: string, body: UploadRequestBody): Promise<UploadTicket> {
     await latency();
-    const ext = body.fileName.split('.').pop()?.toLowerCase() ?? '';
-    if (body.role === 'DRAWING' && !['dwg', 'dxf'].includes(ext)) throw new ApiError(415, 'UNSUPPORTED_DRAWING', '설비 도면은 DWG 또는 DXF만 등록할 수 있습니다.');
-    if (body.sizeBytes > 200 * 1048576) throw new ApiError(400, 'FILE_TOO_LARGE', '파일이 너무 큽니다 (최대 200MB).');
-    const objectKey = `mock/${projectId}/${Date.now()}_${body.fileName}`;
     const db = load();
-    db.files[objectKey] = { fileName: body.fileName, sizeBytes: body.sizeBytes };
+    if (!db.projects[projectId]) throw new ApiError(404, 'NOT_FOUND', '작업을 찾을 수 없습니다.');
+    if (!Number.isInteger(body.fileSize) || body.fileSize < 1 || body.fileSize > MAX_UPLOAD_BYTES)
+      throw fieldError('fileSize', '파일 크기는 1바이트 이상 50 MiB 이하여야 합니다.');
+    const ext = extOf(body.fileName);
+    if (!ROLE_EXTENSIONS[body.role]?.includes(ext))
+      throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', '이 문서 종류에 쓸 수 없는 파일 형식입니다.');
+    const objectKey = `projects/${projectId}/uploads/${newId('up')}.${ext}`;
+    db.files[objectKey] = { fileName: body.fileName, sizeBytes: body.fileSize, projectId, uploaded: false };
     save(db);
-    return { objectKey, putUrl: `mock://s3/${objectKey}` };
+    return {
+      objectKey, method: 'PUT', uploadUrl: `mock://s3/${objectKey}`,
+      headers: { 'Content-Type': contentTypeFor(body.fileName) }, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+    };
   }
-  async putFile(_t: UploadTicket, _file: File, onProgress: (pct: number) => void, signal?: AbortSignal) {
+  /** 서명 PUT. 크기가 fileSize와 1바이트라도 다르거나 Content-Type이 빠지면 S3처럼 403 */
+  async putFile(ticket: UploadTicket, file: File, onProgress: (pct: number) => void, signal?: AbortSignal) {
     for (let p = 0; p < 100; ) {
       await sleep(160, signal);
       p = Math.min(100, p + 18 + Math.round(Math.random() * 14));
       onProgress(p);
     }
+    const db = load();
+    const pending = db.files[ticket.objectKey];
+    if (!pending || pending.sizeBytes !== file.size || !ticket.headers?.['Content-Type'])
+      throw new ApiError(403, 'UPLOAD_FAILED', '파일이 올라가지 않았습니다. 다시 올려 주세요.');
+    pending.uploaded = true;
+    save(db);
   }
-  async registerDocument(projectId: string, body: RegisterDocumentBody): Promise<DocumentMeta> {
+  /** A02. 올렸는지 확인하고, 같은 requestId는 같은 본문이면 같은 문서 · 다른 본문이면 409 */
+  async registerDocument(projectId: string, body: RegisterDocumentBody): Promise<DocumentCreated> {
     await latency();
     const db = load();
     const p = db.projects[projectId];
     if (!p) throw new ApiError(404, 'NOT_FOUND', '작업을 찾을 수 없습니다.');
-    const dupe = db.requests[body.requestId];
-    if (dupe) return [p.drawing, ...p.documents].find((d) => d?.documentId === dupe)!;
-    const ext = body.fileName.split('.').pop()?.toLowerCase();
-    const doc: DocumentMeta = {
-      documentId: newId('doc'), fileName: body.fileName, sizeBytes: body.sizeBytes, role: body.role, objectKey: body.objectKey,
-      conversionHint: ext === 'xls' ? 'XLS는 지원하지 않습니다 · XLSX로 변환해 주세요' : ext === 'hwp' ? '암호화 HWP일 수 있습니다 · HWPX 또는 텍스트 PDF 권장' : undefined,
-    };
+    const requests = (db.documentRequests ??= {});
+    const sent = JSON.stringify({ ...body, requestId: undefined });
+    const dupe = requests[body.requestId];
+    if (dupe) {
+      if (dupe.body !== sent) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', '같은 요청 ID로 다른 내용을 보냈습니다.');
+      return { documentId: dupe.documentId };
+    }
+    const file = db.files[body.objectKey];
+    if (!file?.uploaded || file.projectId !== projectId || file.sizeBytes < 1 || file.sizeBytes > MAX_UPLOAD_BYTES)
+      throw fieldError('objectKey', '올린 파일을 찾을 수 없습니다.');
+    if (extOf(body.objectKey) !== extOf(body.fileName)) throw fieldError('fileName', '파일 이름의 확장자가 올린 파일과 다릅니다.');
+    if (!ROLE_EXTENSIONS[body.role]?.includes(extOf(body.fileName)))
+      throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', '이 문서 종류에 쓸 수 없는 파일 형식입니다.');
+    const doc: DocumentMeta = { documentId: newId('doc'), fileName: body.fileName, sizeBytes: file.sizeBytes, role: body.role, objectKey: body.objectKey };
     if (body.role === 'DRAWING') p.drawing = doc;
-    else p.documents = [...p.documents.filter((d) => d.fileName !== doc.fileName), doc];
+    else p.documents = [...p.documents, doc];
     p.updatedAt = new Date().toISOString();
-    db.requests[body.requestId] = doc.documentId;
+    requests[body.requestId] = { body: sent, documentId: doc.documentId };
     save(db);
-    return doc;
+    return { documentId: doc.documentId };
   }
   async startAnalysis(projectId: string, body: StartAnalysisBody) {
     await latency();
@@ -359,7 +389,10 @@ export class MockApiAdapter implements ApiAdapter {
   async requestEvidenceUpload(exportId: string, fileName: string) {
     await latency();
     requireVerifier();
-    return { objectKey: `mock/evidence/${exportId}/${fileName}`, putUrl: 'mock://s3' };
+    return {
+      objectKey: `mock/evidence/${exportId}/${fileName}`, method: 'PUT' as const, uploadUrl: 'mock://s3',
+      headers: { 'Content-Type': contentTypeFor(fileName) }, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+    };
   }
   async submitLatsCheck(_exportId: string, _body: LatsCheckBody): Promise<ExportJob> {
     await latency();

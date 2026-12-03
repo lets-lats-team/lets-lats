@@ -6,6 +6,8 @@
  *   백엔드와 확정되면 이 파일만 고치면 됩니다 (docs/API.md의 '협의 필요' 목록과 같음).
  */
 
+import type { components } from './generated/openapi';
+
 /* ---------- 상태 ---------- */
 export type AnalysisState = 'DRAFT' | 'QUEUED' | 'RUNNING' | 'REVIEW' | 'FAILED'; // DRAFT = 화면 전용
 /** Assumption: stage 코드 목록은 설계서에 LAYER_ROLES만 명시. 나머지는 화면 표시용 임시값 */
@@ -39,7 +41,8 @@ export type HoldCode =
 export interface SourceRef { handle: string; layer: string; x: number; y: number }
 
 /* ---------- 문서 · 프로젝트 ---------- */
-export type DocumentRole = 'DRAWING' | 'BOQ' | 'SPEC';
+/** DRAWING 설비 도면, BOQ 공내역서, SPEC 시방서, NOTICE 공고문 */
+export type DocumentRole = components['schemas']['DocumentRole'];
 export interface DocumentMeta {
   documentId: string;
   fileName: string;
@@ -149,9 +152,11 @@ export interface Analysis {
 
 /* ---------- 요청 바디 ---------- */
 export interface CreateProjectBody { name: string; siteKey?: string; aiEnabled: boolean } // A01
-export interface UploadRequestBody { fileName: string; contentType: string; sizeBytes: number; role: DocumentRole } // A02A
-export interface UploadTicket { objectKey: string; putUrl: string }
-export interface RegisterDocumentBody { objectKey: string; fileName: string; role: DocumentRole; sizeBytes: number; revision?: string; scope?: string; requestId: string } // A02
+/** A02A · A02는 Mock과 실제 API 모두 계약(생성 타입)을 그대로 쓴다 */
+export type UploadRequestBody = components['schemas']['CreateUploadRequest']; // A02A
+export type UploadTicket = components['schemas']['UploadTicket'];
+export type RegisterDocumentBody = components['schemas']['CreateDocumentRequest']; // A02
+export type DocumentCreated = components['schemas']['DocumentCreated'];
 export interface StartAnalysisBody { drawingId: string; documentIds: string[]; floor?: string; unit?: string; layerRoles?: Record<string, LayerRole>; requestId: string } // A03
 
 export type ReviewActionKind = 'CONFIRM' | 'HOLD' | 'EDIT';
