@@ -11,7 +11,10 @@
       (function () {
         var m = null;
         try { m = localStorage.getItem('letslats-theme'); } catch (e) {}
-        var dark = m === 'dark' || (m !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+        // 랜딩(작업 화면 주소가 아닌 곳)은 언제나 라이트. 작업 화면 목록은 src/lib/router.ts의 VIEWS와 같다
+        var view = location.hash.replace(/^#/, '').split('?')[0];
+        var work = ['projects', 'register', 'layers', 'summary', 'review', 'table', 'compare', 'exports', 'account', 'login'].indexOf(view) >= 0;
+        var dark = work && (m === 'dark' || (m !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches));
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
       })();
     </script>

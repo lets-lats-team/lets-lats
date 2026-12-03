@@ -20,8 +20,11 @@ function read(): ThemeMode {
 
 const resolve = (m: ThemeMode): 'light' | 'dark' => (m === 'system' ? (media?.matches ? 'dark' : 'light') : m);
 
+/** 랜딩은 다크 모드 없이 언제나 라이트로 보인다. 작업 화면으로 가면 고른 테마로 돌아간다 */
+let lightOnly = false;
+
 function paint(m: ThemeMode) {
-  const t = resolve(m);
+  const t = lightOnly ? 'light' : resolve(m);
   document.documentElement.dataset.theme = t;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#121417' : '#ffffff');
 }
@@ -52,6 +55,12 @@ export function initTheme() {
       useTheme.setState({ resolved: resolve(mode) });
     }
   });
+}
+
+/** 랜딩에 들어오고 나갈 때 부른다 */
+export function setLightOnly(on: boolean) {
+  lightOnly = on;
+  paint(useTheme.getState().mode);
 }
 
 export const THEME_LABEL: Record<ThemeMode, string> = { system: '기기 설정', light: '라이트', dark: '다크' };

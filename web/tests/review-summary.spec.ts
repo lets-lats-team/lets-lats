@@ -94,3 +94,17 @@ test('다크 모드: 기기 설정을 따르고, 버튼으로 바꾼 값을 기�
   await page.locator('.top .themeb').click(); // 라이트 → 다크
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 });
+
+test('랜딩은 다크 모드 없이 언제나 라이트이고 테마 버튼이 없다', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await login(page);
+  await page.goto('/#projects');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.goto('/#top');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('#nav .themeb')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.goto('/#projects');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+});

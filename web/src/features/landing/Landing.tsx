@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { AccountMenu } from '../auth/AccountMenu';
 import { SIGNUP_HREF } from '../auth/LoginPage';
 import { sessionEnabled, useSession } from '../../api/session';
-import { ThemeToggle } from '../../components/ThemeToggle';
+import { setLightOnly } from '../../lib/theme';
 import { Icon } from '../../components/Sprite';
 import { initHero } from './heroCanvas';
 import { initBuildingCarousel } from './buildingCarousel';
@@ -15,6 +15,12 @@ export function Landing({ section }: { section: string }) {
   const cap = useRef<HTMLDivElement>(null);
   const nav = useRef<HTMLElement>(null);
   const track = useRef<HTMLDivElement>(null);
+
+  // 랜딩은 다크 모드를 쓰지 않는다(테마 버튼도 없다). 떠나면 고른 테마로 돌아간다
+  useEffect(() => {
+    setLightOnly(true);
+    return () => setLightOnly(false);
+  }, []);
 
   useEffect(() => {
     if (!sky.current || !hero.current || !cap.current) return;
@@ -46,7 +52,6 @@ export function Landing({ section }: { section: string }) {
             <a href="#overview">프로젝트</a><a href="#inside">공조 설계</a><a href="#how">주요 기능</a><a href="#product">도면 검토</a><a href="#guide">사용 가이드</a><a href="#output">산출물</a>
             <a className="nav-work" href="#projects" title="내 작업 목록">내 작업</a>
           </nav>
-          <ThemeToggle />
           {sessionEnabled && !signedIn ? (
             <div className="account-menu guest-menu">
               <a href="#login">로그인</a>
