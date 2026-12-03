@@ -1,0 +1,131 @@
+import type { components } from '../generated/openapi';
+import type {
+  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlanNode, ReviewItem, SourceRef, SystemSummary,
+} from '../contracts';
+
+/**
+ * A04 계약 응답(AnalysisView)을 화면이 쓰는 Analysis로 바꿉니다.
+ * 화면 전체를 생성 타입으로 바꾸는 작업(W2~W4)이 끝나면 projectMapping.ts와 함께 지웁니다.
+ */
+type Schemas = components['schemas'];
+type View = Schemas['AnalysisView'];
+
+/** 계약에는 색이 없어 역할로 미리보기 색을 정한다(Mock 레이어 색과 같다) */
+const ROLE_COLOR: Record<LayerRole, string> = {
+  REFRIGERANT_PIPE: '#0E7490', DRAIN_PIPE: '#0891B2', BRANCH_FITTING: '#C2410C', UNIT_LABEL: '#1D4ED8', PIPE_TAG: '#4b4650',
+  LEGEND_TABLE: '#7C3AED', DEMOLITION: '#B91C1C', ROOM_NAME: '#8b848a', ARCH_BACKGROUND: '#BDB6B0', ANNOTATION: '#9ca3af',
+  TITLE_BLOCK: '#9ca3af', UNKNOWN: '#d4a017',
+};
+
+const LENGTH_TYPE: Record<Schemas['LengthKind'], LengthType> = {
+  PLANAR: '평면 계산값', DWG_RECORDED: '수직 보정값', DESIGN_ACTUAL: '설계 실장', EQUIVALENT: '상당장', FIELD_INPUT: '현장 입력값',
+};
+
+const NODE_KIND: Partial<Record<Schemas['ElementKind'], PlanNode['kind']>> = {
+  OUTDOOR_UNIT: 'OU', INDOOR_UNIT: 'IDU', BRANCH_FITTING: 'BRANCH',
+};
+
+/** entityCounts는 종류별 개수라 합을 쓰고, 글자 예시는 첫 값만 보인다 */
+export function toLayer(l: Schemas['Layer']): Layer {
+  const role = (l.role ?? 'UNKNOWN') as LayerRole;
+  return {
+    name: l.name,
+    entityCount: Object.values(l.entityCounts ?? {}).reduce((sum, n) => sum + (Number.isFinite(n) ? n : 0), 0),
+    textSample: l.textSamples?.[0] ?? '',
+    role,
+    previewColor: ROLE_COLOR[role] ?? ROLE_COLOR.UNKNOWN,
+  };
+}
+
+function toSystem(s: Schemas['SystemSummary']): SystemSummary {
+  return { systemId: s.systemKey, name: s.outdoorUnitTag || s.systemKey, segmentCount: s.segmentCount, indoorCount: s.indoorUnitCount };
+}
+
+/** 미리보기의 장비 요소(중심 1점)를 도면 노드로 쓴다. 배관 구간은 노드가 아니다 */
+function toNodes(preview: View['preview']): PlanNode[] {
+  return (preview?.elements ?? []).flatMap((e) => {
+    const kind = NODE_KIND[e.elementKind];
+    const [x, y] = e.points?.[0] ?? [];
+    if (!kind || !Number.isFinite(x) || !Number.isFinite(y)) return [];
+    return [{ id: e.elementId, label: e.tag || e.elementId, kind, x, y }];
+  });
+}
+
+const mm = (n: number | null | undefined) => (n == null ? '' : String(n));
+
+function toSourceRef(refs: Schemas['SourceRef'][]): SourceRef {
+  const cad = refs.find((r): r is Schemas['CadSourceRef'] => r.kind === 'CAD');
+  return cad ? { handle: cad.handle, layer: cad.layer, x: cad.x, y: cad.y } : { handle: '', layer: '', x: 0, y: 0 };
+}
+
+/**
+ * 계약은 값 종류마다 항목이 따로 있다(길이 · 관경 · 고저차 · 장비 …). 화면의 검토 행은 배관 구간 하나라서
+ * 구간 길이(SEGMENT_LENGTH) 항목을 행으로 삼고, 같은 구간의 관경(SEGMENT_DIAMETER) 값을 붙인다.
+ * Assumption: 그 밖의 종류(고저차 · 장비 · 기호표 · 문서 대조)는 화면 행이 생길 때(W2~W4) 옮긴다.
+ */
+function toReviewItems(v: View): ReviewItem[] {
+  const segments = new Map((v.preview?.elements ?? []).map((e) => [e.elementId, e]));
+  const diameterOf = new Map<string, string>();
+  for (const it of v.reviewItems) {
+    const value = (it.adopted ?? it.original);
+    if (it.elementId && value.valueType === 'SEGMENT_DIAMETER') {
+      const pair = [mm(value.gasMm), mm(value.liquidMm)].filter(Boolean).join('/');
+      if (pair) diameterOf.set(`${it.systemKey ?? ''}|${it.elementId}`, pair);
+    }
+  }
+  return v.reviewItems.flatMap((it): ReviewItem[] => {
+    const original = it.original;
+    if (original.valueType !== 'SEGMENT_LENGTH') return [];
+    const adopted = it.adopted?.valueType === 'SEGMENT_LENGTH' ? it.adopted : null;
+    const segment = it.elementId ? segments.get(it.elementId) : undefined;
+    const points = segment?.points?.filter((p) => p.length >= 2).map(([x, y]) => [x, y] as [number, number]);
+    const revision = it.lastRevision;
+    const source = it.sourceRefs[0]?.kind;
+    return [{
+      itemId: it.itemId,
+      systemId: it.systemKey ?? '',
+      from: segment?.fromNodeId ?? '',
+      to: segment?.toNodeId ?? '',
+      diameterMm: diameterOf.get(`${it.systemKey ?? ''}|${it.elementId ?? ''}`) ?? '',
+      planLengthM: original.lengthM ?? 0,
+      verticalLengthM: null,
+      adoptedLengthM: adopted?.lengthM ?? null,
+      lengthType: LENGTH_TYPE[(adopted ?? original).lengthKind] ?? '평면 계산값',
+      status: it.status,
+      holdCode: (it.holdCode ?? null) as ReviewItem['holdCode'],
+      holdReason: it.holdReason ?? '',
+      holdNote: '',
+      shdRequired: it.shdRequired,
+      sourceRef: toSourceRef(it.sourceRefs),
+      points: points?.length ? points : undefined,
+      history: revision ? [{ who: revision.changedBy?.displayName ?? '', what: revision.reason, at: revision.changedAt }] : [],
+      updatedBy: revision?.changedBy?.displayName,
+      updatedAt: revision?.changedAt,
+      source: source === 'CAD' || source === 'AI' || source === 'MANUAL' ? source : undefined,
+    }];
+  });
+}
+
+/** A04 응답 → 화면 Analysis */
+export function fromAnalysisView(v: View): Analysis {
+  // stage는 LAYER_ROLES일 때만 온다. 그 뒤의 검토 단계는 화면 값 SYSTEM_REVIEW로 둔다
+  const stage = (v.stage ?? (v.state === 'REVIEW' ? 'SYSTEM_REVIEW' : '')) as AnalysisStage;
+  return {
+    analysisId: v.analysisId,
+    projectId: v.projectId,
+    requestId: '',
+    state: v.state,
+    stage,
+    errorCode: (v.errorCode ?? null) as AnalysisErrorCode | null,
+    layers: (v.layers ?? []).map(toLayer),
+    layerRolesApplied: v.state === 'REVIEW' && stage !== 'LAYER_ROLES',
+    systems: (v.systems ?? []).map(toSystem),
+    nodes: toNodes(v.preview),
+    reviewItems: toReviewItems(v),
+    reviewVersion: v.reviewVersion,
+    compareVersion: v.compareVersion,
+    reference: null,
+    isDemo: false,
+    createdAt: '',
+  };
+}
