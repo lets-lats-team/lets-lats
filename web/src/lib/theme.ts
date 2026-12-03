@@ -26,7 +26,7 @@ function paint(m: ThemeMode) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#121417' : '#ffffff');
 }
 
-interface ThemeState { mode: ThemeMode; resolved: 'light' | 'dark'; set: (m: ThemeMode) => void; cycle: () => void }
+interface ThemeState { mode: ThemeMode; resolved: 'light' | 'dark'; set: (m: ThemeMode) => void; toggle: () => void }
 
 export const useTheme = create<ThemeState>((set, get) => ({
   mode: read(),
@@ -39,8 +39,8 @@ export const useTheme = create<ThemeState>((set, get) => ({
     paint(mode);
     set({ mode, resolved: resolve(mode) });
   },
-  /** 기기 설정 → 라이트 → 다크 순서 */
-  cycle: () => get().set(({ system: 'light', light: 'dark', dark: 'system' } as const)[get().mode]),
+  /** 지금 보이는 테마의 반대로 바꾼다(라이트 ↔ 다크) */
+  toggle: () => get().set(get().resolved === 'dark' ? 'light' : 'dark'),
 }));
 
 export function initTheme() {

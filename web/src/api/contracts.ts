@@ -18,13 +18,14 @@ export type LatsCheckStatus = 'UNVERIFIED' | 'PASS' | 'FAIL';
 export type CompareJudgement = 'MATCH' | 'DIFFERENT' | 'CONDITION_UNMET' | 'NOT_COMPARABLE';
 export type UserRole = 'USER' | 'VERIFIER';
 
+/** 계약의 레이어 역할 12종 */
 export type LayerRole =
-  | 'REFRIGERANT_PIPE' | 'BRANCH_FITTING' | 'UNIT_LABEL' | 'PIPE_TAG' | 'ROOM_NAME'
+  | 'REFRIGERANT_PIPE' | 'DRAIN_PIPE' | 'BRANCH_FITTING' | 'UNIT_LABEL' | 'PIPE_TAG' | 'LEGEND_TABLE' | 'DEMOLITION' | 'ROOM_NAME'
   | 'ARCH_BACKGROUND' | 'ANNOTATION' | 'TITLE_BLOCK' | 'UNKNOWN';
 
 export const LAYER_ROLE_LABEL: Record<LayerRole, string> = {
-  REFRIGERANT_PIPE: '냉매 배관', BRANCH_FITTING: '분기 이음', UNIT_LABEL: '장비 라벨', PIPE_TAG: '배관 태그',
-  ROOM_NAME: '실명', ARCH_BACKGROUND: '건축 배경', ANNOTATION: '주석', TITLE_BLOCK: '도곽', UNKNOWN: '미지정',
+  REFRIGERANT_PIPE: '냉매 배관', DRAIN_PIPE: '드레인 배관', BRANCH_FITTING: '분기 이음', UNIT_LABEL: '장비 라벨', PIPE_TAG: '배관 태그',
+  LEGEND_TABLE: '기호표', DEMOLITION: '철거', ROOM_NAME: '실명', ARCH_BACKGROUND: '건축 배경', ANNOTATION: '주석', TITLE_BLOCK: '도곽', UNKNOWN: '미지정',
 };
 
 export type HoldCode =
