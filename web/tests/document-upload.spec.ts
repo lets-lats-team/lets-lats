@@ -85,6 +85,37 @@ test('파일이 올라가지 않으면 다시 올리기로 A02A부터 새로 받
   expect(new Set(requestIds).size).toBe(requestIds.length);
 });
 
+test('등록(A02) 응답을 못 받으면 다시 올리기는 같은 본문으로 A02만 다시 보낸다', async ({ page }) => {
+  let uploads = 0;
+  const bodies: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() !== 'POST') return;
+    if (/\/uploads$/.test(r.url())) uploads += 1;
+    if (/\/documents$/.test(r.url())) bodies.push(r.postData() ?? '');
+  });
+  await page.goto('/#projects');
+  await signupAndLogin(page);
+  await page.goto('/#register');
+  await page.getByLabel('작업명', { exact: true }).fill('등록 응답 유실 시험');
+  await page.getByLabel('설비 도면').setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '판독 시작' }).click();
+  await expect(page.getByRole('heading', { name: '판독 상태' })).toBeVisible();
+
+  await page.evaluate(() => sessionStorage.setItem('letslats-mock-lose-register', '1'));
+  const uploadsBefore = uploads;
+  const bodiesBefore = bodies.length;
+  await pick(page, '내역서');
+  await page.getByLabel('내역서 파일').setInputFiles(file('공내역서.xlsx'));
+  const row = page.locator('.file', { hasText: '공내역서.xlsx' });
+  await expect(row.getByRole('button', { name: '다시 올리기' })).toBeVisible();
+  await row.getByRole('button', { name: '다시 올리기' }).click();
+  await expect(row).toContainText('등록됨');
+  expect(uploads - uploadsBefore).toBe(1); // A02A와 PUT은 처음 한 번뿐
+  const sent = bodies.slice(bodiesBefore);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]); // 같은 requestId · 같은 본문
+});
+
 test('Mock 작업 등록 화면: 문서마다 종류를 고르고, 다시 열어도 역할과 함께 보인다', async ({ page }) => {
   await page.goto('/#projects');
   await page.getByLabel('아이디').fill('123');

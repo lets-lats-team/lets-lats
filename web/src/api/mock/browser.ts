@@ -103,14 +103,21 @@ export const worker = setupWorker(
       if (before !== sent) return codeProblem(request, 409, 'IDEMPOTENCY_CONFLICT', '같은 요청 ID로 다른 내용을 보냈습니다.');
       return HttpResponse.json<S['DocumentCreated']>({ documentId: body.requestId }, { status: 201 });
     }
-    const upload = uploads.get(body.objectKey);
-    if (!upload?.uploaded || upload.projectId !== projectId) return fieldProblem(request, 'objectKey', '올린 파일을 찾을 수 없습니다.');
-    if (extOf(body.objectKey) !== extOf(body.fileName)) return fieldProblem(request, 'fileName', '파일 이름의 확장자가 올린 파일과 다릅니다.');
+    // 서버와 같은 순서: 415 → 키 모양과 확장자 → 업로드 확인. 키 문제는 모두 objectKey 필드로 답한다
     if (!ROLE_EXTENSIONS[body.role]?.includes(extOf(body.fileName)))
       return codeProblem(request, 415, 'UNSUPPORTED_MEDIA_TYPE', '이 문서 종류에 쓸 수 없는 파일 형식입니다.');
+    if (!body.objectKey.startsWith(`projects/${projectId}/uploads/`) || extOf(body.objectKey) !== extOf(body.fileName))
+      return fieldProblem(request, 'objectKey', '올린 파일의 키가 이 문서와 맞지 않습니다.');
+    const upload = uploads.get(body.objectKey);
+    if (!upload?.uploaded || upload.projectId !== projectId) return fieldProblem(request, 'objectKey', '올린 파일을 찾을 수 없습니다.');
     const documentId = body.requestId;
     documents.set(documentId, projectId);
     documentBodies.set(body.requestId, sent);
+    // 시험용: letslats-mock-lose-register가 있으면 등록은 하고 응답만 한 번 잃어버린다(503)
+    if (sessionStorage.getItem('letslats-mock-lose-register') === '1') {
+      sessionStorage.removeItem('letslats-mock-lose-register');
+      return codeProblem(request, 503, 'SERVICE_UNAVAILABLE', '잠시 후 다시 시도해 주세요.');
+    }
     return HttpResponse.json<S['DocumentCreated']>({ documentId }, { status: 201 });
   }),
   http.post('/api/projects/:project/analyses', async ({ params, request }) => {
