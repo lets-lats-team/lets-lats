@@ -19,10 +19,10 @@ test('도면 등록 화면(A02A · A02 계약): 문서 종류별로 올리고, .
   await page.goto('/#projects');
   await signupAndLogin(page);
   await page.goto('/#register');
-  await expect(page.getByText('작업을 만들면(판독 시작) 내역서 · 시방서 · 공고문을 올릴 수 있습니다.')).toBeVisible();
+  await expect(page.getByText(/작업명과 도면으로 작업을 만들면 내역서 · 시방서 · 공고문을 올릴 수 있습니다/)).toBeVisible();
   await page.getByLabel('작업명', { exact: true }).fill('문서 올리기 시험');
   await page.getByLabel('설비 도면').setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
-  await page.getByRole('button', { name: '판독 시작' }).click();
+  await page.getByRole('button', { name: '작업 만들기' }).click();
   await expect(page.getByRole('radiogroup', { name: '올릴 문서 종류' })).toBeVisible();
 
   // 요청 본문은 계약 그대로: A02A fileSize, A02 sizeBytes · scope · revision 없음
@@ -69,8 +69,8 @@ test('파일이 올라가지 않으면 다시 올리기로 A02A부터 새로 받
   await page.goto('/#register');
   await page.getByLabel('작업명', { exact: true }).fill('다시 올리기 시험');
   await page.getByLabel('설비 도면').setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
-  await page.getByRole('button', { name: '판독 시작' }).click();
-  await expect(page.getByRole('heading', { name: '판독 상태' })).toBeVisible(); // 도면 업로드가 끝난 뒤
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await expect(page.getByRole('button', { name: '판독 시작' })).toBeVisible(); // 도면 등록이 끝난 뒤
 
   // 서명 PUT이 S3에서 거절된 것처럼 한 번 실패시킨다(MSW 시험용 스위치)
   await page.evaluate(() => sessionStorage.setItem('letslats-mock-fail-upload', '1'));
@@ -98,8 +98,8 @@ test('등록(A02) 응답을 못 받으면 다시 올리기는 같은 본문으�
   await page.goto('/#register');
   await page.getByLabel('작업명', { exact: true }).fill('등록 응답 유실 시험');
   await page.getByLabel('설비 도면').setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
-  await page.getByRole('button', { name: '판독 시작' }).click();
-  await expect(page.getByRole('heading', { name: '판독 상태' })).toBeVisible();
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await expect(page.getByRole('button', { name: '판독 시작' })).toBeVisible();
 
   await page.evaluate(() => sessionStorage.setItem('letslats-mock-lose-register', '1'));
   const uploadsBefore = uploads;
