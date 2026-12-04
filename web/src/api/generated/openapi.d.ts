@@ -575,7 +575,7 @@ export interface components {
             sourceRefIds?: string[] | null;
             value?: components["schemas"]["ReviewValue"] | (null);
         };
-        /** @description A03 분석 시작. layerRoles가 없으면 레이어 목록과 초기 제안까지만 만들고 REVIEW(stage LAYER_ROLES)로 끝난다. pipingMode가 없으면 NEW_ROUTE다. layerRoles는 레이어 이름 → 역할이다. 같은 requestId에 같은 입력이면 기존 분석을 돌려준다 */
+        /** @description A03 분석 시작. layerRoles가 없으면 레이어 목록과 초기 제안까지만 만들고 REVIEW(stage LAYER_ROLES)로 끝난다. pipingMode가 없으면 NEW_ROUTE다. layerRoles는 레이어 이름 → 역할이다. 같은 requestId에 같은 입력이면 기존 분석을 돌려주고 다른 입력이면 409다. 값이 없는 키(null, 빈 배열, 빈 객체)는 입력 비교에서 빠진다 */
         CreateAnalysisRequest: {
             /**
              * @description 선택 문서 ID(내역서, 시방서, 공고문)

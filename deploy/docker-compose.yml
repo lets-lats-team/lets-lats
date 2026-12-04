@@ -91,7 +91,11 @@ services:
         condition: service_healthy
 
   web:
-    build: ../web
+    build:
+      context: ../web
+      args:
+        # 로그인 화면을 켠다. 빼면 로그인 없는 화면으로 빌드돼 API 호출이 401이 된다(AWS와 같은 값)
+        VITE_SESSION_AUTH: "true"
     ports:
       - "127.0.0.1:8080:80"
     depends_on:
