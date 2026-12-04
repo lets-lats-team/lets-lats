@@ -18,6 +18,7 @@ test('새 작업에서 도면을 등록하고 레이어와 출력 파일을 확�
   await page.getByLabel('설비 도면').setInputFiles({
     name: '배관.dxf', mimeType: 'application/octet-stream', buffer: Buffer.from(dxf),
   });
+  await page.getByRole('button', { name: '작업 만들기' }).click();
   await page.getByRole('button', { name: '판독 시작' }).click();
   await expect(page.getByRole('heading', { name: '레이어 목록' })).toBeVisible();
   await expect(page.getByRole('listitem').filter({ hasText: 'REFRIGERANT' })).toBeVisible();

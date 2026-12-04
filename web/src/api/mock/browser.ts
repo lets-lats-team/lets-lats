@@ -12,7 +12,8 @@ const uploads = new Map<string, Upload>();
 const documents = new Map<string, string>();
 /** A02 requestId → 보낸 본문 (같은 requestId에 다른 본문이면 409) */
 const documentBodies = new Map<string, string>();
-const analyses = new Map<string, { projectId: string; drawingId: string; started: number }>();
+type MockAnalysis = { projectId: string; drawingId: string; documentIds: string[]; body: string; started: number; failed: boolean };
+const analyses = new Map<string, MockAnalysis>();
 const exports = new Map<string, S['ExportView']>();
 const systemKey = 'SKELETON-1';
 const sample = '/mock/sample-export.txt';
@@ -84,6 +85,8 @@ export const worker = setupWorker(
     if (!upload) return problem(request);
     // S3처럼 서명한 헤더가 다르거나 크기가 1바이트라도 다르면 403.
     // 시험용: sessionStorage에 letslats-mock-fail-upload가 있으면 한 번 실패한다(다시 올리기 흐름 확인)
+    // 시험용: letslats-mock-hold-upload가 있는 동안 PUT을 붙잡아 둔다(문서가 올라가는 중에 판독을 막는지 확인)
+    while (sessionStorage.getItem('letslats-mock-hold-upload') === '1') await new Promise((resolve) => setTimeout(resolve, 100));
     const failOnce = sessionStorage.getItem('letslats-mock-fail-upload') === '1';
     if (failOnce) sessionStorage.removeItem('letslats-mock-fail-upload');
     if (failOnce || request.headers.get('Content-Type') !== upload.contentType ||
@@ -124,9 +127,18 @@ export const worker = setupWorker(
     const body = await request.json() as S['CreateAnalysisRequest'];
     if (documents.get(body.drawingId) !== params.project) return problem(request);
     if (!await ownsProject(projects, String(params.project))) return authProblem(403, 'FORBIDDEN');
+    // 서버와 같게: 다른 작업의 문서 ID는 404, 같은 requestId에 다른 본문은 409 IDEMPOTENCY_CONFLICT
+    const documentIds = body.documentIds ?? [];
+    if (documentIds.some((id) => documents.get(id) !== params.project)) return problem(request);
     const analysisId = body.requestId;
-    if (!analyses.has(analysisId))
-      analyses.set(analysisId, { projectId: String(params.project), drawingId: body.drawingId, started: Date.now() });
+    const sent = JSON.stringify({ ...body, documentIds, requestId: undefined });
+    const before = analyses.get(analysisId);
+    if (before && before.body !== sent) return codeProblem(request, 409, 'IDEMPOTENCY_CONFLICT', '같은 요청 ID로 다른 내용을 보냈습니다.');
+    // 시험용: letslats-mock-fail-analysis가 있으면 이 판독은 한 번 실패한다(다시 요청 흐름 확인)
+    const failed = sessionStorage.getItem('letslats-mock-fail-analysis') === '1';
+    if (failed) sessionStorage.removeItem('letslats-mock-fail-analysis');
+    if (!before)
+      analyses.set(analysisId, { projectId: String(params.project), drawingId: body.drawingId, documentIds, body: sent, started: Date.now(), failed });
     return HttpResponse.json<S['AnalysisAccepted']>({ analysisId, state: 'QUEUED' }, { status: 202 });
   }),
   http.get('/api/analyses/:id', async ({ params, request }) => {
@@ -134,12 +146,13 @@ export const worker = setupWorker(
     const job = analyses.get(analysisId);
     if (!job) return problem(request);
     if (!await ownsProject(projects, job.projectId)) return authProblem(403, 'FORBIDDEN');
-    const review = Date.now() - job.started >= 700;
+    const done = Date.now() - job.started >= 700;
+    const review = done && !job.failed;
     return HttpResponse.json<S['AnalysisView']>({
-      analysisId, projectId: job.projectId, state: review ? 'REVIEW' : 'RUNNING',
+      analysisId, projectId: job.projectId, state: review ? 'REVIEW' : done ? 'FAILED' : 'RUNNING',
       stage: review ? 'LAYER_ROLES' : 'EXTRACTING', reviewVersion: 0, compareVersion: 0,
-      attemptNo: 1, maxAttempts: 3, reviewItems: [],
-      input: { drawingId: job.drawingId, documentIds: [], scope: {}, pipingMode: 'NEW_ROUTE' },
+      attemptNo: 1, maxAttempts: 3, reviewItems: [], ...(done && job.failed ? { errorCode: 'DRAWING_PARSE_FAILED' } : {}),
+      input: { drawingId: job.drawingId, documentIds: job.documentIds, scope: {}, pipingMode: 'NEW_ROUTE' },
       layers: review ? [{ name: 'REFRIGERANT', entityCounts: { LINE: 1 }, textSamples: [] }] : [],
       systems: review ? [{ systemKey, segmentCount: 5, indoorUnitCount: 3, lengthSummaries: [],
         pendingCount: 0, heldCount: 0, shdRequiredUnconfirmedCount: 0 }] : [],
