@@ -498,8 +498,9 @@ button.mcard:active {
    토큰만 바꾼다. 상태색은 어두운 바탕에서 4.5:1 이상 나오도록 밝게 올리고, 브랜드 빨강은 흰 글자가 읽히는 선에서 밝게. */
 [data-theme='dark'] {
   color-scheme: dark;
-  --bg: #121417; --card: #1a1d21; --sub: #20242a; --t1: #eceef1; --t2: #a4a9b1;
-  --brand: #d8386a; --brand-h: #ee5a87; --tint: #3a1a26; --line: #2f343b;
+  /* 바탕은 거의 검정, 칸(card)은 진한 회색으로 띄워 칸마다 구분되게 한다 */
+  --bg: #121417; --card: #24282f; --sub: #2c3139; --t1: #eceef1; --t2: #a9aeb6;
+  --brand: #d8386a; --brand-h: #ee5a87; --tint: #3a1a26; --line: #3a4048;
   --ok: #45c584; --okt: #14301f; --warn: #e6a740; --warnt: #33280f; --err: #f2705f; --errt: #3b1815; --neu: #9aa4b2; --neut: #262b31;
   --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f08a4b; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
   --charcoal: #e4e4e4; --charcoal-2: #c4c4c4;
@@ -509,3 +510,12 @@ button.mcard:active {
 [data-theme='dark'] .switch { background: #3a4048; }
 [data-theme='dark'] .t03, [data-theme='dark'] .lyr, [data-theme='dark'] .legend, [data-theme='dark'] .vt { color: var(--t1); }
 [data-theme='dark'] img { filter: brightness(.92); }
+/* 칸 안의 입력창 · 끌어 놓기 · 파일 줄은 칸보다 한 단계 어둡게 눌러 넣어 칸과 구분한다 */
+[data-theme='dark'] .card :is(select, input[type=text], input[type=number], input[type=search], textarea, .drop, .file) { background: #1b1e23; }
+/* 다크 모드 보조 버튼: 어두운 바탕에 묻히지 않게 빨간 테두리와 밝은 글자 */
+[data-theme='dark'] .btn.b-sec { background: #24161c; color: #ff8fb0; border: 1.5px solid var(--brand); }
+[data-theme='dark'] .btn.b-sec:hover:not(:disabled) { background: var(--tint); border-color: var(--brand-h); color: #ffb3c8; }
+[data-theme='dark'] .btn.b-ghost { background: #30353d; color: var(--t1); border: 1.5px solid #d8386a8c; }
+[data-theme='dark'] .btn.b-ghost:hover:not(:disabled) { background: #3a4048; border-color: var(--brand-h); }
+[data-theme='dark'] .btn:focus-visible, [data-theme='dark'] button:focus-visible, [data-theme='dark'] a:focus-visible,
+[data-theme='dark'] select:focus-visible, [data-theme='dark'] input:focus-visible { outline-color: #ff8fb0; }
