@@ -3,6 +3,7 @@ package com.latser.analysis;
 import com.latser.auth.LoginUser;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import com.latser.common.Access;
+import com.latser.common.ApiException;
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
 import com.latser.common.NotFoundException;
@@ -27,10 +28,14 @@ import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static com.latser.common.ErrorCode.ANALYSIS_NOT_READY;
 import static com.latser.common.ErrorCode.BACKGROUND_NOT_FOUND;
@@ -65,9 +70,11 @@ class AnalysisController {
                                     @Valid @RequestBody CreateAnalysisRequest request,
                                     @AuthenticationPrincipal LoginUser user) {
         access.requireProjectOwner(projectId, user);
+        String requestHash = requestHash(request);
+        // 다시 보낸 요청은 도면과 문서 확인 없이 판정한다. 같은 내용이면 기존 분석이고 다르면 409다
         var existing = analyses.findByRequest(projectId, request.requestId());
         if (existing.isPresent()) {
-            return existing.get();
+            return replayed(existing.get(), requestHash);
         }
         List<UUID> documentIds = request.documentIds() == null ? List.of() : request.documentIds();
         if (!analyses.drawingExists(projectId, request.drawingId()) || !analyses.documentsExist(projectId, documentIds)) {
@@ -79,9 +86,40 @@ class AnalysisController {
                 request.unit(), request.scale(),
                 request.pipingMode() == null ? PipingMode.NEW_ROUTE : request.pipingMode(),
                 request.floorCount(), request.floorHeightM(), request.layerRoles());
-        analyses.insertIfAbsent(projectId, request.drawingId(), json.writeValueAsString(input),
-                request.requestId(), Skeleton.sha256Hex(json.writeValueAsString(request)));
-        return analyses.findByRequest(projectId, request.requestId()).orElseThrow();
+        analyses.insertIfAbsent(projectId, request.drawingId(), json.writeValueAsString(input), request.requestId(), requestHash);
+        // 같은 requestId가 동시에 들어와 INSERT가 밀렸어도 해시를 다시 비교한다. 행이 없으면 그 사이 프로젝트가 지워졌다
+        return replayed(analyses.findByRequest(projectId, request.requestId()).orElseThrow(NotFoundException::new), requestHash);
+    }
+
+    private static AnalysisAccepted replayed(AnalysisRepository.Requested existing, String requestHash) {
+        if (!existing.requestHash().equals(requestHash)) {
+            throw new ApiException(IDEMPOTENCY_CONFLICT);
+        }
+        return existing.accepted();
+    }
+
+    /**
+     * 값이 없는 키(null, 빈 배열, 빈 객체)를 안쪽부터 빼고 객체 키를 정렬한 요청 JSON의 해시.
+     * 선택 입력이 나중에 늘어도 같은 재전송이 409가 되지 않는다(개발 계획 5.8의 2번). 기본값은 채우지 않는다
+     */
+    private String requestHash(CreateAnalysisRequest request) {
+        return Skeleton.sha256Hex(json.writeValueAsString(canonical(json.valueToTree(request))));
+    }
+
+    /** 값이 없으면 null. 배열은 순서와 원소를 그대로 둔다(이 요청의 배열은 ID와 층 이름 같은 글자뿐이다) */
+    private static JsonNode canonical(JsonNode node) {
+        if (node.isObject()) {
+            ObjectNode sorted = JsonNodeFactory.instance.objectNode();
+            new TreeMap<>(node.propertyStream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)))
+                    .forEach((name, value) -> {
+                        JsonNode kept = canonical(value);
+                        if (kept != null) {
+                            sorted.set(name, kept);
+                        }
+                    });
+            return sorted.isEmpty() ? null : sorted;
+        }
+        return node.isNull() || node.isArray() && node.isEmpty() ? null : node;
     }
 
     @Operation(summary = "A04 분석 상태와 결과",

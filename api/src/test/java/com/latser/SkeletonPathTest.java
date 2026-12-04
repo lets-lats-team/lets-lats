@@ -233,19 +233,6 @@ class SkeletonPathTest {
     }
 
     @Test
-    void replayReturnsExistingRowBeforeCheckingNewInput() throws Exception {
-        Uploaded up = uploaded();
-        UUID requestId = UUID.randomUUID();
-        String analysisId = body(postJson(up.project() + "/analyses",
-                "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(up.documentId(), requestId)))
-                .get("analysisId").asString();
-        // 같은 requestId의 재시도는 바뀐 입력을 검사하지 않고 기존 분석을 돌려준다(입력 불일치 409는 PR 10)
-        postJson(up.project() + "/analyses", "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(UUID.randomUUID(), requestId))
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.analysisId").value(analysisId));
-    }
-
-    @Test
     void unknownOptionalDocumentIsNotFound() throws Exception {
         Uploaded up = uploaded();
         postJson(up.project() + "/analyses", "{\"drawingId\": \"%s\", \"documentIds\": [\"%s\"], \"requestId\": \"%s\"}"

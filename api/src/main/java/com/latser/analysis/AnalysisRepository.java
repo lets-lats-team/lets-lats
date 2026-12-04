@@ -32,11 +32,14 @@ class AnalysisRepository {
                 .params(projectId, drawingId).query(Long.class).single() > 0;
     }
 
-    Optional<AnalysisAccepted> findByRequest(UUID projectId, UUID requestId) {
-        return jdbc.sql("SELECT id, state FROM analysis WHERE project_id = ? AND request_id = ?")
+    record Requested(AnalysisAccepted accepted, String requestHash) {
+    }
+
+    Optional<Requested> findByRequest(UUID projectId, UUID requestId) {
+        return jdbc.sql("SELECT id, state, request_hash FROM analysis WHERE project_id = ? AND request_id = ?")
                 .params(projectId, requestId)
-                .query((rs, n) -> new AnalysisAccepted(rs.getObject("id", UUID.class),
-                        AnalysisState.valueOf(rs.getString("state"))))
+                .query((rs, n) -> new Requested(new AnalysisAccepted(rs.getObject("id", UUID.class),
+                        AnalysisState.valueOf(rs.getString("state"))), rs.getString("request_hash")))
                 .optional();
     }
 
