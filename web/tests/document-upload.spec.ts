@@ -35,9 +35,12 @@ test('도면 등록 화면(A02A · A02 계약): 문서 종류별로 올리고, .
   await page.getByLabel('시방서 파일').setInputFiles(file('시방서.pdf'));
   await pick(page, '공고문');
   await page.getByLabel('공고문 파일').setInputFiles(file('공고문.hwp'));
-  await expect(page.locator('.file', { hasText: '등록됨' })).toHaveCount(4);
-  for (const [name, role] of [['공내역서.xlsx', '내역서'], ['공내역서.pdf', '내역서'], ['시방서.pdf', '시방서'], ['공고문.hwp', '공고문']])
-    await expect(page.locator('.file', { hasText: name })).toContainText(role);
+  // 도면 줄도 '등록됨'이라 개수로 세지 않고 문서마다 등록이 끝났는지 본다
+  for (const [name, role] of [['공내역서.xlsx', '내역서'], ['공내역서.pdf', '내역서'], ['시방서.pdf', '시방서'], ['공고문.hwp', '공고문']]) {
+    const row = page.locator('.file', { hasText: name });
+    await expect(row).toContainText('등록됨');
+    await expect(row).toContainText(role);
+  }
 
   const docs = sent.filter((s) => s.url.endsWith('/documents')).map((s) => s.body);
   expect(docs.map((b) => b.role)).toEqual(expect.arrayContaining(['DRAWING', 'BOQ', 'BOQ', 'SPEC', 'NOTICE']));
