@@ -68,22 +68,36 @@ class FakeDb:
     def __init__(self, analysis=None, export=None):
         self.analysis, self.export, self.calls = analysis, export, []
 
+    def expire_analyses(self):
+        pass
+
     def claim_analysis(self):
         job, self.analysis = self.analysis, None
-        return job
+        return job and {"attempt": 1, "document_id": "d1", "input_json": {}, "ai_enabled": False, **job}
 
     def claim_export(self):
         job, self.export = self.export, None
         return job
 
-    def finish_analysis(self, analysis_id, layers, system_key, snapshot, parser_version):
+    def record_source(self, analysis_id, attempt, document_id, sha256, parser_version, ai_config, reuse_key):
+        self.calls.append(("record_source", analysis_id, attempt, sha256))
+        return True
+
+    def finish_analysis(self, analysis_id, attempt, layers, system_key, snapshot):
         self.calls.append(("finish_analysis", analysis_id, layers, system_key, snapshot))
+        return True
 
     def finish_export(self, export_id, object_key, sha256, module_version):
         self.calls.append(("finish_export", export_id, object_key, sha256))
 
-    def fail(self, table, job_id, code):
-        self.calls.append(("fail", table, job_id, code))
+    def fail_analysis(self, analysis_id, attempt, code):
+        self.calls.append(("fail_analysis", analysis_id, attempt, code))
+
+    def release_analysis(self, analysis_id, attempt, code):
+        self.calls.append(("release_analysis", analysis_id, attempt, code))
+
+    def fail_export(self, job_id, code):
+        self.calls.append(("fail_export", job_id, code))
 
 
 class FakeStorage:
@@ -102,16 +116,24 @@ class FakeStorage:
 def test_analysis_job_saves_layers_and_fixed_system(dxf):
     db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.DXF"})
     assert jobs.run_once(db, FakeStorage(dxf)) is True
-    (name, analysis_id, layers, system_key, snapshot), = db.calls
+    assert db.calls[0] == ("record_source", "a1", 1, hashlib.sha256(dxf.read_bytes()).hexdigest())
+    (name, analysis_id, layers, system_key, snapshot), = db.calls[1:]
     assert (name, analysis_id, system_key) == ("finish_analysis", "a1", "SKELETON-1")
     assert snapshot == skeleton.SNAPSHOT
     assert "DVM_PIPE" in by_name(layers)
 
 
-def test_analysis_job_failure_marks_failed():
+def test_analysis_job_failure_releases_lease():
     db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.dxf"})
     jobs.run_once(db, FakeStorage(None))
-    assert db.calls == [("fail", "analysis", "a1", "WORKER_ERROR")]
+    assert db.calls == [("release_analysis", "a1", 1, "WORKER_ERROR")]
+
+
+def test_export_job_failure_marks_failed(monkeypatch):
+    monkeypatch.setattr(jobs, "read_shd", lambda data: (_ for _ in ()).throw(ValueError("잘림")))
+    db = FakeDb(export={"id": "e1", "snapshot_json": skeleton.SNAPSHOT})
+    jobs.run_once(db, FakeStorage())
+    assert db.calls == [("fail_export", "e1", "SHD_READBACK_MISMATCH")]
 
 
 def test_export_job_uploads_shd_and_checksum():
@@ -130,7 +152,7 @@ def test_one_pass_serves_both_queues(dxf):
     db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.dxf"},
                 export={"id": "e1", "snapshot_json": skeleton.SNAPSHOT})
     jobs.run_once(db, FakeStorage(dxf))
-    assert [c[0] for c in db.calls] == ["finish_analysis", "finish_export"]
+    assert [c[0] for c in db.calls] == ["record_source", "finish_analysis", "finish_export"]
 
 
 def test_layer_names_merge_case_insensitively_and_drop_nul(tmp_path):

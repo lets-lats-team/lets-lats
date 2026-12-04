@@ -1,12 +1,14 @@
-"""분석 큐와 출력 큐에서 작업 한 건을 집어 처리한다 (MS 골격, 개발 계획 v1.0 PR 6B).
+"""분석 큐와 출력 큐에서 작업 한 건을 집어 처리한다 (개발 계획 v1.0 PR 6B, PR 10).
 
-shortcut: 선점은 폴링과 FOR UPDATE SKIP LOCKED뿐이다. lease, 실행 번호 조건부 저장, 시도 소진 정리는 PR 10, 15에서 넣는다.
+분석은 lease와 실행 번호(attempt_no)로 선점하고 같은 실행 번호일 때만 저장한다(DB 설계 2.4, 4장).
+shortcut: 출력 큐는 아직 폴링과 FOR UPDATE SKIP LOCKED뿐이다. lease와 실행 번호는 PR 15에서 넣는다.
 """
 import hashlib
 import json
 import logging
 import os
 import tempfile
+import time
 from pathlib import Path
 
 import ezdxf
@@ -21,6 +23,9 @@ log = logging.getLogger("worker")
 
 PARSER_VERSION = f"skeleton-s2 ezdxf {ezdxf.__version__}"
 MODULE_VERSION = "skeleton-s8 1"
+MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
+LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
+RETRY_DELAY = "5 seconds"       # 짧은 S3 장애 동안 세 번을 한꺼번에 쓰지 않게 다음 선점을 미룬다
 
 
 def render_export(snapshot: dict) -> bytes:
@@ -33,13 +38,36 @@ def render_export(snapshot: dict) -> bytes:
     return data
 
 
+def canonical_json(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def reuse_key(source_sha256: str, parser_version: str, input_json: dict, ai_config: dict) -> str:
+    """결과 재사용 키(DB 설계 4장 AI 설정과 재사용). P0는 기록만 하고 복사는 하지 않는다"""
+    text = "\n".join((source_sha256, parser_version, canonical_json(input_json), canonical_json(ai_config)))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def handle_analysis(db, storage, job: dict) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         # 원본 이름(한글, 공백)은 변환 도구에 넘기지 않는다
         src = Path(tmp) / ("input" + Path(job["object_key"]).suffix.lower())
         storage.download(job["object_key"], src)
+        started = time.perf_counter()
+        with src.open("rb") as f:
+            sha = hashlib.file_digest(f, "sha256").hexdigest()
+        log.info("analysis %s 원본 SHA-256 %d바이트 %.1f ms", job["id"], src.stat().st_size,
+                 (time.perf_counter() - started) * 1000)
+        # shortcut: AI 역할을 아직 부르지 않아 동의 여부만 적는다. 역할 배정과 모델 ID는 PR 11A(L1 연결)에서 더한다
+        ai_config = {"aiEnabled": job["ai_enabled"]}
+        key = reuse_key(sha, PARSER_VERSION, job["input_json"], ai_config)
+        if not db.record_source(job["id"], job["attempt"], job["document_id"], sha, PARSER_VERSION, ai_config, key):
+            log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])
+            return
+        # shortcut: lease를 연장하지 않는다. 가장 긴 단계(변환 300초)가 lease 10분 안에 끝난다. 모델 호출이 들어오는 PR 11A에서 단계 사이에 연장한다
         layers = layer_summary(to_dxf(src, Path(tmp)))
-    db.finish_analysis(job["id"], layers, skeleton.SYSTEM_KEY, skeleton.SNAPSHOT, PARSER_VERSION)
+    if not db.finish_analysis(job["id"], job["attempt"], layers, skeleton.SYSTEM_KEY, skeleton.SNAPSHOT):
+        log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])
 
 
 def handle_export(db, storage, job: dict) -> None:
@@ -50,25 +78,35 @@ def handle_export(db, storage, job: dict) -> None:
 
 
 def run_once(db, storage) -> bool:
-    """두 큐에서 각각 최대 한 건씩 처리하고 작업이 있었으면 True. 분석이 몰려도 출력이 밀리지 않는다.
+    """시도를 다 쓴 분석을 정리하고 두 큐에서 각각 최대 한 건씩 처리한다. 작업이 있었으면 True. 분석이 몰려도 출력이 밀리지 않는다.
 
-    처리 중 예외는 그 작업만 FAILED로 끝내고 다음 작업은 계속 돈다.
-    shortcut: 선점 커밋 뒤 DB 연결이 끊기면 fail도 실패해 그 행은 RUNNING에 남는다. lease 만료 회수(PR 10, 15)가 거둔다
+    분석: 도면 파일 오류(JobError)는 다시 돌려도 같으니 바로 FAILED, 그 밖의 예외는 lease를 풀어 다시 돌린다(D-056).
+    선점 커밋 뒤 DB 연결이 끊겨 실패 기록도 못 하면 lease가 지난 뒤 다시 선점된다.
     """
+    db.expire_analyses()
     worked = False
-    for table, claim, handle in (("analysis", db.claim_analysis, handle_analysis),
-                                 ("export_run", db.claim_export, handle_export)):
-        job = claim()
-        if job is None:
-            continue
+    job = db.claim_analysis()
+    if job is not None:
         worked = True
         try:
-            handle(db, storage, job)
-            log.info("%s %s 끝", table, job["id"])
+            handle_analysis(db, storage, job)
+            log.info("analysis %s 실행 %d 끝", job["id"], job["attempt"])
+        except JobError as e:
+            log.exception("analysis %s 실행 %d 실패 (%s)", job["id"], job["attempt"], e.code)
+            db.fail_analysis(job["id"], job["attempt"], e.code)
+        except Exception:  # noqa: BLE001 - 어떤 실패든 행을 lease 끝까지 묶어 두지 않는다
+            log.exception("analysis %s 실행 %d 실패, 다시 돌림 (WORKER_ERROR)", job["id"], job["attempt"])
+            db.release_analysis(job["id"], job["attempt"], "WORKER_ERROR")
+    job = db.claim_export()
+    if job is not None:
+        worked = True
+        try:
+            handle_export(db, storage, job)
+            log.info("export_run %s 끝", job["id"])
         except Exception as e:  # noqa: BLE001 - 어떤 실패든 행을 RUNNING에 남기지 않는다
             code = e.code if isinstance(e, JobError) else "WORKER_ERROR"
-            log.exception("%s %s 실패 (%s)", table, job["id"], code)
-            db.fail(table, job["id"], code)
+            log.exception("export_run %s 실패 (%s)", job["id"], code)
+            db.fail_export(job["id"], code)
     return worked
 
 
@@ -86,11 +124,48 @@ class Db:
         with self.conn.transaction():
             return self.conn.execute(sql).fetchone()
 
+    # lease가 없는 RUNNING은 PR 10 전 워커가 잡다 멈춘 행이다. 지난 lease와 같이 본다
+    EXPIRED = "state = 'RUNNING' AND (lease_until IS NULL OR lease_until <= now())"
+
+    def expire_analyses(self) -> None:
+        """시도 소진 정리(DLQ 대체). 다른 트랜잭션이 잡은 행은 기다리지 않고 다음 루프로 넘긴다"""
+        with self.conn.transaction():
+            self.conn.execute(f"""
+                UPDATE analysis SET state = 'FAILED', error_code = COALESCE(error_code, 'RETRY_EXHAUSTED'),
+                       lease_until = NULL, finished_at = now()
+                WHERE id IN (SELECT id FROM analysis WHERE {self.EXPIRED} AND attempt_no >= {MAX_ATTEMPTS}
+                             FOR UPDATE SKIP LOCKED)""")
+
+    CLAIM_ANALYSIS = f"""
+        UPDATE analysis a SET state = 'RUNNING', attempt_no = a.attempt_no + 1,
+               lease_until = now() + interval '{LEASE}', started_at = now()
+        FROM document d, project p
+        WHERE a.id = (SELECT id FROM analysis
+                      WHERE (state = 'QUEUED' OR {EXPIRED}) AND attempt_no < {MAX_ATTEMPTS}
+                      ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+          AND d.id = a.drawing_id AND p.id = a.project_id
+        RETURNING a.id, a.attempt_no AS attempt, d.id AS document_id, d.object_key, a.input_json, p.ai_enabled"""
+
     def claim_analysis(self) -> dict | None:
-        return self._claim("""
-            UPDATE analysis a SET state = 'RUNNING', attempt_no = attempt_no + 1, started_at = now()
-            WHERE a.id = (SELECT id FROM analysis WHERE state = 'QUEUED' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-            RETURNING a.id, (SELECT d.object_key FROM document d WHERE d.id = a.drawing_id) AS object_key""")
+        return self._claim(self.CLAIM_ANALYSIS)
+
+    def _own(self, analysis_id, attempt, assignments: str, params: tuple = ()) -> bool:
+        """같은 실행 번호이고 RUNNING일 때만 analysis를 고친다. 트랜잭션 안의 첫 문장으로 불러 analysis를 먼저 잠근다"""
+        cur = self.conn.execute(f"UPDATE analysis SET {assignments} WHERE id = %s AND attempt_no = %s AND state = 'RUNNING'",
+                                (*params, analysis_id, attempt))
+        return cur.rowcount == 1
+
+    def record_source(self, analysis_id, attempt, document_id, sha256, parser_version, ai_config, reuse) -> bool:
+        """원본 해시, 파서 버전, AI 설정, 재사용 키. 문서에 다른 해시가 이미 있으면 되돌리고 SOURCE_CHANGED"""
+        with self.conn.transaction():
+            if not self._own(analysis_id, attempt, "parser_version = %s, ai_config_json = %s, reuse_key = %s",
+                             (parser_version, json.dumps(ai_config), reuse)):
+                return False
+            stored = self.conn.execute("UPDATE document SET sha256 = COALESCE(sha256, %s) WHERE id = %s RETURNING sha256",
+                                       (sha256, document_id)).fetchone()
+            if stored is None or stored["sha256"] != sha256:
+                raise JobError("SOURCE_CHANGED", "등록 뒤 원본 파일이 바뀜")
+        return True
 
     def claim_export(self) -> dict | None:
         return self._claim("""
@@ -98,8 +173,12 @@ class Db:
             WHERE id = (SELECT id FROM export_run WHERE state = 'QUEUED' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING id, snapshot_json""")
 
-    def finish_analysis(self, analysis_id, layers, system_key, snapshot, parser_version) -> None:
+    def finish_analysis(self, analysis_id, attempt, layers, system_key, snapshot) -> bool:
+        """정상 완료. 앞선 시도가 남긴 error_code를 지운다. 오래된 실행이면 아무것도 쓰지 않고 False"""
         with self.conn.transaction():
+            if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = 'LAYER_ROLES', lease_until = NULL,
+                             finished_at = now(), error_code = NULL"""):
+                return False
             with self.conn.cursor() as cur:
                 cur.executemany("""
                     INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples)
@@ -110,9 +189,22 @@ class Db:
                 INSERT INTO system_graph (id, analysis_id, system_key, graph_json)
                 VALUES (gen_random_uuid(), %s, %s, %s) ON CONFLICT DO NOTHING""",
                 (analysis_id, system_key, json.dumps(snapshot, ensure_ascii=False)))
-            self.conn.execute("""
-                UPDATE analysis SET state = 'REVIEW', stage = 'LAYER_ROLES', parser_version = %s, finished_at = now()
-                WHERE id = %s""", (parser_version, analysis_id))
+        return True
+
+    def fail_analysis(self, analysis_id, attempt, code: str) -> bool:
+        self.conn.rollback()        # 실패한 트랜잭션에 이어 쓰지 않는다
+        assignments = "state = 'FAILED', error_code = %s, lease_until = NULL, finished_at = now()"
+        if code == "SOURCE_CHANGED":
+            # 앞선 실행이 남긴 키는 지금 원본과 맞지 않는다
+            assignments += ", parser_version = NULL, ai_config_json = NULL, reuse_key = NULL"
+        with self.conn.transaction():
+            return self._own(analysis_id, attempt, assignments, (code,))
+
+    def release_analysis(self, analysis_id, attempt, code: str) -> bool:
+        """잡은 예외: RUNNING은 그대로 두고 lease만 당겨 다음 선점이 다시 돌린다"""
+        self.conn.rollback()
+        with self.conn.transaction():
+            return self._own(analysis_id, attempt, f"lease_until = now() + interval '{RETRY_DELAY}', error_code = %s", (code,))
 
     def finish_export(self, export_id, object_key, sha256, module_version) -> None:
         with self.conn.transaction():
@@ -120,11 +212,10 @@ class Db:
                 UPDATE export_run SET state = 'READY', object_key = %s, checksum_sha256 = %s, module_version = %s,
                        finished_at = now() WHERE id = %s""", (object_key, sha256, module_version, export_id))
 
-    def fail(self, table: str, job_id, code: str) -> None:
-        assert table in ("analysis", "export_run")
+    def fail_export(self, job_id, code: str) -> None:
         self.conn.rollback()        # 실패한 트랜잭션에 이어 쓰지 않는다
         with self.conn.transaction():
-            self.conn.execute(f"UPDATE {table} SET state = 'FAILED', error_code = %s, finished_at = now() WHERE id = %s",
+            self.conn.execute("UPDATE export_run SET state = 'FAILED', error_code = %s, finished_at = now() WHERE id = %s",
                               (code, job_id))
 
 
