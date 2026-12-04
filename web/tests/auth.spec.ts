@@ -16,7 +16,7 @@ test('세션 복원, 만료 후 다시 로그인하면 처음 화면, 로그아�
   await context.clearCookies({ name: 'LATS_MOCK_SESSION' });
   await page.getByLabel('작업명', { exact: true }).fill('세션 만료');
   await page.getByLabel('설비 도면').setInputFiles({ name: 'test.dxf', mimeType: 'application/octet-stream', buffer: Buffer.from('DXF') });
-  await page.getByRole('button', { name: '판독 시작' }).click();
+  await page.getByRole('button', { name: '작업 만들기' }).click();
   await expect(page.getByRole('heading', { name: '로그인' })).toBeVisible();
   await page.getByLabel('아이디').fill(loginId);
   await page.getByLabel('비밀번호').fill(password);

@@ -575,7 +575,7 @@ export interface components {
             sourceRefIds?: string[] | null;
             value?: components["schemas"]["ReviewValue"] | (null);
         };
-        /** @description A03 분석 시작. layerRoles가 없으면 레이어 목록과 초기 제안까지만 만들고 REVIEW(stage LAYER_ROLES)로 끝난다. pipingMode가 없으면 NEW_ROUTE다. layerRoles는 레이어 이름 → 역할이다. 같은 requestId에 같은 입력이면 기존 분석을 돌려준다 */
+        /** @description A03 분석 시작. layerRoles가 없으면 레이어 목록과 초기 제안까지만 만들고 REVIEW(stage LAYER_ROLES)로 끝난다. pipingMode가 없으면 NEW_ROUTE다. layerRoles는 레이어 이름 → 역할이다. 같은 requestId에 같은 입력이면 기존 분석을 돌려주고 다른 입력이면 409다. 값이 없는 키(null, 빈 배열, 빈 객체)는 입력 비교에서 빠진다 */
         CreateAnalysisRequest: {
             /**
              * @description 선택 문서 ID(내역서, 시방서, 공고문)
@@ -624,7 +624,7 @@ export interface components {
         CreateDocumentRequest: {
             /** @example 붙임3_2 도면냉난방설비.dwg */
             fileName: string;
-            /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/drawing-01.dwg */
+            /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg */
             objectKey: string;
             /**
              * Format: uuid
@@ -690,7 +690,7 @@ export interface components {
             fileName: string;
             /**
              * Format: int64
-             * @description 바이트 단위 크기
+             * @description 바이트 단위 크기. 50 MiB 이하. 서명 PUT 본문은 이 크기와 같아야 한다
              * @example 6882107
              */
             fileSize: number;
@@ -1761,7 +1761,7 @@ export interface components {
             /** @example OAC-1:seg-12:length */
             targetKey: string;
         };
-        /** @description A02A 서명 업로드 주소. 화면은 headers를 모두 그대로 붙여 uploadUrl에 PUT한다 */
+        /** @description A02A 서명 업로드 주소. 화면은 headers를 모두 그대로 붙여 uploadUrl에 PUT한다. 본문은 A02A에 보낸 fileSize와 같은 바이트를 한 번에 보낸다(chunked 전송 불가). 크기나 형식이 다르면 S3가 403을 돌려준다 */
         UploadTicket: {
             /**
              * Format: date-time
@@ -1782,9 +1782,9 @@ export interface components {
              * @enum {string}
              */
             method: "PUT";
-            /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/drawing-01.dwg */
+            /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg */
             objectKey: string;
-            /** @example https://latser-files.s3.ap-northeast-2.amazonaws.com/projects/0b7c1d2e/uploads/drawing-01.dwg?X-Amz-Signature=abc123 */
+            /** @example https://latser-files.s3.ap-northeast-2.amazonaws.com/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=abc123 */
             uploadUrl: string;
         };
         /** @description 화면에 표시할 사용자 */

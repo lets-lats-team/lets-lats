@@ -23,6 +23,8 @@ export interface UploadRow {
   /** 실패했지만 같은 파일을 다시 올려 볼 수 있는지 */
   retryable?: boolean;
   documentId?: string;
+  /** 파일은 올라갔고 등록(A02) 응답만 못 받았을 때의 본문. 다시 올리기는 이 본문 그대로 A02만 보낸다(같은 requestId면 서버가 처음 문서를 돌려준다) */
+  resend?: RegisterDocumentBody;
 }
 
 const NOT_UPLOADED = '파일이 올라가지 않았습니다. 다시 올려 주세요.';
@@ -36,8 +38,11 @@ function describe(e: unknown): { error: string; retryable: boolean } {
   if (e.status === 415) return { error: '이 문서 종류에 쓸 수 없는 파일 형식입니다.', retryable: false };
   if (e.status === 409 && e.code === 'IDEMPOTENCY_CONFLICT') return { error: '같은 요청이 다른 내용으로 처리되었습니다. 다시 올려 주세요.', retryable: true };
   if (e.code === 'UPLOAD_FAILED') return { error: e.message || NOT_UPLOADED, retryable: true };
-  return { error: e.message, retryable: e.status === 0 || e.status === 429 || e.status >= 500 || e.status === 400 };
+  return { error: e.message, retryable: transient(e) };
 }
+
+/** 네트워크 끊김 · 429 · 5xx: 같은 요청을 다시 보내면 될 수 있는 실패 */
+const transient = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status === 429 || e.status >= 500);
 
 /**
  * 파일 올리기 상태. 50 MiB 초과와 역할에 맞지 않는 확장자는 A02A를 부르기 전에 막는다.
@@ -49,17 +54,22 @@ export function useDocumentUpload(client: UploadClient, projectId: string | null
   const run = useCallback(async (row: UploadRow, extra?: Pick<RegisterDocumentBody, 'revisionLabel'>) => {
     const patch = (r: Partial<UploadRow>) => setRows((all) => all.map((x) => (x.key === row.key ? { ...x, ...r } : x)));
     if (!projectId) return;
+    let body = row.resend;
     try {
-      const { file, role } = row;
-      const ticket = await client.requestUpload(projectId, { fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream', role });
-      await client.putFile(ticket, file, (pct) => patch({ pct: Math.min(pct, 99) }));
-      const body: RegisterDocumentBody = { objectKey: ticket.objectKey, fileName: file.name, role, requestId: newRequestId() };
-      if (extra?.revisionLabel?.trim()) body.revisionLabel = extra.revisionLabel.trim();
+      if (!body) {
+        const { file, role } = row;
+        const ticket = await client.requestUpload(projectId, { fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream', role });
+        await client.putFile(ticket, file, (pct) => patch({ pct: Math.min(pct, 99) }));
+        body = { objectKey: ticket.objectKey, fileName: file.name, role, requestId: newRequestId() };
+        if (extra?.revisionLabel?.trim()) body.revisionLabel = extra.revisionLabel.trim();
+      }
       const { documentId } = await client.registerDocument(projectId, body);
-      patch({ pct: 100, state: 'done', documentId, error: undefined });
+      patch({ pct: 100, state: 'done', documentId, error: undefined, resend: undefined });
       await onUploaded?.();
     } catch (e) {
-      patch({ state: 'failed', ...describe(e) });
+      // A02 응답을 못 받은 경우(0 · 429 · 5xx)는 서버에 이미 등록됐을 수 있으니, 다시 올릴 때 같은 본문으로 A02만 보낸다.
+      // 400 objectKey와 서명 PUT 실패는 A02A부터 새로 한다
+      patch({ state: 'failed', ...describe(e), resend: body && transient(e) ? body : undefined });
     }
   }, [client, projectId, onUploaded]);
 

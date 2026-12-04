@@ -14,7 +14,7 @@ public final class Examples {
     public static final String REQUEST_ID = "9f608102-b3c4-4d56-8e78-192a3b4c5d67";
     public static final String TIME = "2026-11-26T09:30:00Z";
     public static final String SHA256 = "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b";
-    public static final String OBJECT_KEY = "projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/drawing-01.dwg";
+    public static final String OBJECT_KEY = "projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg";
     public static final String SYSTEM_KEY = "OAC-5-1";
 
     private Examples() {

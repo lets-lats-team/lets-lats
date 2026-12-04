@@ -19,10 +19,10 @@ test('도면 등록 화면(A02A · A02 계약): 문서 종류별로 올리고, .
   await page.goto('/#projects');
   await signupAndLogin(page);
   await page.goto('/#register');
-  await expect(page.getByText('작업을 만들면(판독 시작) 내역서 · 시방서 · 공고문을 올릴 수 있습니다.')).toBeVisible();
+  await expect(page.getByText(/작업명과 도면으로 작업을 만들면 내역서 · 시방서 · 공고문을 올릴 수 있습니다/)).toBeVisible();
   await page.getByLabel('작업명', { exact: true }).fill('문서 올리기 시험');
   await page.getByLabel('설비 도면').setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
-  await page.getByRole('button', { name: '판독 시작' }).click();
+  await page.getByRole('button', { name: '작업 만들기' }).click();
   await expect(page.getByRole('radiogroup', { name: '올릴 문서 종류' })).toBeVisible();
 
   // 요청 본문은 계약 그대로: A02A fileSize, A02 sizeBytes · scope · revision 없음
@@ -35,9 +35,12 @@ test('도면 등록 화면(A02A · A02 계약): 문서 종류별로 올리고, .
   await page.getByLabel('시방서 파일').setInputFiles(file('시방서.pdf'));
   await pick(page, '공고문');
   await page.getByLabel('공고문 파일').setInputFiles(file('공고문.hwp'));
-  await expect(page.locator('.file', { hasText: '등록됨' })).toHaveCount(4);
-  for (const [name, role] of [['공내역서.xlsx', '내역서'], ['공내역서.pdf', '내역서'], ['시방서.pdf', '시방서'], ['공고문.hwp', '공고문']])
-    await expect(page.locator('.file', { hasText: name })).toContainText(role);
+  // 도면 줄도 '등록됨'이라 개수로 세지 않고 문서마다 등록이 끝났는지 본다
+  for (const [name, role] of [['공내역서.xlsx', '내역서'], ['공내역서.pdf', '내역서'], ['시방서.pdf', '시방서'], ['공고문.hwp', '공고문']]) {
+    const row = page.locator('.file', { hasText: name });
+    await expect(row).toContainText('등록됨');
+    await expect(row).toContainText(role);
+  }
 
   const docs = sent.filter((s) => s.url.endsWith('/documents')).map((s) => s.body);
   expect(docs.map((b) => b.role)).toEqual(expect.arrayContaining(['DRAWING', 'BOQ', 'BOQ', 'SPEC', 'NOTICE']));
@@ -69,8 +72,8 @@ test('파일이 올라가지 않으면 다시 올리기로 A02A부터 새로 받
   await page.goto('/#register');
   await page.getByLabel('작업명', { exact: true }).fill('다시 올리기 시험');
   await page.getByLabel('설비 도면').setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
-  await page.getByRole('button', { name: '판독 시작' }).click();
-  await expect(page.getByRole('heading', { name: '판독 상태' })).toBeVisible(); // 도면 업로드가 끝난 뒤
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await expect(page.getByRole('button', { name: '판독 시작' })).toBeVisible(); // 도면 등록이 끝난 뒤
 
   // 서명 PUT이 S3에서 거절된 것처럼 한 번 실패시킨다(MSW 시험용 스위치)
   await page.evaluate(() => sessionStorage.setItem('letslats-mock-fail-upload', '1'));
@@ -83,6 +86,37 @@ test('파일이 올라가지 않으면 다시 올리기로 A02A부터 새로 받
   await expect(row).toContainText('등록됨');
   expect(uploads.length - uploadsBefore).toBe(2);
   expect(new Set(requestIds).size).toBe(requestIds.length);
+});
+
+test('등록(A02) 응답을 못 받으면 다시 올리기는 같은 본문으로 A02만 다시 보낸다', async ({ page }) => {
+  let uploads = 0;
+  const bodies: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() !== 'POST') return;
+    if (/\/uploads$/.test(r.url())) uploads += 1;
+    if (/\/documents$/.test(r.url())) bodies.push(r.postData() ?? '');
+  });
+  await page.goto('/#projects');
+  await signupAndLogin(page);
+  await page.goto('/#register');
+  await page.getByLabel('작업명', { exact: true }).fill('등록 응답 유실 시험');
+  await page.getByLabel('설비 도면').setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await expect(page.getByRole('button', { name: '판독 시작' })).toBeVisible();
+
+  await page.evaluate(() => sessionStorage.setItem('letslats-mock-lose-register', '1'));
+  const uploadsBefore = uploads;
+  const bodiesBefore = bodies.length;
+  await pick(page, '내역서');
+  await page.getByLabel('내역서 파일').setInputFiles(file('공내역서.xlsx'));
+  const row = page.locator('.file', { hasText: '공내역서.xlsx' });
+  await expect(row.getByRole('button', { name: '다시 올리기' })).toBeVisible();
+  await row.getByRole('button', { name: '다시 올리기' }).click();
+  await expect(row).toContainText('등록됨');
+  expect(uploads - uploadsBefore).toBe(1); // A02A와 PUT은 처음 한 번뿐
+  const sent = bodies.slice(bodiesBefore);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]); // 같은 requestId · 같은 본문
 });
 
 test('Mock 작업 등록 화면: 문서마다 종류를 고르고, 다시 열어도 역할과 함께 보인다', async ({ page }) => {

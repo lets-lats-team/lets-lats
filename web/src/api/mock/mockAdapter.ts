@@ -253,12 +253,13 @@ export class MockApiAdapter implements ApiAdapter {
       if (dupe.body !== sent) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', '같은 요청 ID로 다른 내용을 보냈습니다.');
       return { documentId: dupe.documentId };
     }
+    // 서버와 같은 순서: 415 → 키 확장자 → 업로드 확인. 키 문제는 모두 objectKey 필드로 답한다
+    if (!ROLE_EXTENSIONS[body.role]?.includes(extOf(body.fileName)))
+      throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', '이 문서 종류에 쓸 수 없는 파일 형식입니다.');
+    if (extOf(body.objectKey) !== extOf(body.fileName)) throw fieldError('objectKey', '올린 파일의 키가 이 문서와 맞지 않습니다.');
     const file = db.files[body.objectKey];
     if (!file?.uploaded || file.projectId !== projectId || file.sizeBytes < 1 || file.sizeBytes > MAX_UPLOAD_BYTES)
       throw fieldError('objectKey', '올린 파일을 찾을 수 없습니다.');
-    if (extOf(body.objectKey) !== extOf(body.fileName)) throw fieldError('fileName', '파일 이름의 확장자가 올린 파일과 다릅니다.');
-    if (!ROLE_EXTENSIONS[body.role]?.includes(extOf(body.fileName)))
-      throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', '이 문서 종류에 쓸 수 없는 파일 형식입니다.');
     const doc: DocumentMeta = { documentId: newId('doc'), fileName: body.fileName, sizeBytes: file.sizeBytes, role: body.role, objectKey: body.objectKey };
     if (body.role === 'DRAWING') p.drawing = doc;
     else p.documents = [...p.documents, doc];

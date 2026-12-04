@@ -1,11 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { drawingApi } from '../../api/drawing';
 import { uploadProblem } from '../../api/uploadRules';
 import { qk, useProject } from '../../hooks/queries';
 import { useRoute } from '../../lib/router';
-import { DocumentUploadCard, SavedRow, useDocumentUpload } from './DocumentUpload';
+import { DocumentUploadCard, useDocumentUpload } from './DocumentUpload';
 import { Badge, ErrorBox, Info } from '../../components/ui';
 import { BusyLabel, Loading, STAGE_LABEL } from '../../components/Loading';
 import { newRequestId } from '../../lib/util';
@@ -25,20 +25,31 @@ export function DrawingRegistration() {
   const uploader = useDocumentUpload(drawingApi, projectId || null, () => qc.invalidateQueries({ queryKey: qk.project(projectId) }));
 
   useEffect(() => {
-    if (opened && opened !== projectId) { setProjectId(opened); uploader.clear(); }
+    if (opened && opened !== projectId) {
+      setProjectId(opened); uploader.clear();
+      setFile(null); setObjectKey(''); setDocumentId(''); setAnalysisId(''); setExportId('');
+    }
   }, [opened]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (project.data && !name) setName(project.data.name);
-  }, [project.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const [objectKey, setObjectKey] = useState('');
+  /** 등록된 도면의 documentId. 이것이 있으면 문서를 올리고 판독을 요청할 수 있다 */
   const [documentId, setDocumentId] = useState('');
   const [analysisId, setAnalysisId] = useState('');
   const [exportId, setExportId] = useState('');
-  const [requestIds, setRequestIds] = useState(() => ({
-    document: newRequestId(), analysis: newRequestId(), output: newRequestId(),
-  }));
+  const [requestIds, setRequestIds] = useState(() => ({ document: newRequestId(), output: newRequestId() }));
+  /**
+   * A03 requestId와 그 요청 본문. 서버는 같은 requestId에 다른 본문이면 409(PR 10 이전에는 처음 분석을 돌려준다)라서
+   * 본문(도면 · 문서 ID)이 바뀌거나 판독이 실패하면 새로 만든다
+   */
+  const analysisRequest = useRef<{ id: string; body: string | null }>({ id: newRequestId(), body: null });
   const [busy, setBusy] = useState('');
   const [error, setError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    if (!project.data) return;
+    if (!name) setName(project.data.name);
+    // 이미 도면이 있는 작업을 열었으면 도면을 다시 올리지 않고 문서와 판독으로 넘어간다
+    if (!documentId && !file && project.data.drawing) setDocumentId(project.data.drawing.documentId);
+  }, [project.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const analysis = useQuery({
     queryKey: ['drawing-analysis', analysisId],
@@ -56,13 +67,19 @@ export function DrawingRegistration() {
   });
   const review = analysis.data?.state === 'REVIEW' && analysis.data.stage === 'LAYER_ROLES' ? analysis.data : null;
 
+  /** 판독에 넣을 문서: 작업 상세(A11)에 등록된 문서와 이 화면에서 등록을 마친 문서. 실패했거나 올리는 중인 문서는 빠진다 */
+  const documentIds = [...new Set([
+    ...(project.data?.documents ?? []).filter((d) => d.role !== 'DRAWING').map((d) => d.documentId),
+    ...uploader.rows.filter((r) => r.role !== 'DRAWING' && r.state === 'done' && r.documentId).map((r) => r.documentId!),
+  ])].sort();
+
   function chooseFile(next: File | null) {
     setError(null);
     setObjectKey('');
     setDocumentId('');
     setAnalysisId('');
     setExportId('');
-    setRequestIds({ document: newRequestId(), analysis: newRequestId(), output: newRequestId() });
+    setRequestIds({ document: newRequestId(), output: newRequestId() });
     const problem = next && uploadProblem(next.name, next.size, 'DRAWING');
     if (problem) {
       setFile(null);
@@ -72,14 +89,15 @@ export function DrawingRegistration() {
     }
   }
 
-  async function start(event: FormEvent) {
+  /** A01(작업이 없을 때) → A02A → 서명 PUT → A02. 판독은 아직 요청하지 않는다 */
+  async function prepare(event: FormEvent) {
     event.preventDefault();
-    if (busy || !name.trim() || !file) return;
+    if (busy || !name.trim() || !file || documentId) return;
     setError(null);
     try {
       let project = projectId;
       if (!project) {
-        setBusy('프로젝트 만드는 중');
+        setBusy('작업 만드는 중');
         project = (await drawingApi.createProject({ name: name.trim() })).projectId;
         setProjectId(project);
       }
@@ -93,19 +111,32 @@ export function DrawingRegistration() {
         key = ticket.objectKey;
         setObjectKey(key);
       }
-      let drawing = documentId;
-      if (!drawing) {
-        setBusy('도면 등록 중');
-        drawing = (await drawingApi.registerDocument(project, {
-          objectKey: key, fileName: file.name, role: 'DRAWING', requestId: requestIds.document,
-        })).documentId;
-        setDocumentId(drawing);
-      }
-      setBusy('판독 요청 중');
-      const id = analysis.data?.state === 'FAILED' ? newRequestId() : requestIds.analysis;
-      if (analysis.data?.state === 'FAILED') setAnalysisId('');
-      setRequestIds((prev) => ({ ...prev, analysis: id }));
-      const accepted = await drawingApi.startAnalysis(project, { drawingId: drawing, requestId: id });
+      setBusy('도면 등록 중');
+      const drawing = (await drawingApi.registerDocument(project, {
+        objectKey: key, fileName: file.name, role: 'DRAWING', requestId: requestIds.document,
+      })).documentId;
+      setDocumentId(drawing);
+      if (api.mode === 'real') void qc.invalidateQueries({ queryKey: qk.project(project) });
+    } catch (cause) {
+      setError(cause as Error);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  /** A03. 그 시점에 등록을 마친 문서를 모두 documentIds에 넣는다 */
+  async function analyze() {
+    if (busy || uploader.busy || !projectId || !documentId) return;
+    setError(null);
+    setBusy('판독 요청 중');
+    try {
+      const failed = analysis.data?.state === 'FAILED';
+      const body = JSON.stringify({ drawingId: documentId, documentIds });
+      const prev = analysisRequest.current;
+      const id = failed || (prev.body !== null && prev.body !== body) ? newRequestId() : prev.id;
+      analysisRequest.current = { id, body };
+      if (failed) setAnalysisId('');
+      const accepted = await drawingApi.startAnalysis(projectId, { drawingId: documentId, documentIds, requestId: id });
       setAnalysisId(accepted.analysisId);
     } catch (cause) {
       setError(cause as Error);
@@ -141,7 +172,8 @@ export function DrawingRegistration() {
     <section className="view">
       <div className="vh"><h1>도면 등록</h1></div>
       <div className="stack14">
-        <form className="card pad20 stack14" onSubmit={start}>
+        <form className="card pad20 stack14" onSubmit={prepare}>
+          <b>작업과 도면</b>
           <label className="f">작업명
             <input value={name} onChange={(e) => setName(e.target.value)} required disabled={!!busy || !!projectId} />
           </label>
@@ -149,19 +181,29 @@ export function DrawingRegistration() {
             <input type="file" accept=".dwg,.dxf" disabled={!!busy || !canStart}
               onChange={(e) => chooseFile(e.target.files?.[0] ?? null)} />
           </label>
-          {canStart && <button className="btn b-pri sm" disabled={!name.trim() || !file || !!busy}>
-            {busy ? <BusyLabel>처리 중</BusyLabel> : analysis.data?.state === 'FAILED' ? '판독 다시 요청' : '판독 시작'}
-          </button>}
+          {documentId
+            ? <div className="file" role="status">
+              <span><b>{file?.name ?? project.data?.drawing?.fileName ?? '도면'}</b> <span className="mut12">· 설비 도면</span></span>
+              <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>등록됨</span>
+            </div>
+            : <button className="btn b-pri sm" disabled={!name.trim() || !file || !!busy}>
+              {busy ? <BusyLabel>처리 중</BusyLabel> : projectId ? '도면 올리기' : '작업 만들기'}
+            </button>}
         </form>
         {projectId
-          ? <>
-            {project.data && (project.data.drawing || project.data.documents.length > 0) && <div className="card pad20">
-              <b>등록된 도면</b>
-              <div className="files">{project.data.drawing ? <SavedRow doc={project.data.drawing} /> : <div className="mut12">아직 도면이 없습니다.</div>}</div>
-            </div>}
-            <DocumentUploadCard uploader={uploader} existing={project.data?.documents ?? []} mock={api.mode === 'mock'} disabled={!!busy} />
-          </>
-          : <Info kind="demo">작업을 만들면(판독 시작) 내역서 · 시방서 · 공고문을 올릴 수 있습니다.</Info>}
+          ? <DocumentUploadCard uploader={uploader} existing={project.data?.documents ?? []} mock={api.mode === 'mock'} disabled={!!busy} />
+          : <Info kind="demo">작업명과 도면으로 작업을 만들면 내역서 · 시방서 · 공고문을 올릴 수 있습니다. 첫 판독에 넣을 문서는 판독 전에 올려 주세요.</Info>}
+        {documentId && canStart && <div className="card pad20 stack14">
+          <b>{analysis.data?.state === 'FAILED' ? '판독 다시 요청' : '판독'}</b>
+          {uploader.busy
+            ? <Info kind="warn">문서 업로드가 끝난 뒤 판독할 수 있습니다.</Info>
+            : <span className="mut12" role="status">{documentIds.length
+              ? `등록된 문서 ${documentIds.length}개를 함께 판독합니다.`
+              : '문서 없이 도면만 판독합니다. 문서는 선택입니다.'}</span>}
+          <button className="btn b-pri sm" type="button" onClick={() => void analyze()} disabled={!!busy || uploader.busy}>
+            {busy ? <BusyLabel>처리 중</BusyLabel> : analysis.data?.state === 'FAILED' ? '판독 다시 요청' : '판독 시작'}
+          </button>
+        </div>}
         {busy && <Loading label={busy} />}
         {error && <ErrorBox error={error} />}
         {analysis.error && <ErrorBox error={analysis.error} onRetry={() => void analysis.refetch()} />}

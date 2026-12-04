@@ -1,11 +1,21 @@
 package com.latser.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
+
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 class ObjectStorageTest {
 
@@ -22,9 +32,42 @@ class ObjectStorageTest {
     }
 
     @Test
-    void localEndpointUsesPathStyle() {
-        assertThat(storage.presignPut("projects/p/uploads/u.dwg", "application/octet-stream").url())
+    void localEndpointUsesPathStyleAndSignsLength() {
+        assertThat(storage.presignPut("projects/p/uploads/u.dwg", "application/octet-stream", 2048).url())
                 .startsWith("http://localhost:9000/latser-test/projects/p/uploads/u.dwg?")
-                .contains("X-Amz-SignedHeaders=content-type%3Bhost");
+                .contains("X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost")
+                .doesNotContainIgnoringCase("checksum");
+    }
+
+    // 50 MiB를 넘는 객체는 실제로 올리지 않고 HeadObject 응답만 꾸민다
+    @Test
+    void sizeOverLimitOrUnknownIsBadObjectKey() {
+        assertThatThrownBy(() -> withHead(HeadObjectResponse.builder().contentLength(101L).build()).requireUploaded("k", 100))
+                .isInstanceOf(InvalidRequestException.class).extracting("field").isEqualTo("objectKey");
+        assertThatThrownBy(() -> withHead(HeadObjectResponse.builder().build()).requireUploaded("k", 100))
+                .isInstanceOf(InvalidRequestException.class).extracting("field").isEqualTo("objectKey");
+        assertThat(withHead(HeadObjectResponse.builder().contentLength(100L).build()).requireUploaded("k", 100)).isEqualTo(100);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void missingIs400ButDeniedIsThrown() {
+        S3Client fake = mock(S3Client.class);
+        ObjectStorage withFake = new ObjectStorage(mock(S3Presigner.class), fake, "b");
+        // HeadObject 404는 본문이 없어 NoSuchKeyException이 아닌 S3Exception으로 올 수 있다
+        when(fake.headObject(any(Consumer.class))).thenThrow(S3Exception.builder().statusCode(404).build());
+        assertThatThrownBy(() -> withFake.requireUploaded("k", 100))
+                .isInstanceOf(InvalidRequestException.class).extracting("field").isEqualTo("objectKey");
+
+        S3Exception denied = (S3Exception) S3Exception.builder().statusCode(403).build();
+        when(fake.headObject(any(Consumer.class))).thenThrow(denied);
+        assertThatThrownBy(() -> withFake.requireUploaded("k", 100)).isSameAs(denied);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectStorage withHead(HeadObjectResponse response) {
+        S3Client fake = mock(S3Client.class);
+        when(fake.headObject(any(Consumer.class))).thenReturn(response);
+        return new ObjectStorage(mock(S3Presigner.class), fake, "b");
     }
 }
