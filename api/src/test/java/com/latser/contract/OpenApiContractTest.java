@@ -258,6 +258,7 @@ class OpenApiContractTest {
         assertThat(number(prop("CreateProjectRequest", "name"), "minLength")).isEqualTo(1);
         assertThat(number(prop("CreateProjectRequest", "name"), "maxLength")).isEqualTo(200);
         assertThat(number(prop("CreateUploadRequest", "fileSize"), "minimum")).isEqualTo(1);
+        assertThat(number(prop("CreateUploadRequest", "fileSize"), "maximum")).isEqualTo(52_428_800);
         assertThat(prop("CreateUploadRequest", "fileSize").path("type").asString()).isEqualTo("integer");
         assertThat(number(prop("CreateAnalysisRequest", "floorCount"), "minimum")).isEqualTo(1);
         for (String field : List.of("scale", "floorHeightM")) {

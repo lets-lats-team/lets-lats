@@ -14,6 +14,7 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
+import com.latser.TestcontainersConfiguration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -37,14 +38,13 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 /** A16의 S3 삭제. 로컬 Compose와 같은 MinIO 이미지에 실제로 올리고 지운다. 부분 실패만 가짜 S3Client로 본다. */
 class ObjectStorageDeleteTest {
 
-    static final String BUCKET = "latser-test";
+    static final String BUCKET = TestcontainersConfiguration.BUCKET;
 
     @SuppressWarnings("resource")
-    static final GenericContainer<?> MINIO = new GenericContainer<>(
-            "cgr.dev/chainguard/minio@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059")
+    static final GenericContainer<?> MINIO = new GenericContainer<>(TestcontainersConfiguration.MINIO_IMAGE)
             .withCommand("server", "/data")
-            .withEnv("MINIO_ROOT_USER", "test-access")
-            .withEnv("MINIO_ROOT_PASSWORD", "test-secret-key")
+            .withEnv("MINIO_ROOT_USER", TestcontainersConfiguration.MINIO_USER)
+            .withEnv("MINIO_ROOT_PASSWORD", TestcontainersConfiguration.MINIO_KEY)
             .withExposedPorts(9000)
             .waitingFor(Wait.forHttp("/minio/health/ready").forPort(9000));
 

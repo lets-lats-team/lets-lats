@@ -261,14 +261,11 @@ class ValidationTest {
     }
 
     @Test
-    void a02aAndA02ExtensionMustMatchRole() throws Exception {
+    void a02aExtensionMustMatchRole() throws Exception {
         ObjectNode upload = examples.body("CreateUploadRequest");
         upload.put("role", "DRAWING").put("fileName", "book.xls");
         expectUnsupportedFile(PROJECT + "/uploads", upload);
-
-        ObjectNode document = examples.body("CreateDocumentRequest");
-        document.put("role", "DRAWING").put("fileName", "book.xls");
-        expectUnsupportedFile(PROJECT + "/documents", document);
+        // A02는 소유자 확인과 재전송 판정 뒤에 확장자를 보므로 UploadTest가 자기 프로젝트로 확인한다
 
         // 대문자 확장자는 받는다. 검증을 통과하면 예시 프로젝트가 없어 404가 나온다
         ObjectNode upper = examples.body("CreateUploadRequest");
