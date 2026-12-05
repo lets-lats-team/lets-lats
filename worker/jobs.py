@@ -9,6 +9,7 @@ import logging
 import os
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 import ezdxf
@@ -17,6 +18,11 @@ from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
 from .export import skeleton
+from .gateway.context import WorkerContext
+from .gateway.routing import Routing
+from .gateway.run import run_role
+from .roles import registry
+from .roles.contract import DocumentRef
 from .export.shd_archive import read_shd, write_shd
 from .export.shd_tree import build_tree
 
@@ -59,6 +65,46 @@ def suggest_inputs(analysis_id, doc) -> dict | None:
     return {"floorCount": floor} if floor else None
 
 
+def ai_plan(ai_enabled: bool):
+    """이 분석에서 L1을 돌릴 (모듈, 배정). 동의가 없거나 모듈, 배정, 주 모델 키가 없으면 None이고 모델 호출은 0회다."""
+    if not ai_enabled:
+        return None
+    try:
+        module, routing = registry.discover().get("L1"), Routing()
+        # 재사용 키에 넣을 모델 이름까지 여기서 읽어 설정 오류가 이 try 안에서 나게 한다
+        ready = module is not None and routing.ready("L1") and bool(routing.model(routing.primary("L1")))
+    except Exception:  # noqa: BLE001 - 선택 기능인 L1의 설정 오류로 분석을 실패시키지 않는다
+        log.exception("L1 준비 실패, 레이어 역할 후보 없이 진행")
+        return None
+    if not ready:
+        log.warning("AI를 켠 프로젝트지만 L1 모듈이나 주 모델 키가 없어 레이어 역할 후보 없이 진행")
+        return None
+    return module, routing
+
+
+def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict | None:
+    """L1 후보 중 검사를 통과한(PENDING) 것만 레이어 이름별로. 실패해도 분석은 계속한다(suggest_inputs와 같다)."""
+    try:
+        doc = DocumentRef(id=job["document_id"], role="DRAWING", file_name=job["file_name"],
+                          extension=Path(job["file_name"]).suffix.lstrip(".").lower())
+        budget = routing.budget()
+        results = run_role(module, WorkerContext(job["id"], layers, routing.limits("L1")), doc,
+                           routing.provider("L1"), budget)
+    except Exception:  # noqa: BLE001
+        log.exception("analysis %s L1 실패, 레이어 역할 후보 없이 진행", job["id"])
+        return None
+    # 후보 0건 응답도 호출은 남도록 예산의 호출 목록을 쓴다. 도면 글자와 응답 원문은 남기지 않는다(AI 설계 16장)
+    log.info("analysis %s L1 호출 %s, $%.5f", job["id"], budget.log, budget.usd)
+    log.info("analysis %s L1 결과 %s", job["id"], dict(Counter(r.hold_code or r.status for r in results)))
+    out = {}
+    for r in results:
+        if r.status == "PENDING" and r.pair_key is not None:
+            (model, c), = r.candidates.items()
+            out[r.pair_key] = {"role": c.value["role"], "evidenceSamples": c.value["evidenceSamples"],
+                               "model": model, "promptVersion": module.prompt_version}
+    return out
+
+
 def handle_analysis(db, storage, job: dict) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         # 원본 이름(한글, 공백)은 변환 도구에 넘기지 않는다
@@ -69,17 +115,27 @@ def handle_analysis(db, storage, job: dict) -> None:
             sha = hashlib.file_digest(f, "sha256").hexdigest()
         log.info("analysis %s 원본 SHA-256 %d바이트 %.1f ms", job["id"], src.stat().st_size,
                  (time.perf_counter() - started) * 1000)
-        # shortcut: AI 역할을 아직 부르지 않아 동의 여부만 적는다. 역할 배정과 모델 ID는 PR 11A(L1 연결)에서 더한다
+        plan = ai_plan(job["ai_enabled"])
         ai_config = {"aiEnabled": job["ai_enabled"]}
+        if plan:                        # 실제로 돌릴 때만 모델과 프롬프트 판을 적어 재사용 키에 넣는다
+            module, routing = plan
+            ai_config["L1"] = {"model": routing.model(routing.primary("L1")), "promptVersion": module.prompt_version}
         key = reuse_key(sha, PARSER_VERSION, job["input_json"], ai_config)
         if not db.record_source(job["id"], job["attempt"], job["document_id"], sha, PARSER_VERSION, ai_config, key):
             log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])
             return
-        # shortcut: lease를 연장하지 않는다. 가장 긴 단계(변환 300초)가 lease 10분 안에 끝난다. 모델 호출이 들어오는 PR 11A에서 단계 사이에 연장한다
-        doc = read_dxf(to_dxf(src, Path(tmp)))
+        doc = read_dxf(to_dxf(src, Path(tmp)))     # 변환 300초가 lease 10분 안에 끝난다
         layers = layer_summary(doc)
         suggested = suggest_inputs(job["id"], doc)
-    if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, skeleton.SYSTEM_KEY, skeleton.SNAPSHOT):
+    candidates = None
+    if plan:
+        # AI 단계 상한 480초가 변환 뒤 남은 lease를 넘을 수 있어 L1 전에 lease를 다시 잡는다
+        if not db.extend_lease(job["id"], job["attempt"]):
+            log.warning("analysis %s 실행 %d은 오래된 실행이라 L1 전에 멈춤", job["id"], job["attempt"])
+            return
+        candidates = suggest_layer_roles(job, layers, *plan)
+    if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, skeleton.SYSTEM_KEY, skeleton.SNAPSHOT,
+                              candidates):
         log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])
 
 
@@ -157,7 +213,8 @@ class Db:
                       WHERE (state = 'QUEUED' OR {EXPIRED}) AND attempt_no < {MAX_ATTEMPTS}
                       ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
           AND d.id = a.drawing_id AND p.id = a.project_id
-        RETURNING a.id, a.attempt_no AS attempt, d.id AS document_id, d.object_key, a.input_json, p.ai_enabled"""
+        RETURNING a.id, a.attempt_no AS attempt, d.id AS document_id, d.object_key, d.file_name, a.input_json,
+                  p.ai_enabled"""
 
     def claim_analysis(self) -> dict | None:
         return self._claim(self.CLAIM_ANALYSIS)
@@ -167,6 +224,11 @@ class Db:
         cur = self.conn.execute(f"UPDATE analysis SET {assignments} WHERE id = %s AND attempt_no = %s AND state = 'RUNNING'",
                                 (*params, analysis_id, attempt))
         return cur.rowcount == 1
+
+    def extend_lease(self, analysis_id, attempt) -> bool:
+        """같은 실행 번호이고 RUNNING일 때만 lease를 지금부터 다시 잡는다. 오래된 실행이면 False"""
+        with self.conn.transaction():
+            return self._own(analysis_id, attempt, f"lease_until = now() + interval '{LEASE}'")
 
     def record_source(self, analysis_id, attempt, document_id, sha256, parser_version, ai_config, reuse) -> bool:
         """원본 해시, 파서 버전, AI 설정, 재사용 키. 문서에 다른 해시가 이미 있으면 되돌리고 SOURCE_CHANGED"""
@@ -186,10 +248,11 @@ class Db:
             WHERE id = (SELECT id FROM export_run WHERE state = 'QUEUED' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING id, snapshot_json""")
 
-    def finish_analysis(self, analysis_id, attempt, layers, suggested, system_key, snapshot) -> bool:
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, system_key, snapshot, candidates=None) -> bool:
         """정상 완료. 앞선 시도가 남긴 error_code를 지운다. 오래된 실행이면 아무것도 쓰지 않고 False.
 
-        제안이 없으면 JSON null이 아니라 SQL NULL을 쓴다"""
+        제안과 L1 후보(candidates: 레이어 이름 → 후보)가 없으면 JSON null이 아니라 SQL NULL을 쓴다. role은 쓰지 않는다(G7)"""
+        candidates = candidates or {}
         with self.conn.transaction():
             if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = 'LAYER_ROLES', lease_until = NULL,
                              finished_at = now(), error_code = NULL, suggested_inputs_json = %s""",
@@ -197,9 +260,10 @@ class Db:
                 return False
             with self.conn.cursor() as cur:
                 cur.executemany("""
-                    INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples)
-                    VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                    [(analysis_id, l["name"], json.dumps(l["entityCounts"]), json.dumps(l["textSamples"], ensure_ascii=False))
+                    INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples, ai_candidates)
+                    VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                    [(analysis_id, l["name"], json.dumps(l["entityCounts"]), json.dumps(l["textSamples"], ensure_ascii=False),
+                      (c := candidates.get(l["name"])) and json.dumps(c, ensure_ascii=False))
                      for l in layers])
             self.conn.execute("""
                 INSERT INTO system_graph (id, analysis_id, system_key, graph_json)

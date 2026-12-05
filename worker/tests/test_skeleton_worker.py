@@ -1,5 +1,6 @@
 """MS 골격 워커: S2 레이어 요약, 고정 계통 출력, 작업 한 건 처리의 성공과 실패 (개발 계획 v1.0 PR 6B)."""
 import hashlib
+import uuid
 
 import ezdxf
 import pytest
@@ -9,6 +10,8 @@ from worker.cad import layer_summary, read_dxf, to_dxf
 from worker.export import skeleton
 from worker.export.shd_archive import read_shd, write_shd
 from worker.export.shd_tree import build_tree
+from worker.gateway.providers.fake import FakeProvider
+from worker.gateway.routing import Routing
 
 
 @pytest.fixture
@@ -107,15 +110,15 @@ def test_render_export_fails_when_readback_differs(monkeypatch):
 
 
 class FakeDb:
-    def __init__(self, analysis=None, export=None):
-        self.analysis, self.export, self.calls = analysis, export, []
+    def __init__(self, analysis=None, export=None, lease_ok=True):
+        self.analysis, self.export, self.calls, self.lease_ok = analysis, export, [], lease_ok
 
     def expire_analyses(self):
         pass
 
     def claim_analysis(self):
         job, self.analysis = self.analysis, None
-        return job and {"attempt": 1, "document_id": "d1", "input_json": {}, "ai_enabled": False, **job}
+        return job and {"attempt": 1, "document_id": "d1", "file_name": "도면.dxf", "input_json": {}, "ai_enabled": False, **job}
 
     def claim_export(self):
         job, self.export = self.export, None
@@ -123,11 +126,16 @@ class FakeDb:
 
     def record_source(self, analysis_id, attempt, document_id, sha256, parser_version, ai_config, reuse_key):
         self.calls.append(("record_source", analysis_id, attempt, sha256))
+        self.ai_config = ai_config
         return True
 
-    def finish_analysis(self, analysis_id, attempt, layers, suggested, system_key, snapshot):
+    def extend_lease(self, analysis_id, attempt):
+        self.calls.append(("extend_lease", analysis_id, attempt))
+        return self.lease_ok
+
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, system_key, snapshot, candidates=None):
         self.calls.append(("finish_analysis", analysis_id, layers, system_key, snapshot))
-        self.suggested = suggested
+        self.suggested, self.candidates = suggested, candidates
         return True
 
     def finish_export(self, export_id, object_key, sha256, module_version):
@@ -264,3 +272,110 @@ def test_dwg_conversion_timeout_uses_conversion_code(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", slow)
     with pytest.raises(jobs.JobError, match="DWG_CONVERSION_FAILED"):
         to_dxf(src, tmp_path)
+
+
+# ---------- L1 레이어 역할 후보 (PR 11A, M2A) ----------
+
+AI_JOB = {"id": "a1", "object_key": "projects/p/uploads/u.dxf", "document_id": uuid.uuid4(), "ai_enabled": True}
+
+
+def unit_label(role="UNIT_LABEL", evidence=("RNW0721C2S",)):
+    return {"task": "LAYER_ROLE", "layers": [{"name": "DVM_PIPE", "role": role, "evidence": list(evidence)}]}
+
+
+@pytest.fixture
+def fake_model(monkeypatch):
+    """키가 있는 것처럼 두고 실제 어댑터 대신 가짜 응답을 낸다. 받은 요청은 provider.requests에 남는다"""
+    monkeypatch.setenv("OPENAI_API_KEY", "시험값")
+    provider = FakeProvider([], name="gpt-6-luna")      # 예산이 단가를 모델 이름으로 찾는다
+    monkeypatch.setattr(Routing, "provider", lambda self, role, name=None: provider)
+    return provider
+
+
+def test_ai_disabled_makes_no_model_call(dxf, monkeypatch):
+    monkeypatch.setattr(jobs.registry, "discover", lambda: pytest.fail("AI를 끈 분석은 역할 모듈을 찾지 않는다"))
+    monkeypatch.setattr(Routing, "provider", lambda *a: pytest.fail("어댑터를 만들면 안 된다"))
+    db = FakeDb(analysis={**AI_JOB, "ai_enabled": False})
+    jobs.run_once(db, FakeStorage(dxf))
+    assert (db.ai_config, db.candidates) == ({"aiEnabled": False}, None)
+    assert [c[0] for c in db.calls] == ["record_source", "finish_analysis"]
+
+
+def test_ai_enabled_without_key_skips_l1(dxf, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(Routing, "provider", lambda *a: pytest.fail("키가 없으면 어댑터를 만들지 않는다"))
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert (db.ai_config, db.candidates) == ({"aiEnabled": True}, None)   # 돌린 분석과 재사용 키가 다르다
+
+
+def test_ai_enabled_saves_pending_candidates_only(dxf, fake_model):
+    fake_model.responses = [unit_label()]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v1"}}
+    assert db.candidates == {"DVM_PIPE": {"role": "UNIT_LABEL", "evidenceSamples": ["RNW0721C2S"],
+                                          "model": "gpt-6-luna", "promptVersion": "l1-v1"}}
+    assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
+    assert "빈 레이어" not in fake_model.requests[0]["parts"][0].text      # 개체가 없는 레이어는 보내지 않는다
+
+
+@pytest.mark.parametrize("response", [unit_label(role="GAS_PIPE"), unit_label(evidence=("없는 글자",))])
+def test_held_candidates_are_not_saved(dxf, fake_model, response):
+    fake_model.responses = [response]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert db.candidates == {} and db.calls[-1][0] == "finish_analysis"
+
+
+def test_l1_failure_still_finishes_analysis(dxf, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "시험값")
+    monkeypatch.setattr(Routing, "provider", lambda *a: (_ for _ in ()).throw(RuntimeError("SDK 생성 실패")))
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert db.candidates is None and db.calls[-1][0] == "finish_analysis"
+
+
+def test_no_response_still_finishes_analysis(dxf, fake_model):
+    fake_model.responses = [RuntimeError("연결 오류")]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert db.candidates == {} and db.calls[-1][0] == "finish_analysis"
+
+
+def test_stale_run_stops_before_l1(dxf, fake_model):
+    db = FakeDb(analysis=AI_JOB, lease_ok=False)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert [c[0] for c in db.calls] == ["record_source", "extend_lease"] and fake_model.requests == []
+
+
+def test_l1_setup_error_still_finishes_analysis(dxf, monkeypatch):
+    """설정 파일을 읽지 못해도 L1만 빠지고 분석은 끝난다(PR 11A 버그 검토 1번)"""
+    def missing(self, config=None):
+        raise FileNotFoundError("ai_routing.json")
+    monkeypatch.setattr(Routing, "__init__", missing)
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert (db.ai_config, db.candidates) == ({"aiEnabled": True}, None) and db.calls[-1][0] == "finish_analysis"
+
+
+def test_l1_bad_provider_config_still_finishes_analysis(dxf, monkeypatch):
+    """설정에 주 모델 공급사 항목이 없어도 L1만 빠진다(최종 승인 검토 1번)"""
+    monkeypatch.setenv("OPENAI_API_KEY", "시험값")
+    broken = Routing.__init__
+
+    def no_providers(self, config=None):
+        broken(self, config)
+        self.config = {**self.config, "providers": {}}
+    monkeypatch.setattr(Routing, "__init__", no_providers)
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert (db.ai_config, db.candidates) == ({"aiEnabled": True}, None) and db.calls[-1][0] == "finish_analysis"
+
+
+def test_empty_l1_answer_is_still_logged(dxf, fake_model, caplog):
+    """후보 0건 응답도 워커 로그에 호출이 남는다(버그 검토 12번)"""
+    fake_model.responses = [{"task": "LAYER_ROLE", "layers": []}]
+    caplog.set_level("INFO")
+    jobs.run_once(FakeDb(analysis=AI_JOB), FakeStorage(dxf))
+    assert "L1 호출 [('gpt-6-luna'" in caplog.text

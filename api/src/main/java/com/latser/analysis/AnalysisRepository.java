@@ -15,7 +15,7 @@ class AnalysisRepository {
                int reviewVersion, int compareVersion, String inputJson, String suggestedInputsJson) {
     }
 
-    record LayerRow(String name, String entityCounts, String textSamples, String role) {
+    record LayerRow(String name, String entityCounts, String textSamples, String role, String aiCandidates) {
     }
 
     record SystemRow(String systemKey, String graphJson) {
@@ -79,11 +79,11 @@ class AnalysisRepository {
 
     List<LayerRow> layers(UUID analysisId) {
         return jdbc.sql("""
-                SELECT layer_name, entity_counts, text_samples, role FROM drawing_layer
+                SELECT layer_name, entity_counts, text_samples, role, ai_candidates FROM drawing_layer
                 WHERE analysis_id = ? ORDER BY layer_name""")
                 .param(analysisId)
                 .query((rs, n) -> new LayerRow(rs.getString("layer_name"), rs.getString("entity_counts"),
-                        rs.getString("text_samples"), rs.getString("role")))
+                        rs.getString("text_samples"), rs.getString("role"), rs.getString("ai_candidates")))
                 .list();
     }
 

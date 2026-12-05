@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .jobs import Db, Storage, run_once
 
-# DB 폴링이 성공할 때만 갱신한다. healthcheck는 변환 한도(300초)보다 조금 긴 330초 안에 갱신됐는지 본다
+# DB 폴링이 성공할 때만 갱신한다. healthcheck는 변환 한도 300초와 AI 상한 480초를 더한 것보다 조금 긴 840초 안에 갱신됐는지 본다
 ALIVE = Path("/tmp/worker.alive")
 
 
