@@ -311,3 +311,32 @@ def test_changed_source_on_retry_clears_previous_runs_key(db, raw, dxf):
     assert r["finished_at"] is not None
     assert raw.execute("SELECT sha256 FROM document WHERE id = %s", (document,)).fetchone()["sha256"] == "0" * 64
     assert first["attempt"] == 1
+
+
+def test_claim_returns_file_name_and_lease_can_be_extended_only_by_owner(db, raw):
+    analysis, _ = queued(raw)
+    job = db.claim_analysis()
+    assert job["file_name"] == "a.dxf"                       # L1 DocumentRef에 쓴다
+    raw.execute("UPDATE analysis SET lease_until = now() + interval '1 minute' WHERE id = %s", (analysis,))
+    assert db.extend_lease(analysis, 1) is True
+    assert 590 <= row(raw, analysis)["lease_left"].total_seconds() <= 600
+    assert db.extend_lease(analysis, 2) is False             # 다른 실행 번호는 lease를 건드리지 못한다
+
+
+def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monkeypatch):
+    """PENDING 후보만 drawing_layer.ai_candidates에 jsonb로 들어가고 role은 담당자가 정하기 전까지 NULL이다(G7)"""
+    from worker.gateway.providers.fake import FakeProvider
+    from worker.gateway.routing import Routing
+
+    monkeypatch.setenv("OPENAI_API_KEY", "시험값")
+    provider = FakeProvider([{"task": "LAYER_ROLE", "layers": [{"name": "공조배관", "role": "REFRIGERANT_PIPE", "evidence": []}]}],
+                            name="gpt-6-luna")
+    monkeypatch.setattr(Routing, "provider", lambda self, role, name=None: provider)
+    analysis, _ = queued(raw, ai_enabled=True)
+    jobs.run_once(db, Storage(dxf))
+    layers = {r["layer_name"]: (r["role"], r["ai_candidates"]) for r in raw.execute(
+        "SELECT layer_name, role, ai_candidates FROM drawing_layer WHERE analysis_id = %s", (analysis,))}
+    assert layers == {
+        "0": (None, None), "Defpoints": (None, None),          # 개체가 없어 보내지 않은 레이어는 SQL NULL
+        "공조배관": (None, {"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "model": "gpt-6-luna", "promptVersion": "l1-v1"})}
+    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v1"}}

@@ -31,6 +31,8 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -140,7 +142,8 @@ class AnalysisController {
         AnalysisRepository.Row row = analyses.find(analysisId).orElseThrow(NotFoundException::new);
         List<Layer> layers = analyses.layers(analysisId).stream()
                 .map(l -> new Layer(l.name(), json.readValue(l.entityCounts(), COUNTS),
-                        json.readValue(l.textSamples(), TEXTS), l.role() == null ? null : LayerRole.valueOf(l.role()), null))
+                        json.readValue(l.textSamples(), TEXTS), l.role() == null ? null : LayerRole.valueOf(l.role()),
+                        aiCandidate(l.aiCandidates())))
                 .toList();
         List<SystemSummary> systems = analyses.systems(analysisId).stream()
                 .map(sys -> summarize(sys.systemKey(), json.readTree(sys.graphJson()).path("root")))
@@ -150,6 +153,29 @@ class AnalysisController {
         return new AnalysisView(row.id(), row.projectId(), row.state(), row.stage(), row.errorCode(), row.attemptNo(),
                 MAX_ATTEMPTS, row.reviewVersion(), row.compareVersion(), json.readValue(row.inputJson(), AnalysisInput.class),
                 layers, suggested, systems, List.of(), null, null);
+    }
+
+    /** 워커가 검사(G1~G3)를 통과시킨 L1 후보만 저장한다. 그래도 12종 밖 코드나 다른 모양이 들어 있으면 응답을 깨지 않고 null로 둔다 */
+    private Layer.AiCandidate aiCandidate(String stored) {
+        if (stored == null) {
+            return null;
+        }
+        JsonNode candidate = json.readTree(stored);
+        JsonNode role = candidate.path("role");
+        JsonNode samples = candidate.path("evidenceSamples");
+        if (!role.isString() || !samples.isArray()) {
+            return null;
+        }
+        List<String> texts = new ArrayList<>();
+        for (int i = 0; i < samples.size(); i++) {
+            if (!samples.get(i).isString()) {
+                return null;
+            }
+            texts.add(samples.get(i).asString());
+        }
+        return Arrays.stream(LayerRole.values()).filter(r -> r.name().equals(role.asString())).findFirst()
+                .map(r -> new Layer.AiCandidate(r, texts))
+                .orElse(null);
     }
 
     private static final TypeReference<Map<String, Integer>> COUNTS = new TypeReference<>() {

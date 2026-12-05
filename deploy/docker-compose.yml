@@ -83,6 +83,9 @@ services:
       S3_ENDPOINT: http://s3:9000
       S3_ACCESS_KEY: ${MINIO_ROOT_USER}
       S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      # AI 게이트웨이(PR 11A). 비어 있으면 AI를 켠 프로젝트도 레이어 역할 후보 없이 끝난다
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     # api가 healthy면 Flyway 적용이 끝난 뒤다
     depends_on:
       api:

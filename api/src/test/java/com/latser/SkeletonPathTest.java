@@ -120,6 +120,7 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.layers[0].name").value("DVM_PIPE"))
                 .andExpect(jsonPath("$.layers[0].entityCounts.LWPOLYLINE").value(125))
                 .andExpect(jsonPath("$.layers[0].textSamples[0]").value("RNW0721C2S"))
+                .andExpect(jsonPath("$.layers[0].aiCandidate").value(nullValue()))
                 .andExpect(jsonPath("$.systems[0].systemKey").value("SKELETON-1"))
                 .andExpect(jsonPath("$.systems[0].indoorUnitCount").value(3))
                 .andExpect(jsonPath("$.systems[0].segmentCount").value(5))
@@ -129,6 +130,27 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.systems[0].shdRequiredUnconfirmedCount").value(0))
                 .andExpect(jsonPath("$.reviewItems").isEmpty())
                 .andExpect(jsonPath("$.suggestedInputs").value(nullValue()));
+
+        // 워커가 L1 후보를 남긴 레이어(D-064). 12종 밖 코드나 모양이 틀린 값은 응답을 깨지 않고 null이다
+        jdbc.update("""
+                UPDATE drawing_layer SET ai_candidates = '{"role": "UNIT_LABEL", "evidenceSamples": ["RNW0721C2S"],
+                  "model": "gpt-6-luna", "promptVersion": "l1-v1"}' WHERE analysis_id = ?""", aid);
+        jdbc.update("""
+                INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples, ai_candidates)
+                VALUES (?, 'ZZ_OTHER', '{"LINE": 1}', '[]', '{"role": "GAS_PIPE", "evidenceSamples": []}'),
+                       (?, 'ZZ_P1', '{"LINE": 1}', '[]', '{"role": {}, "evidenceSamples": []}'),
+                       (?, 'ZZ_P2', '{"LINE": 1}', '[]', '{"role": "UNKNOWN", "evidenceSamples": {}}')""", aid, aid, aid);
+        mvc.perform(get("/api/analyses/" + analysisId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.layers[0].aiCandidate.role").value("UNIT_LABEL"))
+                .andExpect(jsonPath("$.layers[0].aiCandidate.evidenceSamples[0]").value("RNW0721C2S"))
+                .andExpect(jsonPath("$.layers[0].aiCandidate.model").doesNotExist())
+                .andExpect(jsonPath("$.layers[0].role").value(nullValue()))
+                .andExpect(jsonPath("$.layers[1].name").value("ZZ_OTHER"))
+                .andExpect(jsonPath("$.layers[1].aiCandidate").value(nullValue()))
+                .andExpect(jsonPath("$.layers[2].aiCandidate").value(nullValue()))     // 모양이 틀린 저장 값도 조회를 깨지 않는다
+                .andExpect(jsonPath("$.layers[3].name").value("ZZ_P2"))
+                .andExpect(jsonPath("$.layers[3].aiCandidate").value(nullValue()));
 
         // 워커가 층 수 후보를 남긴 분석(D-060). sourceRefId와 공사 방식 제안은 아직 없다
         jdbc.update("""
