@@ -11,6 +11,7 @@ import { qk, useProjects } from '../../hooks/queries';
 import { useLastWork } from '../../hooks/useResume';
 import { go, VIEW_LABEL, type View } from '../../lib/router';
 import { ago } from '../../lib/util';
+import { failureShort } from '../../lib/analysisFailure';
 import { useUi } from '../../store/uiStore';
 
 /** 목록 탭. 담당자가 먼저 알아야 하는 것(확인할 곳이 남은 작업)을 앞에 둔다 */
@@ -140,7 +141,7 @@ export function ProjectsPage() {
 /** 카드 한 줄 상태: 무엇을 해야 하는지를 숫자로 */
 function StatusLine({ p }: { p: Project }) {
   const s = p.summary;
-  if (p.state === 'FAILED') return <span className="wc-st err"><Icon name="i-xc" />파일을 열 수 없음 · DXF로 다시 올려 주세요</span>;
+  if (p.state === 'FAILED') return <span className="wc-st err"><Icon name="i-xc" />{failureShort(p.errorCode)}</span>;
   if (p.state === 'QUEUED' || p.state === 'RUNNING') return <span className="wc-st"><LoaderGrid />{p.stageLabel}</span>;
   if (p.state === 'DRAFT') return <span className="wc-st mut"><Icon name="i-pen" />{p.drawing ? '도면 등록됨 · 판독 전' : '도면 등록 전'}</span>;
   if (p.stageLabel === '역할 지정 대기') return <span className="wc-st warn"><Icon name="i-alert" />레이어 지정 전</span>;

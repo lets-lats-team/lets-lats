@@ -21,9 +21,10 @@ test('A04 레이어: entityCounts 합과 textSamples 첫 값으로 바꾼다', (
   expect(a.stage).toBe('LAYER_ROLES');
   expect(a.layerRolesApplied).toBe(false);
   expect(a.layers).toEqual([
-    { name: 'DVM_PIPE', entityCount: 1325, textSample: 'ø9.52', role: 'REFRIGERANT_PIPE', previewColor: '#0E7490' },
-    { name: '0', entityCount: 0, textSample: '', role: 'UNKNOWN', previewColor: '#d4a017' },
-    { name: 'DRAIN', entityCount: 3, textSample: 'D', role: 'DRAIN_PIPE', previewColor: '#0891B2' },
+    { name: 'DVM_PIPE', entityCount: 1325, textSample: 'ø9.52', role: 'REFRIGERANT_PIPE', previewColor: '#0E7490', aiCandidate: null },
+    // 서버 role이 null이면 null 그대로 둔다("아직 정하지 않음"과 "미지정으로 확정"을 구분)
+    { name: '0', entityCount: 0, textSample: '', role: null, previewColor: '#d4a017', aiCandidate: null },
+    { name: 'DRAIN', entityCount: 3, textSample: 'D', role: 'DRAIN_PIPE', previewColor: '#0891B2', aiCandidate: null },
   ]);
   // 화면이 멈췄던 자리: 숫자여야 toLocaleString이 된다
   expect(a.layers.map((l) => l.entityCount.toLocaleString())).toEqual(['1,325', '0', '3']);
@@ -60,4 +61,34 @@ test('A04 검토 단계: 계통 · 노드 · 구간 길이 행으로 바꾼다',
     itemId: 'i-len', systemId: 'OAC-5-1', from: 'ou-1', to: 'br-1', diameterMm: '15.88/9.52', planLengthM: 4.75,
     adoptedLengthM: null, lengthType: '평면 계산값', sourceRef: { handle: '2F3A', layer: 'DVM_PIPE', x: 10, y: 20 }, source: 'CAD',
   });
+});
+
+test('A04 레이어: aiCandidate(L1 후보)와 시도 번호를 넘긴다', () => {
+  const a = fromAnalysisView({
+    ...base,
+    attemptNo: 2,
+    layers: [
+      { name: 'DVM_PIPE', entityCounts: { LWPOLYLINE: 125 }, textSamples: ['ø9.52'], role: null,
+        aiCandidate: { role: 'REFRIGERANT_PIPE', evidenceSamples: ['ø9.52'] } },
+      { name: 'EMPTY', entityCounts: {}, textSamples: [], role: null, aiCandidate: null },
+    ],
+  });
+  expect(a.attemptNo).toBe(2);
+  expect(a.maxAttempts).toBe(3);
+  expect(a.layers[0].role).toBeNull();
+  expect(a.layers[0].aiCandidate).toEqual({ role: 'REFRIGERANT_PIPE', evidenceSamples: ['ø9.52'] });
+  expect(a.layers[1].aiCandidate).toBeNull();
+});
+
+test('A04 입력과 제안: input의 층 수 · 층고와 suggestedInputs를 넘긴다', () => {
+  const empty = fromAnalysisView(base);
+  expect(empty.input).toEqual({ floorCount: null, floorHeightM: null });
+  expect(empty.suggestedInputs).toBeNull();
+  const a = fromAnalysisView({
+    ...base,
+    input: { ...base.input, floorCount: 3, floorHeightM: 3.6 },
+    suggestedInputs: { floorCount: { value: 3, evidenceText: '1층, 2층, 3층, 지붕층', sourceRefId: null } },
+  });
+  expect(a.input).toEqual({ floorCount: 3, floorHeightM: 3.6 });
+  expect(a.suggestedInputs?.floorCount?.value).toBe(3);
 });

@@ -25,15 +25,22 @@ const NODE_KIND: Partial<Record<Schemas['ElementKind'], PlanNode['kind']>> = {
   OUTDOOR_UNIT: 'OU', INDOOR_UNIT: 'IDU', BRANCH_FITTING: 'BRANCH',
 };
 
-/** entityCounts는 종류별 개수라 합을 쓰고, 글자 예시는 첫 값만 보인다 */
+/**
+ * entityCounts는 종류별 개수라 합을 쓰고, 글자 예시는 첫 값만 보인다.
+ * role은 서버 값 그대로 둔다(null = 아직 정하지 않음). 선택 칸 기본값(UNKNOWN)은 화면이 정한다
+ */
 export function toLayer(l: Schemas['Layer']): Layer {
-  const role = (l.role ?? 'UNKNOWN') as LayerRole;
+  const role = (l.role ?? null) as LayerRole | null;
+  const candidate = l.aiCandidate;
   return {
     name: l.name,
     entityCount: Object.values(l.entityCounts ?? {}).reduce((sum, n) => sum + (Number.isFinite(n) ? n : 0), 0),
     textSample: l.textSamples?.[0] ?? '',
     role,
-    previewColor: ROLE_COLOR[role] ?? ROLE_COLOR.UNKNOWN,
+    previewColor: ROLE_COLOR[role ?? 'UNKNOWN'] ?? ROLE_COLOR.UNKNOWN,
+    aiCandidate: candidate?.role
+      ? { role: candidate.role as LayerRole, evidenceSamples: (candidate.evidenceSamples ?? []).filter(Boolean) }
+      : null,
   };
 }
 
@@ -117,6 +124,8 @@ export function fromAnalysisView(v: View): Analysis {
     state: v.state,
     stage,
     errorCode: (v.errorCode ?? null) as AnalysisErrorCode | null,
+    attemptNo: v.attemptNo ?? 1,
+    maxAttempts: v.maxAttempts ?? 3,
     layers: (v.layers ?? []).map(toLayer),
     layerRolesApplied: v.state === 'REVIEW' && stage !== 'LAYER_ROLES',
     systems: (v.systems ?? []).map(toSystem),
@@ -125,6 +134,8 @@ export function fromAnalysisView(v: View): Analysis {
     reviewVersion: v.reviewVersion,
     compareVersion: v.compareVersion,
     reference: null,
+    input: { floorCount: v.input?.floorCount ?? null, floorHeightM: v.input?.floorHeightM ?? null },
+    suggestedInputs: v.suggestedInputs ?? null,
     isDemo: false,
     createdAt: '',
   };

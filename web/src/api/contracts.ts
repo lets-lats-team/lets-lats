@@ -12,7 +12,14 @@ import type { components } from './generated/openapi';
 export type AnalysisState = 'DRAFT' | 'QUEUED' | 'RUNNING' | 'REVIEW' | 'FAILED'; // DRAFT = 화면 전용
 /** Assumption: stage 코드 목록은 설계서에 LAYER_ROLES만 명시. 나머지는 화면 표시용 임시값 */
 export type AnalysisStage = 'UPLOADED' | 'CONVERTING' | 'EXTRACTING' | 'LAYER_ROLES' | 'SYSTEM_REVIEW' | 'OPTIONAL_DOC_FAILED';
-export type AnalysisErrorCode = 'USER_FILE_REQUIRED' | 'RETRY_EXHAUSTED' | 'DWG_CONVERSION_FAILED';
+/**
+ * A04 errorCode. 서버가 새 값을 더할 수 있어 모르는 문자열도 받는다(안내는 lib/analysisFailure.ts).
+ * WORKER_ERROR는 RUNNING인 동안에도 붙는다(서버가 다시 판독하는 중)
+ */
+export type KnownAnalysisErrorCode =
+  | 'DWG_CONVERSION_FAILED' | 'DXF_READ_FAILED' | 'UNSUPPORTED_DRAWING' | 'SOURCE_CHANGED' | 'WORKER_ERROR'
+  | 'RETRY_EXHAUSTED' | 'OPTIONAL_DOC_FAILED' | 'USER_FILE_REQUIRED';
+export type AnalysisErrorCode = KnownAnalysisErrorCode | (string & {});
 export type ReviewStatus = 'PENDING' | 'CONFIRMED' | 'HELD';
 export type ExportState = 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED';
 export type ExportFormat = 'SHD' | 'SHDX' | 'CSV' | 'PDF';
@@ -65,6 +72,8 @@ export interface Project {
   drawing: DocumentMeta | null;
   documents: DocumentMeta[];
   latestAnalysisId: string | null;
+  /** 최근 분석의 실패 코드(A10 · A11 latestAnalysis.errorCode). 없으면 null */
+  errorCode?: AnalysisErrorCode | null;
   /** 목록 표시용 요약. 서버가 내려준 값만 표시 */
   state: AnalysisState;
   stageLabel: string;
@@ -75,7 +84,18 @@ export interface Project {
 }
 
 /* ---------- 분석 결과 (A04) ---------- */
-export interface Layer { name: string; entityCount: number; textSample: string; role: LayerRole; previewColor: string }
+/** L1 레이어 역할 후보. 담당자가 고르기 전까지는 확정이 아니다(G7) */
+export interface LayerAiCandidate { role: LayerRole; evidenceSamples: string[] }
+export interface Layer {
+  name: string;
+  entityCount: number;
+  textSample: string;
+  /** 담당자가 정한 역할. 첫 분석처럼 아직 정하지 않았으면 null(선택 칸 기본값은 UNKNOWN) */
+  role: LayerRole | null;
+  previewColor: string;
+  /** AI를 켠 작업에서 검사를 통과한 후보만 값이 있다 */
+  aiCandidate: LayerAiCandidate | null;
+}
 export interface PlanNode { id: string; label: string; kind: 'OU' | 'BRANCH' | 'IDU'; x: number; y: number; model?: string }
 export interface SystemSummary { systemId: string; name: string; segmentCount: number; indoorCount: number }
 
@@ -137,6 +157,9 @@ export interface Analysis {
   state: AnalysisState;
   stage: AnalysisStage;
   errorCode: AnalysisErrorCode | null;
+  /** 현재 시도 번호와 최대 시도 횟수(A04). WORKER_ERROR로 다시 판독할 때 화면에 보인다 */
+  attemptNo: number;
+  maxAttempts: number;
   layers: Layer[];
   layerRolesApplied: boolean;
   systems: SystemSummary[];
@@ -145,10 +168,20 @@ export interface Analysis {
   reviewVersion: number;
   compareVersion: number;
   reference: ReferenceTotals | null;
+  /** 이 분석을 요청할 때 보낸 입력 중 화면이 다시 채우는 값(A04 input). 다시 분석할 때 칸에 미리 채운다 */
+  input: AnalysisInputValues;
+  /** 서버가 도면에서 찾은 입력 제안(A04 suggestedInputs). 없으면 null이고 안의 floorCount도 null일 수 있다 */
+  suggestedInputs: SuggestedInputs | null;
   /** 이 결과가 Mock(시연) 데이터인지. 화면에 반드시 구분 표시 */
   isDemo: boolean;
   createdAt: string;
 }
+
+/** 수직 구간 계산 입력. 층 수는 1 이상 정수, 층고는 0보다 큰 m. 둘 다 있어야 수직 구간을 계산한다 */
+export interface AnalysisInputValues { floorCount: number | null; floorHeightM: number | null }
+/** floorCount: 도면 글자에서 찾은 지상 층 수(value)와 근거 문구(evidenceText) */
+export type SuggestedInputs = components['schemas']['SuggestedInputs'];
+export type FloorCountSuggestion = components['schemas']['FloorCountSuggestion'];
 
 /* ---------- 요청 바디 ---------- */
 export interface CreateProjectBody { name: string; siteKey?: string; aiEnabled: boolean } // A01
@@ -157,7 +190,17 @@ export type UploadRequestBody = components['schemas']['CreateUploadRequest']; //
 export type UploadTicket = components['schemas']['UploadTicket'];
 export type RegisterDocumentBody = components['schemas']['CreateDocumentRequest']; // A02
 export type DocumentCreated = components['schemas']['DocumentCreated'];
-export interface StartAnalysisBody { drawingId: string; documentIds: string[]; floor?: string; unit?: string; layerRoles?: Record<string, LayerRole>; requestId: string } // A03
+export interface StartAnalysisBody {
+  drawingId: string;
+  documentIds: string[];
+  floor?: string;
+  unit?: string;
+  layerRoles?: Record<string, LayerRole>;
+  /** 비우면 빼거나 null로 보낸다(빈 문자열 · 0 · NaN은 보내지 않는다) */
+  floorCount?: number | null;
+  floorHeightM?: number | null;
+  requestId: string;
+} // A03
 
 export type ReviewActionKind = 'CONFIRM' | 'HOLD' | 'EDIT';
 export interface ReviewAction {

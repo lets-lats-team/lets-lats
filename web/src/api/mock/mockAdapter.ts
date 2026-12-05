@@ -10,6 +10,7 @@ import {
 import { BIG_DRAWING, buildPlan, SAMPLE_DRAWING } from './data';
 import { contentTypeFor, extOf, MAX_UPLOAD_BYTES, ROLE_EXTENSIONS } from '../uploadRules';
 import { summarizeAnalysis } from '../../lib/triage';
+import { failureShort } from '../../lib/analysisFailure';
 import { newId, nowLabel, safeStorage, seeded, sleep } from '../../lib/util';
 
 /**
@@ -27,6 +28,11 @@ interface StoredAnalysis {
   drawingSize: number;
   layerRoles: Record<string, LayerRole> | null;
   fail: AnalysisErrorCode | null;
+  /** 판독을 요청할 때 작업의 AI 동의. 켜져 있으면 첫 분석에 L1 역할 후보를 붙인다 */
+  aiEnabled?: boolean;
+  /** A03으로 받은 층 수 · 층고 (A04 input으로 돌려준다) */
+  floorCount?: number | null;
+  floorHeightM?: number | null;
   startedAt: number;
   /** REVIEW 이후 검토 결과 (A05로 갱신) */
   items: ReviewItem[] | null;
@@ -116,15 +122,18 @@ function materialize(sa: StoredAnalysis): Analysis {
   const el = Date.now() - sa.startedAt;
   const plan = buildPlan(sa.drawingName, sa.drawingSize, sa.layerRoles ?? undefined);
   const base: Analysis = {
-    analysisId: sa.analysisId, projectId: sa.projectId, requestId: sa.requestId, state: 'QUEUED', stage: 'UPLOADED', errorCode: null,
+    analysisId: sa.analysisId, projectId: sa.projectId, requestId: sa.requestId, state: 'QUEUED', stage: 'UPLOADED', errorCode: null, attemptNo: 1, maxAttempts: 3,
     layers: [], layerRolesApplied: !!sa.layerRoles, systems: [], nodes: [], reviewItems: [], reviewVersion: sa.reviewVersion,
-    compareVersion: sa.reviewVersion, reference: null, isDemo: true, createdAt: new Date(sa.startedAt).toISOString(),
+    compareVersion: sa.reviewVersion, reference: null, isDemo: true,
+    input: { floorCount: sa.floorCount ?? null, floorHeightM: sa.floorHeightM ?? null },
+    // Mock 제안: 서버처럼 도면 글자에서 찾은 층 표기를 지하 · 지상 · 옥상 순서로 잇고 지상 층만 센다
+    suggestedInputs: { floorCount: { value: 3, evidenceText: '1층, 2층, 3층, 지붕층', sourceRefId: null } }, createdAt: new Date(sa.startedAt).toISOString(),
   };
   if (el < T.queued) return base;
   if (el < T.convert) return { ...base, state: 'RUNNING', stage: 'CONVERTING' };
   if (sa.fail) return { ...base, state: 'FAILED', stage: 'CONVERTING', errorCode: sa.fail };
   if (el < T.extract) return { ...base, state: 'RUNNING', stage: 'EXTRACTING' };
-  if (!sa.layerRoles) return { ...base, state: 'REVIEW', stage: 'LAYER_ROLES', layers: plan.layers };
+  if (!sa.layerRoles) return { ...base, state: 'REVIEW', stage: 'LAYER_ROLES', layers: sa.aiEnabled ? withAiCandidates(plan.layers) : plan.layers };
   const items = sa.items ?? plan.items;
   return {
     ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers, nodes: plan.nodes, reviewItems: items, reference: plan.reference,
@@ -132,15 +141,28 @@ function materialize(sa: StoredAnalysis): Analysis {
   };
 }
 
+/**
+ * 실제 서버처럼 AI를 켠 작업의 첫 분석은 role이 null이고 L1 후보(aiCandidate)가 붙는다.
+ * Mock 후보는 샘플 레이어의 기본 역할이고, 미지정(UNKNOWN)과 개체가 없는 레이어는 후보가 없다
+ */
+function withAiCandidates(layers: Analysis['layers']): Analysis['layers'] {
+  return layers.map((l) => ({
+    ...l, role: null,
+    aiCandidate: l.role && l.role !== 'UNKNOWN' && l.entityCount > 0
+      ? { role: l.role, evidenceSamples: l.textSample && l.textSample !== '—' ? [l.textSample] : [] }
+      : null,
+  }));
+}
+
 function summarize(db: DB, p: Project): Project {
   const sa = p.latestAnalysisId ? db.analyses[p.latestAnalysisId] : null;
   if (!sa) return { ...p, state: 'DRAFT', stageLabel: p.drawing ? '도면 등록 · 판독 전' : '작성 중' };
   const a = materialize(sa);
   const label = a.state === 'QUEUED' ? '대기열' : a.state === 'RUNNING' ? (a.stage === 'CONVERTING' ? '판독 중 · DWG 변환' : '판독 중 · 레이어 추출')
-    : a.state === 'FAILED' ? 'DWG 변환 실패' : a.stage === 'LAYER_ROLES' ? '역할 지정 대기' : '검토 대기';
+    : a.state === 'FAILED' ? failureShort(a.errorCode) : a.stage === 'LAYER_ROLES' ? '역할 지정 대기' : '검토 대기';
   const shdSaved = Object.values(db.exports).some((e) => e.analysisId === sa.analysisId && (e.format === 'SHD' || e.format === 'SHDX'));
   const summary = a.stage === 'SYSTEM_REVIEW' ? summarizeAnalysis(a, shdSaved) : undefined;
-  return { ...p, state: a.state, stageLabel: label, summary };
+  return { ...p, state: a.state, errorCode: a.errorCode, stageLabel: label, summary };
 }
 
 const hex = (seedText: string) => {
@@ -281,7 +303,8 @@ export class MockApiAdapter implements ApiAdapter {
     this.failNext = false;
     db.analyses[id] = {
       analysisId: id, projectId, requestId: body.requestId, drawingName: p.drawing.fileName, drawingSize: p.drawing.sizeBytes,
-      layerRoles: body.layerRoles ?? null, fail, startedAt: Date.now() - (body.layerRoles ? T.extract - 1500 : 0), items: null, reviewVersion: 1,
+      layerRoles: body.layerRoles ?? null, fail, aiEnabled: p.aiEnabled,
+      floorCount: body.floorCount ?? null, floorHeightM: body.floorHeightM ?? null, startedAt: Date.now() - (body.layerRoles ? T.extract - 1500 : 0), items: null, reviewVersion: 1,
     };
     p.latestAnalysisId = id;
     p.updatedAt = new Date().toISOString();

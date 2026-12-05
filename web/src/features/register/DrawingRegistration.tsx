@@ -4,11 +4,14 @@ import { api } from '../../api/adapter';
 import { drawingApi } from '../../api/drawing';
 import { uploadProblem } from '../../api/uploadRules';
 import { qk, useProject } from '../../hooks/queries';
-import { useRoute } from '../../lib/router';
+import { go, useRoute } from '../../lib/router';
 import { DocumentUploadCard, useDocumentUpload } from './DocumentUpload';
 import { Badge, ErrorBox, Info } from '../../components/ui';
 import { BusyLabel, Loading, STAGE_LABEL } from '../../components/Loading';
 import { newRequestId } from '../../lib/util';
+import { failureMessage, retryNote } from '../../lib/analysisFailure';
+import { AiConsent } from './AiConsent';
+import { LAYER_ROLE_LABEL, type LayerRole } from '../../api/contracts';
 
 const pollMs = Number(import.meta.env.VITE_POLL_MS ?? 2000);
 
@@ -18,6 +21,8 @@ export function DrawingRegistration() {
   // 실제 API 모드에서 #register?p=…로 연 작업은 그 작업에 문서를 더 올린다
   const opened = api.mode === 'real' ? route.projectId : null;
   const [name, setName] = useState('');
+  /** A01 aiEnabled. 기본은 꺼짐이고 작업을 만든 뒤에는 바꾸는 API가 없다 */
+  const [aiEnabled, setAiEnabled] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [projectId, setProjectId] = useState(opened ?? '');
   // 작업 상세(A11)의 문서 목록. Mock의 이 화면은 MSW 메모리 작업이라 A11이 없고, 올린 것만 보인다
@@ -98,7 +103,7 @@ export function DrawingRegistration() {
       let project = projectId;
       if (!project) {
         setBusy('작업 만드는 중');
-        project = (await drawingApi.createProject({ name: name.trim() })).projectId;
+        project = (await drawingApi.createProject({ name: name.trim(), aiEnabled })).projectId;
         setProjectId(project);
       }
       let key = objectKey;
@@ -177,6 +182,10 @@ export function DrawingRegistration() {
           <label className="f">작업명
             <input value={name} onChange={(e) => setName(e.target.value)} required disabled={!!busy || !!projectId} />
           </label>
+          {projectId
+            // 작업이 생긴 뒤에는 A11 값을 읽기 전용으로 보인다. Mock(MSW)에는 A11이 없어 보낸 값을 보인다
+            ? <AiConsent locked checked={api.mode === 'real' ? project.data?.aiEnabled ?? null : aiEnabled} />
+            : <AiConsent checked={aiEnabled} onChange={setAiEnabled} disabled={!!busy} />}
           <label className="f">설비 도면 (DWG 또는 DXF · 50 MB 이하)
             <input type="file" accept=".dwg,.dxf" disabled={!!busy || !canStart}
               onChange={(e) => chooseFile(e.target.files?.[0] ?? null)} />
@@ -212,14 +221,19 @@ export function DrawingRegistration() {
           <div role="status">{analysis.data ? <Badge s={analysis.data.state} /> : '조회 중'}
             {' '}{analysis.data?.stage}</div>
           {(!analysis.data || ['QUEUED', 'RUNNING'].includes(analysis.data.state)) && !analysis.error &&
-            <Loading label={`${STAGE_LABEL[analysis.data?.state === 'QUEUED' ? 'QUEUED' : analysis.data?.stage ?? ''] ?? '판독'} 중`}
+            <Loading label={retryNote(analysis.data) ?? `${STAGE_LABEL[analysis.data?.state === 'QUEUED' ? 'QUEUED' : analysis.data?.stage ?? ''] ?? '판독'} 중`}
               hint="완료되면 이 화면이 자동으로 바뀝니다" />}
-          {analysis.data?.state === 'FAILED' && <Info kind="err">{analysis.data.errorCode || '도면 판독에 실패했습니다.'}</Info>}
+          {analysis.data?.state === 'FAILED' && <Info kind="err">{failureMessage(analysis.data.errorCode)}</Info>}
           {review && <>
             <h3>레이어 목록</h3>
-            {review.layers.length ? <ul>{review.layers.map((layer) =>
-              <li key={layer.name}>{layer.name} · 개체 {Object.values(layer.entityCounts).reduce((sum, count) => sum + count, 0)}개</li>
-            )}</ul> : <p>도면에서 찾은 레이어가 없습니다.</p>}
+            {review.layers.length ? <ul>{review.layers.map((layer) => {
+              // 서버 역할이 아직 없을 때만 L1 후보를 보인다(확정값 아님). UNKNOWN 후보는 기본값과 같아 생략
+              const candidate = !layer.role && layer.aiCandidate && layer.aiCandidate.role !== 'UNKNOWN' ? layer.aiCandidate.role as LayerRole : null;
+              return <li key={layer.name}>{layer.name} · 개체 {Object.values(layer.entityCounts).reduce((sum, count) => sum + count, 0)}개
+                {candidate && <> · <span className="ai-tag">AI 후보: {LAYER_ROLE_LABEL[candidate] ?? candidate}</span></>}</li>;
+            })}</ul> : <p>도면에서 찾은 레이어가 없습니다.</p>}
+            {api.mode === 'real' && <button className="btn b-sec sm" type="button" onClick={() => go('layers', projectId)}>
+              레이어 역할 지정으로 →</button>}
             {!review.systems.length && <Info kind="warn">출력할 계통이 없습니다.</Info>}
             {(!exportId || artifact?.state === 'FAILED') && <button className="btn b-pri sm" type="button"
               onClick={exportShd} disabled={!!busy || !review.systems.length}>{busy ? <BusyLabel>요청 중</BusyLabel> : 'SHD 출력'}</button>}

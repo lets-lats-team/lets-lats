@@ -13,6 +13,8 @@ import { go } from '../../lib/router';
 import { newRequestId } from '../../lib/util';
 import { acceptFor } from '../../api/uploadRules';
 import { DocumentUploadCard, Drop, FileRow, SavedRow, useDocumentUpload } from './DocumentUpload';
+import { AiConsent } from './AiConsent';
+import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { useUi } from '../../store/uiStore';
 
 const STAGES: [string, string][] = [['QUEUED', '작업 대기열 등록'], ['CONVERTING', 'DWG → DXF 변환'], ['EXTRACTING', '레이어 · 개체 추출'], ['LAYER_ROLES', 'LAYER_ROLES · 역할 지정 대기']];
@@ -175,13 +177,8 @@ export function RegisterPage() {
             </select>
             <small>근거가 없으면 길이 항목은 보류 상태로 유지됩니다.</small>
           </label>
-          <div className="aibox">
-            <div style={{ flex: 1 }}>
-              <b>AI 외부 전송 동의</b>
-              <div className="mut12">기본 OFF · A01 aiEnabled. 꺼도 P0 판독은 모두 사용할 수 있습니다. 동의 시 필요한 crop만 서버 워커가 외부 AI로 보냅니다.</div>
-            </div>
-            <button className="switch" role="switch" aria-checked={form.aiEnabled} aria-label="AI 외부 전송 동의" onClick={() => set('aiEnabled', !form.aiEnabled)} />
-          </div>
+          <AiConsent checked={form.aiEnabled} onChange={(v) => set('aiEnabled', v)}
+            hint="기본은 꺼짐입니다. Mock 체험이라 저장하면 바꿀 수 있습니다(실제 서버는 작업을 만들 때만 정합니다). 다음 판독부터 반영됩니다." />
           <div className="row-end">{saveBar}</div>
         </div>
 
@@ -219,11 +216,11 @@ export function RegisterPage() {
               })}
             </ol>
             {(running || starting) && <div style={{ margin: '10px 0 2px' }}>
-              <Loading label={running ? `${STAGE_LABEL[a?.state === 'QUEUED' ? 'QUEUED' : a?.stage ?? ''] ?? '판독'} 중` : '판독 요청 중'} />
+              <Loading label={running ? retryNote(a) ?? `${STAGE_LABEL[a?.state === 'QUEUED' ? 'QUEUED' : a?.stage ?? ''] ?? '판독'} 중` : '판독 요청 중'} />
             </div>}
             <div className="mut13" style={{ margin: '8px 0 12px' }} aria-live="polite">
               {!a ? (p?.drawing ? '도면이 등록되었습니다. [판독 시작]을 누르세요.' : '설비 도면을 등록하면 판독을 시작할 수 있습니다.')
-                : a.state === 'FAILED' ? <span style={{ color: 'var(--err)' }}><b>{a.errorCode}</b> · 같은 개정본의 DXF를 제출해 주세요. 원본 · 이전 분석 · 검토 이력은 보존됩니다.</span>
+                : a.state === 'FAILED' ? <span style={{ color: 'var(--err)' }}>{failureMessage(a.errorCode)} 원본 · 이전 분석 · 검토 이력은 보존됩니다.</span>
                 : a.stage === 'LAYER_ROLES' ? <>첫 분석이 끝났습니다. 계통 분석 완료가 아니라 <b>레이어 역할 지정 대기</b> 상태입니다.</>
                 : a.stage === 'SYSTEM_REVIEW' ? '계통 분석까지 끝났습니다. 계통 · 도면에서 검토하세요.'
                 : <>서버가 준 stage만 표시합니다 · requestId <span className="num">{a.requestId}</span></>}
