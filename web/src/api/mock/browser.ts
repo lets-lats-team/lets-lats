@@ -8,6 +8,8 @@ import { contentTypeFor, extOf, MAX_UPLOAD_BYTES, ROLE_EXTENSIONS } from '../upl
 type S = components['schemas'];
 type Upload = { projectId: string; file: S['CreateUploadRequest']; contentType: string; uploaded: boolean };
 const projects = new Map<string, string>();
+/** A01 aiEnabled로 만든 작업. 첫 판독의 레이어에 L1 후보(aiCandidate)를 붙인다 */
+const aiProjects = new Set<string>();
 const uploads = new Map<string, Upload>();
 const documents = new Map<string, string>();
 /** A02 requestId → 보낸 본문 (같은 requestId에 다른 본문이면 409) */
@@ -45,6 +47,7 @@ export const worker = setupWorker(
     const owner = await projectOwner();
     if (!owner) return authProblem(401, 'UNAUTHENTICATED');
     projects.set(projectId, owner);
+    if (body.aiEnabled) aiProjects.add(projectId);
     return HttpResponse.json<S['ProjectCreated']>({ projectId }, { status: 201 });
   }),
   // A16. 분석이나 출력이 진행 중이면 409 PROJECT_BUSY
@@ -153,7 +156,8 @@ export const worker = setupWorker(
       stage: review ? 'LAYER_ROLES' : 'EXTRACTING', reviewVersion: 0, compareVersion: 0,
       attemptNo: 1, maxAttempts: 3, reviewItems: [], ...(done && job.failed ? { errorCode: 'DRAWING_PARSE_FAILED' } : {}),
       input: { drawingId: job.drawingId, documentIds: job.documentIds, scope: {}, pipingMode: 'NEW_ROUTE' },
-      layers: review ? [{ name: 'REFRIGERANT', entityCounts: { LINE: 1 }, textSamples: [] }] : [],
+      layers: review ? [{ name: 'REFRIGERANT', entityCounts: { LINE: 1 }, textSamples: [], role: null,
+        aiCandidate: aiProjects.has(job.projectId) ? { role: 'REFRIGERANT_PIPE', evidenceSamples: [] } : null }] : [],
       systems: review ? [{ systemKey, segmentCount: 5, indoorUnitCount: 3, lengthSummaries: [],
         pendingCount: 0, heldCount: 0, shdRequiredUnconfirmedCount: 0 }] : [],
     });

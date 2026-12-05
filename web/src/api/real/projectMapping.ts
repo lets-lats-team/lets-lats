@@ -1,5 +1,6 @@
 import type { components } from '../generated/openapi';
 import type { AnalysisState, DocumentMeta, Project } from '../contracts';
+import { failureShort } from '../../lib/analysisFailure';
 
 /**
  * A10 · A11 계약 응답(ProjectSummary · ProjectDetail)을 화면이 쓰는 Project로 바꿉니다.
@@ -13,7 +14,7 @@ export function stageLabel(a: LatestAnalysis | null | undefined, hasDrawing: boo
   switch (a.state) {
     case 'QUEUED': return '대기열';
     case 'RUNNING': return '판독 중';
-    case 'FAILED': return a.errorCode ? `실패 · ${a.errorCode}` : '실패';
+    case 'FAILED': return failureShort(a.errorCode);
     case 'REVIEW':
       if (a.stage === 'LAYER_ROLES') return '역할 지정 대기';
       if (a.errorCode === 'OPTIONAL_DOC_FAILED') return '검토 대기 · 선택 문서 실패';
@@ -54,6 +55,7 @@ export function fromSummary(s: Schemas['ProjectSummary']): Project {
   return {
     ...base(s),
     latestAnalysisId: a?.analysisId ?? null,
+    errorCode: a?.errorCode ?? null,
     state: (a?.state ?? 'DRAFT') as AnalysisState,
     stageLabel: stageLabel(a, !!a),
     updatedAt: a?.createdAt ?? s.createdAt,
@@ -74,6 +76,7 @@ export function fromDetail(d: Schemas['ProjectDetail']): Project {
     drawing: drawingSummary ? toDocument(drawingSummary) : null,
     documents: docs.filter((x) => x.role !== 'DRAWING'),
     latestAnalysisId: latest?.analysisId ?? null,
+    errorCode: latest?.errorCode ?? null,
     state: (latest?.state ?? 'DRAFT') as AnalysisState,
     stageLabel: stageLabel(latest, !!drawingSummary),
     updatedAt: latest?.createdAt ?? d.createdAt,

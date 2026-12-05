@@ -11,6 +11,7 @@ import { useCurrent } from '../../hooks/useCurrent';
 import { useSaveReviews } from '../../hooks/queries';
 import { go } from '../../lib/router';
 import { fmtM } from '../../lib/util';
+import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { useSession } from '../../api/session';
 import { useUi } from '../../store/uiStore';
 import { CadViewer } from './CadViewer';
@@ -34,8 +35,8 @@ export function useReviewReady() {
     : cur.project.isLoading || cur.analysis.isLoading ? <Skeleton rows={6} />
     : cur.project.error ? <ErrorBox error={cur.project.error} onRetry={() => cur.project.refetch()} />
     : !a ? <Empty title="아직 분석이 없습니다.">작업 등록에서 판독을 시작하세요.<div><button className="btn b-pri sm" style={{ marginTop: 10 }} onClick={() => go('register', cur.projectId)}>작업 등록으로</button></div></Empty>
-    : a.state === 'FAILED' ? <Info kind="err">판독이 실패했습니다 ({a.errorCode}). 작업 등록에서 같은 개정본 DXF로 다시 시도하세요.</Info>
-    : a.state !== 'REVIEW' ? <LoadingPanel label={`${STAGE_LABEL[a.stage] ?? '분석'} 중`} hint={`${a.state} · ${a.stage} · 완료되면 자동으로 열립니다`} />
+    : a.state === 'FAILED' ? <Info kind="err">{failureMessage(a.errorCode)}<div><button className="btn b-sec sm" style={{ marginTop: 8 }} onClick={() => go('register', cur.projectId)}>작업 등록으로 →</button></div></Info>
+    : a.state !== 'REVIEW' ? <LoadingPanel label={retryNote(a) ?? `${STAGE_LABEL[a.stage] ?? '분석'} 중`} hint={`${a.state} · ${a.stage} · 완료되면 자동으로 열립니다`} />
     : a.stage === 'LAYER_ROLES' ? <Info kind="warn">레이어 역할을 지정해야 계통 분석이 시작됩니다.<div><button className="btn b-sec sm" style={{ marginTop: 8 }} onClick={() => go('layers', cur.projectId)}>레이어 역할 지정으로 →</button></div></Info>
     : null;
   return { ...cur, a: block ? null : a!, block };

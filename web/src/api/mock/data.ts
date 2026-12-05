@@ -48,7 +48,7 @@ const SAMPLE_SEG: SegSpec[] = [
 ];
 const HANDLES = ['1A07', '1A2C', '1B40', '2F31', '2F3A', '2F44', '2F52', '3C10', '3C18', '3D02', '3D11', '4A05', '4A19', '4B22', '4B30'];
 
-export const DEFAULT_LAYERS: Layer[] = [
+export const DEFAULT_LAYERS: Omit<Layer, 'aiCandidate'>[] = [
   { name: 'M-REF-PIPE', entityCount: 412, textSample: 'Ø15.88/9.52', role: 'REFRIGERANT_PIPE', previewColor: '#0E7490' },
   { name: 'M-REF-BR', entityCount: 38, textSample: 'Y-BRANCH', role: 'BRANCH_FITTING', previewColor: '#C2410C' },
   { name: 'M-UNIT-TAG', entityCount: 26, textSample: 'OAC-5-1, IDU-501', role: 'UNIT_LABEL', previewColor: '#1D4ED8' },
@@ -75,7 +75,7 @@ function item(spec: SegSpec, i: number, systemId: string): ReviewItem {
 /** 파일마다 다른 가상 계통을 만듭니다. 기본 샘플 파일이면 기존 사이트 데이터 그대로. */
 export function buildPlan(drawingName: string, sizeBytes: number, roles?: Record<string, LayerRole>): MockPlan {
   const isSample = drawingName === SAMPLE_DRAWING;
-  const layers = DEFAULT_LAYERS.map((l) => ({ ...l, role: roles?.[l.name] ?? l.role }));
+  const layers: Layer[] = DEFAULT_LAYERS.map((l) => ({ ...l, role: roles?.[l.name] ?? l.role, aiCandidate: null }));
   if (isSample) {
     const items = SAMPLE_SEG.map((s, i) => item(s, i, 'SYS-1'));
     // 사람이 한 번 봐야 하는 항목(검토 필요) 예시: AI 추천 1개, 허용 오차 초과 1개
