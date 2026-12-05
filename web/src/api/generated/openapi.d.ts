@@ -424,8 +424,8 @@ export interface components {
              */
             compareVersion: number;
             /**
-             * @description 실패 코드. 알려진 값: RETRY_EXHAUSTED, OPTIONAL_DOC_FAILED(REVIEW에서 선택 문서만 실패), USER_FILE_REQUIRED. 새 값이 더해질 수 있다
-             * @example OPTIONAL_DOC_FAILED
+             * @description 실패 코드. 알려진 값: DWG_CONVERSION_FAILED(DWG 변환 실패. 같은 개정본을 CAD에서 DXF로 저장해 다시 등록하고 새 requestId로 분석 요청), DXF_READ_FAILED(도면을 읽지 못함. CAD에서 다른 DXF 판으로 저장해 다시 등록), UNSUPPORTED_DRAWING(도면 확장자가 아님), SOURCE_CHANGED(등록 뒤 원본이 바뀜. 다시 등록), WORKER_ERROR(서버 처리 오류. RUNNING이면 다시 돌리는 중이고 3회를 다 쓰면 이 코드로 FAILED), RETRY_EXHAUSTED, OPTIONAL_DOC_FAILED(REVIEW에서 선택 문서만 실패), USER_FILE_REQUIRED. 새 값이 더해질 수 있다
+             * @example DWG_CONVERSION_FAILED
              */
             errorCode?: string | null;
             input: components["schemas"]["AnalysisInput"];
@@ -957,8 +957,8 @@ export interface components {
         };
         FloorCountSuggestion: {
             /**
-             * @description 근거 문구
-             * @example 1F, 2F, 3F, R
+             * @description 근거 문구. 찾은 층 표기를 지하, 지상, 옥상 순서로 잇는다
+             * @example 1F, 2F, 3F, RF
              */
             evidenceText: string;
             /**
@@ -968,7 +968,8 @@ export interface components {
             sourceRefId?: string | null;
             /**
              * Format: int32
-             * @example 4
+             * @description 도면 글자에서 찾은 지상 층의 개수. 지하와 옥상은 세지 않는다
+             * @example 3
              */
             value: number;
         };
