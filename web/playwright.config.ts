@@ -7,7 +7,8 @@ export default defineConfig({
   timeout: 150_000,
   expect: { timeout: 90_000 },
   outputDir: 'node_modules/.cache/playwright-results',
-  use: { baseURL, channel: process.env.PLAYWRIGHT_CHANNEL },
+  // 실패하면 그 순간의 화면 · 단계 · 요청을 남긴다(드물게 실패하는 테스트의 원인 확인용). 통과한 테스트는 기록을 지운다
+  use: { baseURL, channel: process.env.PLAYWRIGHT_CHANNEL, trace: 'retain-on-failure' },
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
     { name: 'phone', use: { ...devices['Pixel 7'], defaultBrowserType: 'chromium' } },
