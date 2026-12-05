@@ -12,7 +12,7 @@ import org.springframework.stereotype.Repository;
 class AnalysisRepository {
 
     record Row(UUID id, UUID projectId, AnalysisState state, String stage, String errorCode, int attemptNo,
-               int reviewVersion, int compareVersion, String inputJson) {
+               int reviewVersion, int compareVersion, String inputJson, String suggestedInputsJson) {
     }
 
     record LayerRow(String name, String entityCounts, String textSamples, String role) {
@@ -66,13 +66,14 @@ class AnalysisRepository {
 
     Optional<Row> find(UUID id) {
         return jdbc.sql("""
-                SELECT id, project_id, state, stage, error_code, attempt_no, review_version, compare_version, input_json
+                SELECT id, project_id, state, stage, error_code, attempt_no, review_version, compare_version, input_json,
+                       suggested_inputs_json
                 FROM analysis WHERE id = ?""")
                 .param(id)
                 .query((rs, n) -> new Row(rs.getObject("id", UUID.class), rs.getObject("project_id", UUID.class),
                         AnalysisState.valueOf(rs.getString("state")), rs.getString("stage"), rs.getString("error_code"),
                         rs.getInt("attempt_no"), rs.getInt("review_version"), rs.getInt("compare_version"),
-                        rs.getString("input_json")))
+                        rs.getString("input_json"), rs.getString("suggested_inputs_json")))
                 .optional();
     }
 

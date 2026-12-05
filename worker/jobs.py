@@ -13,7 +13,8 @@ from pathlib import Path
 
 import ezdxf
 
-from .cad import layer_summary, to_dxf
+from .cad import layer_summary, read_dxf, to_dxf
+from .cad_floor import floor_count_candidate
 from .errors import JobError
 from .export import skeleton
 from .export.shd_archive import read_shd, write_shd
@@ -21,7 +22,7 @@ from .export.shd_tree import build_tree
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"skeleton-s2 ezdxf {ezdxf.__version__}"
+PARSER_VERSION = f"s2-floor1 ezdxf {ezdxf.__version__}"     # 층 수 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
 MODULE_VERSION = "skeleton-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -48,6 +49,16 @@ def reuse_key(source_sha256: str, parser_version: str, input_json: dict, ai_conf
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def suggest_inputs(analysis_id, doc) -> dict | None:
+    """A04 suggestedInputs. 제안은 선택 기능이라 실패해도 분석은 계속한다. 버그를 숨기지 않게 스택을 남긴다"""
+    try:
+        floor = floor_count_candidate(doc)
+    except Exception:  # noqa: BLE001
+        log.exception("analysis %s 층 수 후보 실패, 제안 없이 진행", analysis_id)
+        return None
+    return {"floorCount": floor} if floor else None
+
+
 def handle_analysis(db, storage, job: dict) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         # 원본 이름(한글, 공백)은 변환 도구에 넘기지 않는다
@@ -65,8 +76,10 @@ def handle_analysis(db, storage, job: dict) -> None:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])
             return
         # shortcut: lease를 연장하지 않는다. 가장 긴 단계(변환 300초)가 lease 10분 안에 끝난다. 모델 호출이 들어오는 PR 11A에서 단계 사이에 연장한다
-        layers = layer_summary(to_dxf(src, Path(tmp)))
-    if not db.finish_analysis(job["id"], job["attempt"], layers, skeleton.SYSTEM_KEY, skeleton.SNAPSHOT):
+        doc = read_dxf(to_dxf(src, Path(tmp)))
+        layers = layer_summary(doc)
+        suggested = suggest_inputs(job["id"], doc)
+    if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, skeleton.SYSTEM_KEY, skeleton.SNAPSHOT):
         log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])
 
 
@@ -173,11 +186,14 @@ class Db:
             WHERE id = (SELECT id FROM export_run WHERE state = 'QUEUED' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING id, snapshot_json""")
 
-    def finish_analysis(self, analysis_id, attempt, layers, system_key, snapshot) -> bool:
-        """정상 완료. 앞선 시도가 남긴 error_code를 지운다. 오래된 실행이면 아무것도 쓰지 않고 False"""
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, system_key, snapshot) -> bool:
+        """정상 완료. 앞선 시도가 남긴 error_code를 지운다. 오래된 실행이면 아무것도 쓰지 않고 False.
+
+        제안이 없으면 JSON null이 아니라 SQL NULL을 쓴다"""
         with self.conn.transaction():
             if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = 'LAYER_ROLES', lease_until = NULL,
-                             finished_at = now(), error_code = NULL"""):
+                             finished_at = now(), error_code = NULL, suggested_inputs_json = %s""",
+                             (suggested and json.dumps(suggested, ensure_ascii=False),)):
                 return False
             with self.conn.cursor() as cur:
                 cur.executemany("""
