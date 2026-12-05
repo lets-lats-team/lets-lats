@@ -304,6 +304,9 @@ class OpenApiContractTest {
         assertShape("LayerAiCandidate", Set.of("role", "evidenceSamples"), Set.of());
         assertShape("ManualSourceRef", Set.of("kind", "sourceRefId", "documentId", "note"), Set.of("documentId", "measuredAt"));
         assertThat(isNullOnly(prop("ManualSourceRef", "documentId"))).isTrue();
+        // S1 실패 코드마다 담당자가 할 일이 계약에 있다(DXF 안내, PR 11)
+        assertThat(prop("AnalysisView", "errorCode").path("description").asString()).contains(
+                "DWG_CONVERSION_FAILED(", "DXF_READ_FAILED(", "UNSUPPORTED_DRAWING(", "SOURCE_CHANGED(", "WORKER_ERROR(");
         assertThat(prop("Problem", "code").path("description").asString()).contains("UNSUPPORTED_CONTENT_TYPE")
                 .doesNotContain("NOT_IMPLEMENTED");
         assertShape("SystemSummary",
