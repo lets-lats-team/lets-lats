@@ -34,13 +34,18 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /** 세션 쿠키 인증(기능 명세 F-09). 로그인은 AuthController가 하고 여기서는 규칙과 쿠키만 정한다. */
 @Configuration
 class SecurityConfig {
 
     static final int SESSION_DAYS = 14;
+    private static final Predicate<String> SESSION_ID =
+            Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").asMatchPredicate();
 
     @Bean
     PasswordEncoder passwordEncoder() {
@@ -64,7 +69,13 @@ class SecurityConfig {
     /** 이 빈을 두면 server.servlet.session.cookie.* 설정이 쓰이지 않으므로 속성을 모두 적는다. Secure는 요청 기준이다. */
     @Bean
     CookieSerializer cookieSerializer() {
-        DefaultCookieSerializer serializer = new DefaultCookieSerializer();
+        DefaultCookieSerializer serializer = new DefaultCookieSerializer() {
+            /** 세션 ID는 서버가 만든 UUID다. 다른 모양(NUL 같은 제어 문자 포함)은 DB 조회 전에 없는 세션으로 본다 */
+            @Override
+            public List<String> readCookieValues(HttpServletRequest request) {
+                return super.readCookieValues(request).stream().filter(SESSION_ID).toList();
+            }
+        };
         serializer.setCookieName("SESSION");
         serializer.setCookiePath("/");
         serializer.setUseHttpOnlyCookie(true);
