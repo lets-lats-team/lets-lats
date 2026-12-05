@@ -1,4 +1,5 @@
 """S1 도면 변환(DWG → DXF)과 S2 레이어 요약. 멀티에이전트 구성 S1, S2의 MS 골격 범위다."""
+import itertools
 import subprocess
 from pathlib import Path
 
@@ -47,8 +48,37 @@ def _clean(text: str) -> str:
     return text.replace("\x00", "").strip()
 
 
+def _block_entities(doc):
+    """모델 공간에서 쓰인 블록 정의(INSERT, DIMENSION) 안의 개체. 중첩 블록까지 정의마다 한 번 돈다(넣은 횟수만큼 곱하지 않는다).
+
+    시연 도면(한신대)은 배관, 장비 개체가 층 블록 안에만 있다(PR 11A 버그기록).
+    shortcut: 블록 안 0번 레이어 개체는 넣은 INSERT의 레이어를 물려받지만 정의마다 한 번 세므로 0번 레이어로 센다. 계통 구성(PR 12)에서 넣은 위치별로 풀 때 다시 본다
+    """
+    names = [n for e in doc.modelspace() if (n := _block_name(e))]
+    seen: set[str] = set()
+    for name in names:                    # 돌면서 중첩 블록 이름을 뒤에 더한다
+        block = doc.blocks.get(name)
+        if block is None or block.block_record_handle in seen:   # 이름 비교 규칙은 ezdxf에 맡기고 정의로 거른다
+            continue
+        seen.add(block.block_record_handle)
+        for entity in block:
+            if inner := _block_name(entity):
+                names.append(inner)
+            yield entity
+
+
+def _block_name(entity) -> str | None:
+    """개체가 그리는 블록 정의 이름. INSERT는 넣은 블록, DIMENSION은 치수 모양 익명 블록(*D)"""
+    kind = entity.dxftype()
+    if kind == "INSERT":
+        return entity.dxf.name
+    if kind == "DIMENSION":
+        return entity.dxf.get("geometry")
+    return None
+
+
 def layer_summary(doc) -> list[dict]:
-    """레이어마다 개체 종류별 수와 글자 예시. 레이어 표에만 있고 개체가 없는 레이어도 넣는다.
+    """레이어마다 개체 종류별 수와 글자 예시. 모델 공간과 거기서 쓰인 블록 안 개체를 센다. 레이어 표에만 있고 개체가 없는 레이어도 넣는다.
 
     DXF 레이어 이름은 대소문자를 가리지 않으므로 한 레이어로 모으고 표시는 레이어 표의 표기를 쓴다. doc은 read_dxf가 연 문서다."""
     names: dict[str, str] = {}
@@ -64,7 +94,8 @@ def layer_summary(doc) -> list[dict]:
 
     for layer in doc.layers:
         slot(layer.dxf.name)
-    for entity in doc.modelspace():
+    # 모델 공간 글자가 예시 앞자리를 먼저 차지한다
+    for entity in itertools.chain(doc.modelspace(), _block_entities(doc)):
         key = slot(entity.dxf.layer)
         kind = entity.dxftype()
         counts[key][kind] = counts[key].get(kind, 0) + 1

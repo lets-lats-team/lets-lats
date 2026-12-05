@@ -41,6 +41,48 @@ def test_layer_summary_counts_entities_and_samples_text(dxf):
     assert layers["빈 레이어"] == {"name": "빈 레이어", "entityCounts": {}, "textSamples": []}
 
 
+def test_layer_summary_counts_block_contents_once_per_definition(tmp_path):
+    """시연 도면(한신대)은 배관, 장비 개체가 층 블록 안에만 있다. 블록 안 개체도 자기 레이어로 센다(PR 11A)"""
+    doc = ezdxf.new()
+    floor = doc.blocks.new("FLOOR_1")
+    floor.add_lwpolyline([(0, 0), (1, 0)], dxfattribs={"layer": "DVM_PIPE"})
+    floor.add_text("Ø9.52", dxfattribs={"layer": "DVM_PIPE"})
+    floor.add_blockref("UNIT", (0, 0), dxfattribs={"layer": "DVM_INDOOR"})      # 블록 안의 블록
+    doc.blocks.new("UNIT").add_circle((0, 0), 1, dxfattribs={"layer": "DVM_INDOOR"})
+    doc.blocks.new("UNUSED").add_line((0, 0), (1, 1), dxfattribs={"layer": "안 쓰는 블록"})
+    msp = doc.modelspace()
+    for x in (0, 100):                                   # 같은 블록을 두 번 넣어도 정의는 한 번 센다
+        msp.add_blockref("FLOOR_1", (x, 0), dxfattribs={"layer": "0"})
+    path = tmp_path / "blocks.dxf"
+    doc.saveas(path)
+    layers = by_name(layer_summary(read_dxf(path)))
+    assert layers["DVM_PIPE"] == {"name": "DVM_PIPE", "entityCounts": {"LWPOLYLINE": 1, "TEXT": 1}, "textSamples": ["Ø9.52"]}
+    assert layers["DVM_INDOOR"]["entityCounts"] == {"INSERT": 1, "CIRCLE": 1}
+    assert layers["0"]["entityCounts"] == {"INSERT": 2}
+    assert "안 쓰는 블록" not in layers
+
+
+def test_layer_summary_follows_dimension_blocks_and_keeps_distinct_block_names(tmp_path):
+    """치수의 익명 블록도 쓰인 블록이다. ezdxf가 구별하는 블록 이름(Maße, MASSE)은 따로 센다(PR 11A 버그 검토 10, 11번)"""
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    dim = msp.add_linear_dim(base=(0, 5), p1=(0, 0), p2=(10, 0), dxfattribs={"layer": "DIM"})
+    dim.render()
+    geometry = dim.dimension.dxf.geometry
+    for e in doc.blocks[geometry]:
+        e.dxf.layer = "DIM_TEXT"
+    for name, layer in (("Maße", "A"), ("MASSE", "B")):
+        doc.blocks.new(name).add_line((0, 0), (1, 0), dxfattribs={"layer": layer})
+        msp.add_blockref(name, (0, 0))
+    path = tmp_path / "dim.dxf"
+    doc.saveas(path)
+    layers = by_name(layer_summary(read_dxf(path)))
+    assert layers["DIM"]["entityCounts"] == {"DIMENSION": 1}
+    assert layers["DIM_TEXT"]["entityCounts"].get("MTEXT") == 1
+    if len({doc.blocks.get("Maße").block_record_handle, doc.blocks.get("MASSE").block_record_handle}) == 2:
+        assert (layers["A"]["entityCounts"], layers["B"]["entityCounts"]) == ({"LINE": 1}, {"LINE": 1})
+
+
 def test_dxf_input_is_used_as_is(dxf, tmp_path):
     assert to_dxf(dxf, tmp_path) == dxf
 
