@@ -301,6 +301,13 @@ def test_ai_disabled_makes_no_model_call(dxf, monkeypatch):
     assert [c[0] for c in db.calls] == ["record_source", "finish_analysis"]
 
 
+def test_roles_reanalysis_makes_no_model_call(dxf, fake_model):
+    db = FakeDb(analysis={**AI_JOB, "input_json": {"layerRoles": {"DVM_PIPE": "REFRIGERANT_PIPE"}}})
+    jobs.run_once(db, FakeStorage(dxf))
+    assert (db.ai_config, db.candidates, fake_model.requests) == ({"aiEnabled": True}, None, [])
+    assert [c[0] for c in db.calls] == ["record_source", "finish_analysis"]
+
+
 def test_ai_enabled_without_key_skips_l1(dxf, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(Routing, "provider", lambda *a: pytest.fail("키가 없으면 어댑터를 만들지 않는다"))
