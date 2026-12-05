@@ -6,6 +6,7 @@ pair_key로 짝지어 value를 비교한다(G5). G4와 저장은 여기서 하�
 """
 from __future__ import annotations
 
+import logging
 import time
 from collections import Counter
 from typing import Protocol
@@ -15,11 +16,13 @@ from jsonschema import Draft202012Validator
 from worker.roles.contract import (HOLD_PRIORITY, AIResult, AITask, CallMeta, DocumentRef, RoleContext, RoleModule,
                                    normalize_text)
 
+log = logging.getLogger(__name__)
+
 
 class Provider(Protocol):
     name: str
 
-    def complete(self, system_prompt: str, schema: dict, parts: list) -> dict: ...
+    def complete(self, system_prompt: str, schema: dict, parts: list) -> dict | None: ...   # None은 형식 오류(G1)
 
 
 def _call(module: RoleModule, task: AITask, provider: Provider, is_primary: bool) -> tuple[dict | None, list[CallMeta]]:
@@ -30,10 +33,14 @@ def _call(module: RoleModule, task: AITask, provider: Provider, is_primary: bool
         failed = False
         try:
             response = provider.complete(module.system_prompt, module.schema, task.parts)
-        except Exception:  # 시간 초과와 공급사 오류의 재시도는 게이트웨이(M2A) 몫이다. 여기서는 이 작업만 무응답으로 둔다
+        except Exception as e:  # 시간 초과와 공급사 오류의 재시도는 게이트웨이(M2A) 몫이다. 여기서는 이 작업만 무응답으로 둔다
+            # 원인을 볼 수 있게 예외 종류와 메시지 앞부분만 남긴다. 공급사 오류 메시지에는 도면 글자가 들어 있지 않다
+            log.warning("%s %s 호출 실패 %s: %s", task.role, task.target_key, type(e).__name__, str(e)[:300])
             failed = True
-        calls.append(CallMeta(model=provider.name, is_primary=is_primary, response_id=None,
-                              latency_ms=int((time.perf_counter() - started) * 1000), tokens_in=0, tokens_out=0))
+        usage = getattr(provider, "usage", None) or {}   # 실제 어댑터가 남긴 응답 ID와 토큰. 가짜 어댑터는 없다
+        calls.append(CallMeta(model=provider.name, is_primary=is_primary, response_id=usage.get("responseId"),
+                              latency_ms=int((time.perf_counter() - started) * 1000),
+                              tokens_in=usage.get("tokensIn", 0), tokens_out=usage.get("tokensOut", 0)))
         if failed:
             return None, calls
         if validator.is_valid(response):          # JSON null 같은 형식 오류는 다시 묻는다

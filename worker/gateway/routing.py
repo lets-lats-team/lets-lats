@@ -1,0 +1,48 @@
+"""역할별 모델 배정과 한도. worker/config/ai_routing.json을 읽는다(D-064. 설계서의 config/ai_routing.yaml 자리).
+
+설정은 워커 Docker 빌드 범위(worker/) 안에 있어야 이미지에 들어간다. YAML은 의존성이 하나 늘어 JSON을 쓴다.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+from worker.roles.contract import RoleLimits
+
+from .budget import Budget
+from .providers.haiku import HaikuProvider
+from .providers.luna import LunaProvider
+
+CONFIG = Path(__file__).resolve().parents[1] / "config" / "ai_routing.json"
+ADAPTERS = {"luna": (LunaProvider, "OPENAI_API_KEY"), "haiku": (HaikuProvider, "ANTHROPIC_API_KEY")}
+
+
+class Routing:
+    def __init__(self, config: dict | None = None):
+        self.config = config or json.loads(CONFIG.read_text(encoding="utf-8"))
+
+    def limits(self, role: str) -> RoleLimits:
+        return RoleLimits(**{k: v for k, v in self.config["roles"][role].items() if k not in ("primary", "verifier")})
+
+    def primary(self, role: str) -> str:
+        return self.config["roles"][role]["primary"]
+
+    def model(self, provider: str) -> str:
+        return self.config["providers"][provider]["model"]
+
+    def ready(self, role: str) -> bool:
+        """역할 배정이 있고 주 모델의 키가 환경 변수에 있는가. 키 값은 읽기만 하고 남기지 않는다."""
+        return role in self.config["roles"] and bool(os.environ.get(ADAPTERS[self.primary(role)][1]))
+
+    def provider(self, role: str, provider: str | None = None):
+        """역할의 어댑터. provider를 주면 그 제공사로 만든다(Haiku 스모크). SDK는 첫 호출 때 만든다."""
+        name = provider or self.primary(role)
+        lim = self.limits(role)
+        return ADAPTERS[name][0](self.model(name), max_tokens=lim.max_tokens, timeout_s=lim.timeout_s)
+
+    def budget(self, clock=time.monotonic) -> Budget:
+        b = self.config["budgetPerAnalysis"]
+        prices = {p["model"]: tuple(p["usdPerMTok"]) for p in self.config["providers"].values()}
+        return Budget(b["calls"], b["seconds"], b["usd"], prices, clock)
