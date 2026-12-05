@@ -1,0 +1,269 @@
+"""게이트웨이 시험 (PR 11A, M2A): 예산(G8), 형식 오류 재요청(G1), 호출 기록, 어댑터 응답 해석, 라우팅 설정. 네트워크 없음."""
+import json
+from pathlib import Path
+from types import SimpleNamespace as NS
+from uuid import uuid4
+
+import pytest
+
+from worker.gateway import harness
+from worker.gateway.budget import Budget
+from worker.gateway.context import WorkerContext
+from worker.gateway.providers.common import ProviderError, ProviderRefused
+from worker.gateway.providers.fake import FakeProvider
+from worker.gateway.providers.haiku import HaikuProvider
+from worker.gateway.providers.luna import LunaProvider
+from worker.gateway.routing import Routing
+from worker.gateway.run import run_role
+from worker.roles.contract import DocumentRef, Part, RoleLimits
+from worker.roles.l1_layer.module import MODULE
+
+DOC = DocumentRef(id=uuid4(), role="DRAWING", file_name="d.dwg", extension="dwg")
+DRAIN = {"name": "드레인", "entityCounts": {"LINE": 4}, "textSamples": []}
+OK = {"task": "LAYER_ROLE", "layers": [{"name": "드레인", "role": "DRAIN_PIPE", "evidence": []}]}
+PRICES = {"fake": (0.10, 0.50)}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def ctx(layers=(DRAIN,), limits=None):
+    return WorkerContext(uuid4(), list(layers), limits or RoleLimits())
+
+
+class Spy(FakeProvider):
+    """가짜 어댑터에 토큰 기록을 더한다."""
+
+    def complete(self, system_prompt, schema, parts):
+        self.usage = {"responseId": f"r{len(self.requests) + 1}", "tokensIn": 1000, "tokensOut": 200}
+        return super().complete(system_prompt, schema, parts)
+
+
+def test_normal_run_records_usage_in_call_meta():
+    budget = Budget(150, 480, 1.0, PRICES)
+    r, = run_role(MODULE, ctx(), DOC, Spy([OK]), budget)
+    assert (r.status, r.candidates["fake"].value["role"]) == ("PENDING", "DRAIN_PIPE")
+    assert [(c.response_id, c.tokens_in, c.tokens_out) for c in r.calls] == [("r1", 1000, 200)]
+    assert budget.calls == 1 and budget.usd == pytest.approx((1000 * 0.10 + 200 * 0.50) / 1_000_000)
+
+
+@pytest.mark.parametrize("budget", [
+    Budget(1, 480, 1.0, PRICES),                 # 남은 호출 1회: G1 재요청 몫이 없다
+    Budget(150, 480, 0.0, PRICES),               # 비용 상한 0
+])
+def test_exhausted_budget_before_prepare_calls_nothing(budget, monkeypatch):
+    monkeypatch.setattr(MODULE, "prepare", lambda *a: pytest.fail("prepare를 부르면 안 된다"))
+    provider = FakeProvider([OK])
+    r, = run_role(MODULE, ctx(), DOC, provider, budget)
+    assert (r.status, r.hold_code, r.calls) == ("HELD", "AI_BUDGET", []) and provider.requests == []
+
+
+def test_time_budget_holds_later_tasks_without_calling():
+    clock = Clock()
+    budget = Budget(150, 480, 1.0, PRICES, clock)
+    many = [{"name": f"L{i}", "entityCounts": {"LINE": 1}, "textSamples": []} for i in range(20)]
+    limits = RoleLimits(max_prompt_tokens=len(MODULE.system_prompt) + 300)
+    tasks = MODULE.prepare(ctx(many, limits), DOC)
+    assert len(tasks) >= 2
+
+    class Slow(FakeProvider):
+        def complete(self, *a):
+            clock.now += 500                     # 첫 호출이 시간 상한을 넘긴다
+            return {"task": "LAYER_ROLE", "layers": []}
+
+    results = run_role(MODULE, ctx(many, limits), DOC, Slow([]), budget)
+    assert [r.hold_code for r in results] == ["AI_BUDGET"] * (len(tasks) - 1)     # 첫 작업은 후보 0건이라 결과 없음
+    assert budget.calls == 1
+
+
+def test_format_error_retried_once_then_no_response():
+    assert run_role(MODULE, ctx(), DOC, FakeProvider([None, OK]), Budget(150, 480, 1.0, PRICES))[0].status == "PENDING"
+    budget = Budget(150, 480, 1.0, PRICES)
+    r, = run_role(MODULE, ctx(), DOC, FakeProvider([None, None]), budget)
+    assert (r.hold_code, budget.calls, len(r.calls)) == ("AI_NO_RESPONSE", 2, 2)
+
+
+def test_format_retry_stops_at_cost_limit():
+    """첫 응답이 비용 상한을 넘기면 G1 재요청을 하지 않고 AI_BUDGET이다(PR 11A 버그 검토 3번)"""
+    budget = Budget(150, 480, 0.0001, PRICES)
+    provider = Spy([None, OK])                  # 첫 호출 $0.0002
+    r, = run_role(MODULE, ctx(), DOC, provider, budget)
+    assert (r.hold_code, len(provider.requests), budget.calls, len(r.calls)) == ("AI_BUDGET", 1, 1, 1)
+
+
+def test_empty_answer_is_still_in_call_log():
+    """후보 0건 응답은 결과가 없어도 예산 호출 기록에 남는다(PR 11A 버그 검토 12번)"""
+    budget = Budget(150, 480, 1.0, PRICES)
+    assert run_role(MODULE, ctx(), DOC, Spy([{"task": "LAYER_ROLE", "layers": []}]), budget) == []
+    assert [(m, i, o) for m, _, i, o in budget.log] == [("fake", 1000, 200)]
+
+
+def test_adapter_exception_is_no_response_and_still_counted():
+    budget = Budget(150, 480, 1.0, PRICES)
+    r, = run_role(MODULE, ctx(), DOC, FakeProvider([ProviderRefused("fake")]), budget)
+    assert (r.hold_code, budget.calls) == ("AI_NO_RESPONSE", 1)
+
+
+# ---------- 어댑터 응답 해석 (가짜 SDK 클라이언트) ----------
+
+PARTS = [Part(kind="text", text="레이어 줄")]
+
+
+def luna_resp(text="{}", status="completed", refusal=False):
+    content = [NS(type="refusal" if refusal else "output_text")]
+    return NS(id="resp_1", status=status, output_text=text, output=[NS(content=content)],
+              usage=NS(input_tokens=11, output_tokens=7))
+
+
+class Sdk:
+    """responses.create, messages.create 둘 다 받는 가짜 SDK. 받은 인자를 남긴다."""
+
+    def __init__(self, resp):
+        self.resp, self.kwargs = resp, None
+        self.responses = self.messages = self
+
+    def create(self, **kwargs):
+        self.kwargs = kwargs
+        return self.resp
+
+
+def test_luna_request_and_parsing():
+    sdk = Sdk(luna_resp(json.dumps(OK)))
+    p = LunaProvider("gpt-6-luna", max_tokens=4096, timeout_s=20, client=sdk)
+    assert p.complete("시스템", MODULE.schema, PARTS) == OK
+    assert p.usage == {"responseId": "resp_1", "tokensIn": 11, "tokensOut": 7}
+    k = sdk.kwargs
+    assert (k["store"], k["max_output_tokens"], k["reasoning"], k["input"]) == (False, 4096, {"effort": "low"}, "레이어 줄")
+    assert k["text"]["format"]["strict"] is True and k["text"]["format"]["schema"] is MODULE.schema
+
+
+@pytest.mark.parametrize("resp", [luna_resp("{깨진"), luna_resp(json.dumps(OK), status="incomplete")])
+def test_luna_format_errors_return_none_with_usage(resp):
+    p = LunaProvider("gpt-6-luna", 4096, 20, client=Sdk(resp))
+    assert p.complete("s", {}, PARTS) is None and p.usage["tokensIn"] == 11
+
+
+def test_luna_failed_status_raises_without_retry():
+    """failed는 형식 오류가 아니라 공급사 실패다. 다시 묻지 않는다(PR 11A 버그 검토 5번)"""
+    p = LunaProvider("gpt-6-luna", 4096, 20, client=Sdk(luna_resp(json.dumps(OK), status="failed")))
+    with pytest.raises(ProviderError):
+        p.complete("s", {}, PARTS)
+    task, = MODULE.prepare(ctx(), DOC)
+    r, = harness.run_task(MODULE, task, p)
+    assert (r.hold_code, len(r.calls)) == ("AI_NO_RESPONSE", 1)
+
+
+def test_luna_refusal_raises_even_when_completed():
+    p = LunaProvider("gpt-6-luna", 4096, 20, client=Sdk(luna_resp("", refusal=True)))
+    with pytest.raises(ProviderRefused):
+        p.complete("s", {}, PARTS)
+    assert p.usage["tokensOut"] == 7
+
+
+def haiku_resp(text, stop="end_turn"):
+    return NS(id="msg_1", stop_reason=stop, content=[NS(type="text", text=text)],
+              usage=NS(input_tokens=13, output_tokens=5))
+
+
+def test_haiku_request_and_parsing():
+    sdk = Sdk(haiku_resp(json.dumps(OK)))
+    p = HaikuProvider("claude-haiku-5-5", max_tokens=4096, timeout_s=20, client=sdk)
+    assert p.complete("시스템", MODULE.schema, PARTS) == OK
+    assert p.usage == {"responseId": "msg_1", "tokensIn": 13, "tokensOut": 5}
+    k = sdk.kwargs
+    assert (k["thinking"], k["max_tokens"], k["system"]) == ({"type": "disabled"}, 4096, "시스템")
+    assert k["output_config"]["format"]["schema"] is MODULE.schema
+    assert k["messages"] == [{"role": "user", "content": "레이어 줄"}]
+
+
+@pytest.mark.parametrize("resp", [haiku_resp("{깨진"), haiku_resp(json.dumps(OK), stop="max_tokens"),
+                                  haiku_resp(json.dumps(OK), stop="model_context_window_exceeded")])
+def test_haiku_format_errors_return_none(resp):
+    assert HaikuProvider("claude-haiku-5-5", 4096, 20, client=Sdk(resp)).complete("s", {}, PARTS) is None
+
+
+def test_haiku_refusal_raises():
+    with pytest.raises(ProviderRefused):
+        HaikuProvider("claude-haiku-5-5", 4096, 20, client=Sdk(haiku_resp("", stop="refusal"))).complete("s", {}, PARTS)
+
+
+def test_adapter_usage_reaches_call_meta_through_harness():
+    p = LunaProvider("gpt-6-luna", 4096, 20, client=Sdk(luna_resp(json.dumps(OK))))
+    task, = MODULE.prepare(ctx(), DOC)
+    r, = harness.run_task(MODULE, task, p)
+    assert (r.calls[0].model, r.calls[0].response_id, r.calls[0].tokens_in) == ("gpt-6-luna", "resp_1", 11)
+
+
+# ---------- 라우팅 설정 ----------
+
+def test_routing_config_for_l1(monkeypatch):
+    routing = Routing()
+    assert routing.limits("L1") == RoleLimits(timeout_s=20, max_tokens=4096, max_prompt_tokens=100_000)
+    assert (routing.primary("L1"), routing.model("luna"), routing.config["roles"]["L1"]["verifier"]) == ("luna", "gpt-6-luna", None)
+    p = routing.provider("L1")
+    assert (type(p), p.name, p.max_tokens, p._client) == (LunaProvider, "gpt-6-luna", 4096, None)   # SDK는 아직 없다
+    assert type(routing.provider("L1", "haiku")) is HaikuProvider
+    b = routing.budget()
+    assert (b.max_calls, b.max_seconds, b.max_usd, b.prices["claude-haiku-5-5"]) == (150, 480, 1.0, (0.10, 0.50))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert routing.ready("L1") is False and routing.ready("L2") is False
+    monkeypatch.setenv("OPENAI_API_KEY", "시험값")
+    assert routing.ready("L1") is True
+
+
+# ---------- 실제 호출 스크립트의 채점 (모델 없이) ----------
+
+def test_l1_eval_scores_pending_matches_only(tmp_path, capsys):
+    import importlib.util
+    import ezdxf
+    spec = importlib.util.spec_from_file_location("l1_eval", Path(__file__).resolve().parents[1] / "scripts" / "l1_eval.py")
+    l1_eval = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(l1_eval)
+    doc = ezdxf.new()
+    for name in ("PIPE", "DRAIN", "ARCH"):
+        doc.modelspace().add_line((0, 0), (1, 0), dxfattribs={"layer": name})
+    doc.saveas(tmp_path / "d.dxf")
+    (tmp_path / "a.json").write_text(json.dumps({"PIPE": "REFRIGERANT_PIPE", "DRAIN": "DRAIN_PIPE", "ARCH": "ARCH_BACKGROUND"}),
+                                     encoding="utf-8")
+    reply = {"task": "LAYER_ROLE", "layers": [
+        {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": []},
+        {"name": "DRAIN", "role": "GAS", "evidence": []},              # HELD는 틀림
+        {"name": "0", "role": "UNKNOWN", "evidence": []}]}               # 입력에 없는 이름(0번은 개체가 없어 안 보냄)
+    s = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=Spy([reply], name="gpt-6-luna"))
+    assert (s["coreCorrect"], s["core"], s["correct"], s["total"]) == (1, 2, 1, 3)
+    assert (s["calls"], s["tokensIn"], s["holds"], s["taskHolds"]) == (1, 1000, ["AI_OUT_OF_DOMAIN", "없음"], [])
+    assert "핵심 정확도 1/2" in capsys.readouterr().out
+
+
+def eval_once(tmp_path, provider):
+    import importlib.util
+    import ezdxf
+    spec = importlib.util.spec_from_file_location("l1_eval", Path(__file__).resolve().parents[1] / "scripts" / "l1_eval.py")
+    l1_eval = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(l1_eval)
+    doc = ezdxf.new()
+    doc.modelspace().add_line((0, 0), (1, 0), dxfattribs={"layer": "PIPE"})
+    doc.saveas(tmp_path / "d.dxf")
+    (tmp_path / "a.json").write_text(json.dumps({"PIPE": "REFRIGERANT_PIPE"}), encoding="utf-8")
+    s = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=provider)
+    return s, l1_eval.smoke_ok(s)
+
+
+def test_l1_eval_shows_task_level_holds(tmp_path, capsys):
+    """작업 단위 보류는 레이어 이름이 없어도 사유가 보이고 스모크 실패다(PR 11A 버그 검토 14, 15번)"""
+    s, ok = eval_once(tmp_path, FakeProvider([RuntimeError("연결 오류")], name="gpt-6-luna"))
+    assert s["taskHolds"] == [("layers#1", "AI_NO_RESPONSE")] and s["calls"] == 1 and ok is False
+    assert "작업 layers#1 보류 AI_NO_RESPONSE" in capsys.readouterr().out
+
+
+def test_l1_eval_smoke_needs_pending_and_tokens(tmp_path):
+    pipe = {"task": "LAYER_ROLE", "layers": [{"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": []}]}
+    assert eval_once(tmp_path, Spy([pipe], name="gpt-6-luna"))[1] is True
+    assert eval_once(tmp_path, FakeProvider([pipe], name="gpt-6-luna"))[1] is False       # 토큰 기록 없음
+    s, ok = eval_once(tmp_path, Spy([{"task": "LAYER_ROLE", "layers": []}], name="gpt-6-luna"))
+    assert (s["calls"], s["tokensIn"], ok) == (1, 1000, False)     # 후보 0건 응답도 호출은 센다(버그 검토 12번)

@@ -4,9 +4,12 @@ version = "0.1.0"
 description = "Let's LATS 워커: 도면 판독, 문서 대조, AI 역할, SHD 출력"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    # AI 게이트웨이 어댑터(PR 11A, D-064). 평가 묶음(eval)에서 옮겼고 판은 그대로다
+    "anthropic>=2.14.0",
     "boto3>=1.44.15",
     "ezdxf>=1.4.5",
     "jsonschema>=4.26.0",
+    "openai>=3.60.0",
     "openpyxl>=3.1.5,<4",
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
@@ -26,7 +29,4 @@ pythonpath = [".."]
 dev = [
     "pytest>=9.2.0",
 ]
-eval = [
-    "anthropic>=2.14.0",
-    "openai>=3.60.0",
-]
+

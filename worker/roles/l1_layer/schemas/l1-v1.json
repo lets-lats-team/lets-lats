@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "task": {"type": "string", "enum": ["LAYER_ROLE"]},
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "role": {"type": "string"},
+          "evidence": {"type": "array", "items": {"type": "string"}}
+        },
+        "required": ["name", "role", "evidence"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["task", "layers"],
+  "additionalProperties": false
+}

@@ -1,0 +1,146 @@
+"""L1 계약 1.2 (LAYER_ROLE) 시험. 가짜 어댑터로 실행 틀(run_task)까지 돌린다. 모델, 네트워크 없음.
+
+기준: AI 설계 v2 6.2 L1, 11.4 계약 1.2 L1 행, 개발 계획 7장 M2A L1 검사.
+"""
+from uuid import uuid4
+
+from worker.gateway import harness
+from worker.gateway.providers.fake import FakeProvider
+from worker.roles import registry
+from worker.roles.contract import DocumentRef, RoleLimits, schema_violations
+from worker.roles.l1_layer.module import MODULE
+from worker.roles.testing import FakeContext
+
+DOC = DocumentRef(id=uuid4(), role="DRAWING", file_name="한신대.dwg", extension="dwg")
+PIPE = {"name": "DVM_PIPE", "entityCounts": {"LWPOLYLINE": 125, "TEXT": 2}, "textSamples": ["Ø9.52", "Ø15.88 RG"]}
+DRAIN = {"name": "드레인", "entityCounts": {"LINE": 40}, "textSamples": []}
+LEGEND = {"name": "범례", "entityCounts": {"MTEXT": 3}, "textSamples": ["기호표\n① Ø9.52 액관"]}
+EMPTY = {"name": "DEFPOINTS", "entityCounts": {}, "textSamples": []}
+
+
+def layer(name, role, *evidence):
+    return {"name": name, "role": role, "evidence": list(evidence)}
+
+
+def run(response, layers=(PIPE, DRAIN, LEGEND), limits=None):
+    ctx = FakeContext(layers=list(layers), role_limits=limits)
+    results = []
+    for task in MODULE.prepare(ctx, DOC):
+        results += harness.run_task(MODULE, task, FakeProvider(list(response)))
+    return {r.pair_key: r for r in results}
+
+
+def ok(*items):
+    return {"task": "LAYER_ROLE", "layers": list(items)}
+
+
+def test_registered_and_schema_in_allowed_subset():
+    assert registry.discover()["L1"] is MODULE
+    assert schema_violations(MODULE.schema) == []
+
+
+def test_normal_candidates_are_pending():
+    r = run([ok(layer("DVM_PIPE", "REFRIGERANT_PIPE", "Ø9.52"), layer("드레인", "DRAIN_PIPE"),
+                layer("범례", "LEGEND_TABLE", "Ø9.52 액관"))])
+    assert {k: (v.status, v.candidates["fake"].value["role"]) for k, v in r.items()} == {
+        "DVM_PIPE": ("PENDING", "REFRIGERANT_PIPE"), "드레인": ("PENDING", "DRAIN_PIPE"), "범례": ("PENDING", "LEGEND_TABLE")}
+    assert r["범례"].candidates["fake"].value["evidenceSamples"] == ["Ø9.52 액관"]   # MTEXT 한 구절 인용
+
+
+def test_thirteenth_role_holds_only_that_layer():
+    r = run([ok(layer("DVM_PIPE", "GAS_PIPE", "Ø9.52"), layer("드레인", "DRAIN_PIPE"))])
+    assert (r["DVM_PIPE"].hold_code, r["드레인"].status) == ("AI_OUT_OF_DOMAIN", "PENDING")
+
+
+def test_evidence_not_in_text_samples_is_held():
+    r = run([ok(layer("DVM_PIPE", "REFRIGERANT_PIPE", "Ø22.22"), layer("드레인", "DRAIN_PIPE", "D32"))])
+    assert r["DVM_PIPE"].hold_code == r["드레인"].hold_code == "AI_NO_EVIDENCE"
+
+
+def test_layer_with_text_needs_evidence():
+    r = run([ok(layer("DVM_PIPE", "REFRIGERANT_PIPE"))])
+    assert r["DVM_PIPE"].hold_code == "AI_NO_EVIDENCE"
+
+
+def test_entity_kind_checks():
+    no_line = {"name": "냉매", "entityCounts": {"TEXT": 1}, "textSamples": ["RG"]}
+    no_text = {"name": "LEG", "entityCounts": {"INSERT": 4}, "textSamples": []}
+    r = run([ok(layer("냉매", "REFRIGERANT_PIPE", "RG"), layer("LEG", "LEGEND_TABLE"), layer("드레인", "ROOM_NAME"))],
+            layers=(no_line, no_text, DRAIN))
+    assert {k: v.hold_code for k, v in r.items()} == {
+        "냉매": "AI_OUT_OF_DOMAIN", "LEG": "AI_OUT_OF_DOMAIN", "드레인": "AI_OUT_OF_DOMAIN"}
+
+
+def test_g2_wins_over_g3():
+    r = run([ok(layer("드레인", "GAS_PIPE", "없는 글자"))])
+    assert r["드레인"].hold_code == "AI_NO_EVIDENCE"
+
+
+def test_unknown_name_dropped_and_duplicate_name_held():
+    task, = MODULE.prepare(FakeContext(layers=[PIPE, DRAIN, LEGEND]), DOC)
+    reply = ok(layer("없는레이어", "UNKNOWN"), layer("드레인", "DRAIN_PIPE"), layer("드레인", "UNKNOWN"))
+    results = harness.run_task(MODULE, task, FakeProvider([reply]))
+    assert [(r.pair_key, r.status, r.hold_code) for r in results] == [("드레인", "HELD", "AI_OUT_OF_DOMAIN")] * 2
+
+
+def test_format_error_is_asked_again_once():
+    provider = FakeProvider([None, ok(layer("드레인", "DRAIN_PIPE"))])
+    task, = MODULE.prepare(FakeContext(layers=[DRAIN]), DOC)
+    results = harness.run_task(MODULE, task, provider)
+    assert [r.status for r in results] == ["PENDING"] and len(provider.requests) == 2
+    assert harness.run_task(MODULE, task, FakeProvider([{"task": "LAYER_ROLE"}, None]))[0].hold_code == "AI_NO_RESPONSE"
+
+
+def test_empty_layers_are_not_sent():
+    tasks = MODULE.prepare(FakeContext(layers=[EMPTY, DRAIN]), DOC)
+    assert [list(t.private["layers"]) for t in tasks] == [["드레인"]]
+    assert "DEFPOINTS" not in tasks[0].parts[0].text
+    assert MODULE.prepare(FakeContext(layers=[EMPTY]), DOC) == []
+
+
+def test_layers_split_when_prompt_too_long():
+    many = [{"name": f"L{i:02}", "entityCounts": {"LINE": 1}, "textSamples": []} for i in range(30)]
+    room = len(MODULE.system_prompt) + 400
+    tasks = MODULE.prepare(FakeContext(layers=many, role_limits=RoleLimits(max_prompt_tokens=room)), DOC)
+    assert len(tasks) > 1 and [t.target_key for t in tasks][:2] == ["layers#1", "layers#2"]
+    assert [n for t in tasks for n in t.private["layers"]] == [x["name"] for x in many]
+    assert all(len(t.parts[0].text) + len(MODULE.system_prompt) <= room for t in tasks)
+
+
+def test_exact_fit_stays_in_one_task():
+    """줄바꿈은 줄 사이에만 센다. 한도에 딱 맞으면 한 작업이다(PR 11A 버그 검토 8번)"""
+    lines = MODULE.prepare(FakeContext(layers=[PIPE, DRAIN]), DOC)[0].parts[0].text
+    room = len(MODULE.system_prompt) + len(lines)
+    assert len(MODULE.prepare(FakeContext(layers=[PIPE, DRAIN], role_limits=RoleLimits(max_prompt_tokens=room)), DOC)) == 1
+
+
+def test_long_samples_are_cut_and_still_count_as_evidence():
+    """레이어 하나가 입력 한도를 넘지 않게 보내는 예시만 자른다. G2는 원래 예시와 비교한다(버그 검토 7번)"""
+    big = {"name": "메모", "entityCounts": {"MTEXT": 1}, "textSamples": ["가" * 100_000]}
+    task, = MODULE.prepare(FakeContext(layers=[big]), DOC)
+    assert len(task.parts[0].text) + len(MODULE.system_prompt) <= RoleLimits().max_prompt_tokens
+    r, = harness.run_task(MODULE, task, FakeProvider([ok(layer("메모", "ANNOTATION", "가" * 50))]))
+    assert r.status == "PENDING"
+    tiny = RoleLimits(max_prompt_tokens=len(MODULE.system_prompt) + 10)
+    assert MODULE.prepare(FakeContext(layers=[big], role_limits=tiny), DOC) == []   # 잘라도 넘으면 보내지 않는다
+
+
+def test_layer_count_per_task_is_capped_for_output_limit():
+    """응답이 출력 한도를 넘지 않게 작업 하나의 레이어 수를 묶는다(버그 검토 9번)"""
+    many = [{"name": f"L{i:04}", "entityCounts": {"LINE": 1}, "textSamples": []} for i in range(1000)]
+    tasks = MODULE.prepare(FakeContext(layers=many), DOC)
+    assert len(tasks) == 34 and max(len(t.private["layers"]) for t in tasks) == 30
+
+
+def test_pipe_tag_with_attribute_definitions_only_passes_g3():
+    """한신대 DVM_PIPE_MARK처럼 태그가 블록 속성 정의로만 있는 레이어(실제 호출에서 발견)"""
+    mark = {"name": "DVM_PIPE_MARK", "entityCounts": {"LWPOLYLINE": 77, "INSERT": 77, "ATTDEF": 2}, "textSamples": []}
+    r = run([ok(layer("DVM_PIPE_MARK", "PIPE_TAG"))], layers=(mark,))
+    assert r["DVM_PIPE_MARK"].status == "PENDING"
+
+
+def test_provider_exception_is_logged_with_type(caplog):
+    task, = MODULE.prepare(FakeContext(layers=[DRAIN]), DOC)
+    r, = harness.run_task(MODULE, task, FakeProvider([RuntimeError("Error code: 400 형식")]))
+    assert r.hold_code == "AI_NO_RESPONSE"
+    assert "L1 layers#1 호출 실패 RuntimeError: Error code: 400 형식" in caplog.text
