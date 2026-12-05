@@ -115,7 +115,8 @@ def handle_analysis(db, storage, job: dict) -> None:
             sha = hashlib.file_digest(f, "sha256").hexdigest()
         log.info("analysis %s 원본 SHA-256 %d바이트 %.1f ms", job["id"], src.stat().st_size,
                  (time.perf_counter() - started) * 1000)
-        plan = ai_plan(job["ai_enabled"])
+        # 역할을 확정한 새 분석(layerRoles 있음)은 담당자가 이미 정했으니 L1 후보를 다시 만들지 않는다
+        plan = ai_plan(job["ai_enabled"] and not (job["input_json"] or {}).get("layerRoles"))
         ai_config = {"aiEnabled": job["ai_enabled"]}
         if plan:                        # 실제로 돌릴 때만 모델과 프롬프트 판을 적어 재사용 키에 넣는다
             module, routing = plan
