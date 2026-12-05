@@ -5,7 +5,7 @@ import ezdxf
 import pytest
 
 from worker import jobs
-from worker.cad import layer_summary, to_dxf
+from worker.cad import layer_summary, read_dxf, to_dxf
 from worker.export import skeleton
 from worker.export.shd_archive import read_shd, write_shd
 from worker.export.shd_tree import build_tree
@@ -33,7 +33,7 @@ def by_name(layers):
 
 
 def test_layer_summary_counts_entities_and_samples_text(dxf):
-    layers = by_name(layer_summary(dxf))
+    layers = by_name(layer_summary(read_dxf(dxf)))
     assert layers["DVM_PIPE"]["entityCounts"] == {"LWPOLYLINE": 2, "TEXT": 2}
     assert layers["DVM_PIPE"]["textSamples"] == ["RNW0721C2S"]
     assert layers["ROOM"]["entityCounts"] == {"MTEXT": 12}
@@ -83,8 +83,9 @@ class FakeDb:
         self.calls.append(("record_source", analysis_id, attempt, sha256))
         return True
 
-    def finish_analysis(self, analysis_id, attempt, layers, system_key, snapshot):
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, system_key, snapshot):
         self.calls.append(("finish_analysis", analysis_id, layers, system_key, snapshot))
+        self.suggested = suggested
         return True
 
     def finish_export(self, export_id, object_key, sha256, module_version):
@@ -121,6 +122,43 @@ def test_analysis_job_saves_layers_and_fixed_system(dxf):
     assert (name, analysis_id, system_key) == ("finish_analysis", "a1", "SKELETON-1")
     assert snapshot == skeleton.SNAPSHOT
     assert "DVM_PIPE" in by_name(layers)
+    assert db.suggested is None             # 층 표기가 없는 도면
+
+
+def test_analysis_job_saves_floor_count_suggestion(tmp_path):
+    doc = ezdxf.new()
+    for text in ("1층 평면도", "2층 평면도", "RF"):
+        doc.modelspace().add_text(text)
+    doc.saveas(tmp_path / "floors.dxf")
+    db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.dxf"})
+    jobs.run_once(db, FakeStorage(tmp_path / "floors.dxf"))
+    assert db.calls[-1][0] == "finish_analysis"
+    assert db.suggested == {"floorCount": {"value": 2, "evidenceText": "1층, 2층, RF"}}
+
+
+def test_floor_count_error_does_not_fail_analysis(dxf, monkeypatch, caplog):
+    def broken(doc):
+        raise TypeError("층 수 버그")
+    monkeypatch.setattr(jobs, "floor_count_candidate", broken)
+    db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.dxf"})
+    jobs.run_once(db, FakeStorage(dxf))
+    assert [c[0] for c in db.calls] == ["record_source", "finish_analysis"]
+    assert db.suggested is None
+    assert "층 수 후보 실패" in caplog.text and "TypeError" in caplog.text
+
+
+def test_dwg_conversion_failure_then_dxf_of_same_revision_succeeds(dxf, tmp_path, monkeypatch):
+    """T02 워커 부분: DWG 변환 실패는 바로 FAILED(DXF 안내 코드). 같은 개정본 DXF로 낸 새 분석은 끝까지 간다"""
+    import subprocess
+    dwg = tmp_path / "input.dwg"
+    dwg.write_bytes(b"AC1032")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 1, "", "변환 실패"))
+    db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.dwg"})
+    jobs.run_once(db, FakeStorage(dwg))
+    assert db.calls[-1] == ("fail_analysis", "a1", 1, "DWG_CONVERSION_FAILED")
+    db = FakeDb(analysis={"id": "a2", "object_key": "projects/p/uploads/u.dxf"})
+    jobs.run_once(db, FakeStorage(dxf))
+    assert db.calls[-1][:2] == ("finish_analysis", "a2")
 
 
 def test_analysis_job_failure_releases_lease():
@@ -163,7 +201,7 @@ def test_layer_names_merge_case_insensitively_and_drop_nul(tmp_path):
     msp.add_text("RNW\x000721", dxfattribs={"layer": "pipe"})
     path = tmp_path / "case.dxf"
     doc.saveas(path)
-    layers = [l for l in layer_summary(path) if l["name"].casefold() == "pipe"]
+    layers = [l for l in layer_summary(read_dxf(path)) if l["name"].casefold() == "pipe"]
     assert layers == [{"name": "Pipe", "entityCounts": {"LINE": 1, "TEXT": 1}, "textSamples": ["RNW0721"]}]
 
 
@@ -171,7 +209,7 @@ def test_unreadable_dxf_falls_back_to_recover(dxf, monkeypatch):
     def not_dxf(path):
         raise OSError("DXF 구조를 알아보지 못함")
     monkeypatch.setattr(ezdxf, "readfile", not_dxf)
-    assert "DVM_PIPE" in by_name(layer_summary(dxf))
+    assert "DVM_PIPE" in by_name(layer_summary(read_dxf(dxf)))
 
 
 def test_dwg_conversion_timeout_uses_conversion_code(tmp_path, monkeypatch):

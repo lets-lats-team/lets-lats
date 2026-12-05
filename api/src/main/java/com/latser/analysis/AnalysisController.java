@@ -145,9 +145,11 @@ class AnalysisController {
         List<SystemSummary> systems = analyses.systems(analysisId).stream()
                 .map(sys -> summarize(sys.systemKey(), json.readTree(sys.graphJson()).path("root")))
                 .toList();
+        SuggestedInputs suggested = row.suggestedInputsJson() == null ? null
+                : json.readValue(row.suggestedInputsJson(), SuggestedInputs.class);
         return new AnalysisView(row.id(), row.projectId(), row.state(), row.stage(), row.errorCode(), row.attemptNo(),
                 MAX_ATTEMPTS, row.reviewVersion(), row.compareVersion(), json.readValue(row.inputJson(), AnalysisInput.class),
-                layers, null, systems, List.of(), null, null);
+                layers, suggested, systems, List.of(), null, null);
     }
 
     private static final TypeReference<Map<String, Integer>> COUNTS = new TypeReference<>() {

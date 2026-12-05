@@ -18,8 +18,8 @@ public record SuggestedInputs(
     }
 
     public record FloorCountSuggestion(
-            @Schema(example = "4") int value,
-            @Schema(description = "근거 문구", example = "1F, 2F, 3F, R") String evidenceText,
+            @Schema(description = "도면 글자에서 찾은 지상 층의 개수. 지하와 옥상은 세지 않는다", example = "3") int value,
+            @Schema(description = "근거 문구. 찾은 층 표기를 지하, 지상, 옥상 순서로 잇는다", example = "1F, 2F, 3F, RF") String evidenceText,
             @Schema(example = Examples.SOURCE_REF_ID) @Nullable UUID sourceRefId) {
     }
 }

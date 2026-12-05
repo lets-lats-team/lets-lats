@@ -135,6 +135,8 @@ def main() -> None:
             f"고정 계통 요약 {system}")
     print(f"REVIEW: 레이어 {len(layers)}개, 계통 {system['systemKey']} "
           f"(실내기 {system['indoorUnitCount']}대, 구간 {system['segmentCount']}개)")
+    # 합성 DXF에는 층 표기가 없어 null이 정상이다. 시연 DWG의 값은 사람이 확인한다
+    print("층 수 제안:", (view.get("suggestedInputs") or {}).get("floorCount"))
 
     t2 = time.monotonic()
     export = call("POST", f"/api/analyses/{analysis}/exports", {

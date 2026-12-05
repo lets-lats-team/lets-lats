@@ -1,6 +1,7 @@
 package com.latser;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -126,7 +127,19 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.systems[0].pendingCount").value(0))
                 .andExpect(jsonPath("$.systems[0].heldCount").value(0))
                 .andExpect(jsonPath("$.systems[0].shdRequiredUnconfirmedCount").value(0))
-                .andExpect(jsonPath("$.reviewItems").isEmpty());
+                .andExpect(jsonPath("$.reviewItems").isEmpty())
+                .andExpect(jsonPath("$.suggestedInputs").value(nullValue()));
+
+        // 워커가 층 수 후보를 남긴 분석(D-060). sourceRefId와 공사 방식 제안은 아직 없다
+        jdbc.update("""
+                UPDATE analysis SET suggested_inputs_json = '{"floorCount": {"value": 3, "evidenceText": "1층, 2층, 3층, 지붕층"}}'
+                WHERE id = ?""", aid);
+        mvc.perform(get("/api/analyses/" + analysisId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.suggestedInputs.floorCount.value").value(3))
+                .andExpect(jsonPath("$.suggestedInputs.floorCount.evidenceText").value("1층, 2층, 3층, 지붕층"))
+                .andExpect(jsonPath("$.suggestedInputs.floorCount.sourceRefId").value(nullValue()))
+                .andExpect(jsonPath("$.suggestedInputs.pipingMode").value(nullValue()));
 
         String exportRequest = """
                 {"format": "SHD", "systemKey": "SKELETON-1", "reviewVersion": 0, "targetVersion": "1.9.14.0", "requestId": "%s"}"""

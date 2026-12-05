@@ -31,7 +31,7 @@ def to_dxf(src: Path, workdir: Path) -> Path:
     return out
 
 
-def _read(path: Path):
+def read_dxf(path: Path):
     try:
         return ezdxf.readfile(path)
     except Exception:  # noqa: BLE001 - 일반 판독기가 형식을 못 알아봐도 복구 판독기는 여는 도면이 있다
@@ -47,11 +47,10 @@ def _clean(text: str) -> str:
     return text.replace("\x00", "").strip()
 
 
-def layer_summary(path: Path) -> list[dict]:
+def layer_summary(doc) -> list[dict]:
     """레이어마다 개체 종류별 수와 글자 예시. 레이어 표에만 있고 개체가 없는 레이어도 넣는다.
 
-    DXF 레이어 이름은 대소문자를 가리지 않으므로 한 레이어로 모으고 표시는 레이어 표의 표기를 쓴다."""
-    doc = _read(path)
+    DXF 레이어 이름은 대소문자를 가리지 않으므로 한 레이어로 모으고 표시는 레이어 표의 표기를 쓴다. doc은 read_dxf가 연 문서다."""
     names: dict[str, str] = {}
     counts: dict[str, dict[str, int]] = {}
     texts: dict[str, list[str]] = {}

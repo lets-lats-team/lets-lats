@@ -107,7 +107,7 @@ def queued(raw, input_json=None, sha256=None, ai_enabled=False, ext="dxf"):
 
 def row(raw, analysis):
     return raw.execute("""SELECT state, stage, error_code, attempt_no, lease_until, lease_until - now() AS lease_left,
-                                 finished_at, parser_version, ai_config_json, reuse_key FROM analysis WHERE id = %s""",
+                                 finished_at, parser_version, ai_config_json, reuse_key, suggested_inputs_json FROM analysis WHERE id = %s""",
                        (analysis,)).fetchone()
 
 
@@ -165,7 +165,8 @@ def test_stale_run_writes_nothing(db, raw, dxf):
     before = row(raw, analysis)
 
     assert db.record_source(analysis, 1, document, "ab" * 32, "p", {"aiEnabled": False}, "k") is False
-    assert db.finish_analysis(analysis, 1, [{"name": "L", "entityCounts": {}, "textSamples": []}], "S-1", {}) is False
+    assert db.finish_analysis(analysis, 1, [{"name": "L", "entityCounts": {}, "textSamples": []}],
+                              {"floorCount": {"value": 9, "evidenceText": "9F"}}, "S-1", {}) is False
     assert db.fail_analysis(analysis, 1, "DXF_READ_FAILED") is False
     assert db.release_analysis(analysis, 1, "WORKER_ERROR") is False
     after = row(raw, analysis)
@@ -193,6 +194,22 @@ def test_worker_error_releases_lease_and_next_attempt_clears_error(db, raw, dxf)
     r = row(raw, analysis)
     assert (r["state"], r["error_code"], r["attempt_no"], r["lease_until"]) == ("REVIEW", None, 2, None)
     assert r["finished_at"] is not None
+
+
+def test_suggested_inputs_stored_as_jsonb_or_sql_null(db, raw, dxf, tmp_path):
+    """제안이 없으면 JSON null이 아니라 SQL NULL이다. A04가 칸 NULL을 suggestedInputs null로 읽는다"""
+    empty, _ = queued(raw)
+    jobs.run_once(db, Storage(dxf))
+    doc = ezdxf.new()
+    for text in ("1F", "2F"):
+        doc.modelspace().add_text(text)
+    doc.saveas(tmp_path / "floors.dxf")
+    floors, _ = queued(raw)
+    jobs.run_once(db, Storage(tmp_path / "floors.dxf"))
+    read = "SELECT state, suggested_inputs_json IS NULL AS sql_null, suggested_inputs_json AS s FROM analysis WHERE id = %s"
+    assert raw.execute(read, (empty,)).fetchone() == {"state": "REVIEW", "sql_null": True, "s": None}
+    assert raw.execute(read, (floors,)).fetchone() == {
+        "state": "REVIEW", "sql_null": False, "s": {"floorCount": {"value": 2, "evidenceText": "1F, 2F"}}}
 
 
 def test_job_error_fails_at_once(db, raw, tmp_path):
