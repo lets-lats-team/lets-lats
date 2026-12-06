@@ -20,7 +20,7 @@ from worker.roles.l1_layer.module import MODULE
 
 DOC = DocumentRef(id=uuid4(), role="DRAWING", file_name="d.dwg", extension="dwg")
 DRAIN = {"name": "드레인", "entityCounts": {"LINE": 4}, "textSamples": []}
-OK = {"task": "LAYER_ROLE", "layers": [{"name": "드레인", "role": "DRAIN_PIPE", "evidence": []}]}
+OK = {"task": "LAYER_ROLE", "layers": [{"name": "드레인", "role": "DRAIN_PIPE", "evidence": [], "sure": True, "reason": "시험 이유"}]}
 PRICES = {"fake": (0.10, 0.50)}
 
 
@@ -207,10 +207,10 @@ def test_adapter_usage_reaches_call_meta_through_harness():
 
 def test_routing_config_for_l1(monkeypatch):
     routing = Routing()
-    assert routing.limits("L1") == RoleLimits(timeout_s=26, max_tokens=4096, max_prompt_tokens=100_000)
+    assert routing.limits("L1") == RoleLimits(timeout_s=46, max_tokens=8192, max_prompt_tokens=100_000)
     assert (routing.primary("L1"), routing.model("luna"), routing.config["roles"]["L1"]["verifier"]) == ("luna", "gpt-6-luna", None)
     p = routing.provider("L1")
-    assert (type(p), p.name, p.max_tokens, p._client) == (LunaProvider, "gpt-6-luna", 4096, None)   # SDK는 아직 없다
+    assert (type(p), p.name, p.max_tokens, p._client) == (LunaProvider, "gpt-6-luna", 8192, None)   # SDK는 아직 없다
     assert type(routing.provider("L1", "haiku")) is HaikuProvider
     assert p.effort == "medium"                                 # L1은 medium으로 부른다(D-069)
     b = routing.budget()
@@ -229,7 +229,7 @@ def test_routing_passes_role_effort_to_provider():
     routing = Routing(config)
     assert routing.provider("L1").effort == "medium"
     assert routing.provider("L1", "haiku").effort == "medium"
-    assert routing.limits("L1") == RoleLimits(timeout_s=26, max_tokens=4096, max_prompt_tokens=100_000)
+    assert routing.limits("L1") == RoleLimits(timeout_s=46, max_tokens=8192, max_prompt_tokens=100_000)
 
 
 # ---------- 실제 호출 스크립트의 채점 (모델 없이) ----------
@@ -247,9 +247,9 @@ def test_l1_eval_scores_pending_matches_only(tmp_path, capsys):
     (tmp_path / "a.json").write_text(json.dumps({"PIPE": "REFRIGERANT_PIPE", "DRAIN": "DRAIN_PIPE", "ARCH": "ARCH_BACKGROUND"}),
                                      encoding="utf-8")
     reply = {"task": "LAYER_ROLE", "layers": [
-        {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": []},
-        {"name": "DRAIN", "role": "GAS", "evidence": []},              # HELD는 틀림
-        {"name": "0", "role": "UNKNOWN", "evidence": []}]}               # 입력에 없는 이름(0번은 개체가 없어 안 보냄)
+        {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": [], "sure": True, "reason": "시험 이유"},
+        {"name": "DRAIN", "role": "GAS", "evidence": [], "sure": True, "reason": "시험 이유"},              # HELD는 틀림
+        {"name": "0", "role": "UNKNOWN", "evidence": [], "sure": True, "reason": "시험 이유"}]}               # 입력에 없는 이름(0번은 개체가 없어 안 보냄)
     s = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=Spy([reply], name="gpt-6-luna"))["runs"][0]
     assert (s["coreCorrect"], s["core"], s["correct"], s["total"]) == (1, 2, 1, 3)
     assert (s["calls"], s["tokensIn"], s["holds"], s["taskHolds"]) == (1, 1000, ["AI_OUT_OF_DOMAIN", "없음"], [])
@@ -278,7 +278,7 @@ def test_l1_eval_shows_task_level_holds(tmp_path, capsys):
 
 
 def test_l1_eval_smoke_needs_pending_and_tokens(tmp_path):
-    pipe = {"task": "LAYER_ROLE", "layers": [{"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": []}]}
+    pipe = {"task": "LAYER_ROLE", "layers": [{"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": [], "sure": True, "reason": "시험 이유"}]}
     assert eval_once(tmp_path, Spy([pipe], name="gpt-6-luna"))[1] is True
     assert eval_once(tmp_path, FakeProvider([pipe], name="gpt-6-luna"))[1] is False       # 토큰 기록 없음
     s, ok = eval_once(tmp_path, Spy([{"task": "LAYER_ROLE", "layers": []}], name="gpt-6-luna"))
@@ -303,18 +303,19 @@ def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatc
                                      encoding="utf-8")
 
     def reply(dia_role):
+        extra = {"sure": True, "reason": "시험 이유"}
         return {"task": "LAYER_ROLE", "layers": [
-            {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": []},
-            {"name": "PIPE_DIA", "role": dia_role, "evidence": []},
-            {"name": "ROOM", "role": "ROOM_NAME", "evidence": ["비밀실명"]}]}
+            {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": [], **extra},
+            {"name": "PIPE_DIA", "role": dia_role, "evidence": [], **extra},
+            {"name": "ROOM", "role": "ROOM_NAME", "evidence": ["비밀실명"], **extra}]}
     out = tmp_path / "r.json"
     provider = Spy([reply("UNKNOWN"), reply("REFRIGERANT_PIPE")], name="gpt-6-luna")
     r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--runs", "2", "--exclude-suffix", "_DIA",
-                      "--prompt", "l1-v2", "--effort", "medium", "--out", str(out)], provider=provider)
+                      "--effort", "medium", "--out", str(out)], provider=provider)
     assert r["correct"] == {"mean": 2.5, "min": 2, "max": 3, "values": [3, 2]}
     assert r["meanLatencyMs"] == round(sum(x["latencyMs"] for x in r["runs"]) / 2) and all(
         x["meanLatencyMs"] == round(x["latencyMs"] / x["calls"]) for x in r["runs"])
-    assert r["subtotal"]["values"] == [2, 2] and (r["provider"], r["prompt"], r["effort"], r["attrib"]) == ("luna", "l1-v2", "medium", True)
+    assert r["subtotal"]["values"] == [2, 2] and (r["provider"], r["prompt"], r["effort"], r["attrib"]) == ("luna", "l1-v3", "medium", True)
     text = out.read_text(encoding="utf-8")
     assert json.loads(text)["correct"]["mean"] == 2.5 and "비밀실명" not in text
     # --effort는 설정을 바꿔 실제 어댑터 생성까지 간다. off는 설정의 effort를 지운다
@@ -322,11 +323,12 @@ def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatc
     monkeypatch.setattr(l1_eval.Routing, "provider", lambda self, role, name=None: made.append(
         (name, self.config["roles"][role].get("effort"))) or Spy([reply("UNKNOWN")], name="gpt-6-luna"))
     for effort in ("low", "off"):
-        l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--provider", "haiku", "--effort", effort,
-                      "--max-tokens", "16000"])
+        r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--provider", "haiku", "--effort", effort,
+                          "--max-tokens", "16000"])
+        assert (r["prompt"], r["runs"][0]["calls"], r["correct"]["values"]) == ("l1-v3", 1, [3])    # 형식 재요청 없이 v3 응답을 채점
     assert made == [("haiku", "low"), ("haiku", None)]
     # 12종 밖 역할 값은 남기지 않고, 모델이 빠뜨린 레이어는 틀림이지만 보류로 세지 않는다
-    leak = {"task": "LAYER_ROLE", "layers": [{"name": "PIPE", "role": "비밀역할", "evidence": []}]}
+    leak = {"task": "LAYER_ROLE", "layers": [{"name": "PIPE", "role": "비밀역할", "evidence": [], "sure": True, "reason": "시험 이유"}]}
     r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=Spy([leak], name="gpt-6-luna"))["runs"][0]
     assert [x["role"] for x in r["rows"]] == ["(범위 밖)", None, None] and r["heldCount"] == 1 and r["correct"] == 0
     # 잘못된 인자, 생각 켠 Haiku에 출력 한도를 안 준 경우는 호출 전에 멈춘다
@@ -339,3 +341,15 @@ def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatc
     r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--no-attrib"],
                      provider=Spy([reply("UNKNOWN")], name="gpt-6-luna"))
     assert [x["status"] for x in r["runs"][0]["rows"] if x["name"] == "ROOM"] == ["AI_NO_EVIDENCE"] and r["attrib"] is False
+    # l1-v3: sure는 남기고 판단 이유는 남기지 않는다. 확인 필요는 모름(sure=false)과 보류(ROOM, G2)다
+    v3 = {"task": "LAYER_ROLE", "layers": [
+        {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": [], "sure": True, "reason": "이름과 선"},
+        {"name": "PIPE_DIA", "role": "REFRIGERANT_PIPE", "evidence": [], "sure": False, "reason": "비밀이유"},
+        {"name": "ROOM", "role": "ROOM_NAME", "evidence": ["없는 글자"], "sure": True, "reason": "비밀이유"}]}
+    r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--out", str(out)], provider=Spy([v3], name="gpt-6-luna"))
+    assert [x["sure"] for x in r["runs"][0]["rows"]] == [True, False, True] and r["prompt"] == "l1-v3"
+    assert [x["aiStatus"] for x in r["runs"][0]["rows"]] == ["SURE", "UNSURE", "HELD"]
+    assert r["runs"][0]["flagged"] == {"count": 2, "wrong": 2, "flaggedWrong": 2, "right": 1, "flaggedRight": 0}
+    # 규칙 4는 보류를 빼고 모름만 센다. 검사를 통과한 2개 중 틀린 PIPE_DIA 1개가 모름이다
+    assert r["runs"][0]["unsure"] == {"count": 1, "wrong": 1, "unsureWrong": 1, "right": 1, "unsureRight": 0}
+    assert "비밀이유" not in out.read_text(encoding="utf-8")

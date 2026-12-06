@@ -325,12 +325,12 @@ def test_claim_returns_file_name_and_lease_can_be_extended_only_by_owner(db, raw
 
 
 def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monkeypatch):
-    """PENDING 후보만 drawing_layer.ai_candidates에 jsonb로 들어가고 role은 담당자가 정하기 전까지 NULL이다(G7)"""
+    """L1 후보가 판단 상태, 이유와 함께 drawing_layer.ai_candidates에 jsonb로 들어가고 role은 담당자가 정하기 전까지 NULL이다(G7)"""
     from worker.gateway.providers.fake import FakeProvider
     from worker.gateway.routing import Routing
 
     monkeypatch.setenv("OPENAI_API_KEY", "시험값")
-    provider = FakeProvider([{"task": "LAYER_ROLE", "layers": [{"name": "공조배관", "role": "REFRIGERANT_PIPE", "evidence": []}]}],
+    provider = FakeProvider([{"task": "LAYER_ROLE", "layers": [{"name": "공조배관", "role": "REFRIGERANT_PIPE", "evidence": [], "sure": True, "reason": "시험 이유"}]}],
                             name="gpt-6-luna")
     monkeypatch.setattr(Routing, "provider", lambda self, role, name=None: provider)
     analysis, _ = queued(raw, ai_enabled=True)
@@ -339,6 +339,7 @@ def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monke
         "SELECT layer_name, role, ai_candidates FROM drawing_layer WHERE analysis_id = %s", (analysis,))}
     assert layers == {
         "0": (None, None), "Defpoints": (None, None),          # 개체가 없어 보내지 않은 레이어는 SQL NULL
-        "공조배관": (None, {"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "model": "gpt-6-luna", "promptVersion": "l1-v2"})}
-    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v2",
+        "공조배관": (None, {"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "status": "SURE", "reason": "시험 이유",
+                         "holdCode": None, "model": "gpt-6-luna", "promptVersion": "l1-v3"})}
+    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v3",
                                                                               "effort": "medium"}}

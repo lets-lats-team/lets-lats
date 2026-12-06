@@ -37,12 +37,16 @@ def score(answers: dict[str, str], results, log=()) -> dict:
              "tokensOut": sum(x[3] for x in log)}      # 예산의 호출 기록. 후보 0건 응답의 호출도 들어 있다
     for name, answer in answers.items():
         r = got.get(name)
-        role = next(iter(r.candidates.values())).value["role"] if r and r.candidates else None
+        value = next(iter(r.candidates.values())).value if r and r.candidates else {}
+        role = value.get("role")
         if role is not None and role not in LAYER_ROLES:
             role = OUT_OF_RANGE                       # 12종 밖 값은 도면 글자일 수 있어 남기지 않는다
         status = "없음" if r is None else (r.hold_code or r.status)
-        rows.append({"name": name, "answer": answer, "role": role, "status": status,
-                     "ok": status == "PENDING" and role == answer})
+        # 판단 이유(reason)는 도면 글자를 옮길 수 있어 남기지 않는다. sure는 l1-v3부터 있다
+        # aiStatus는 A04 aiCandidate.status와 같은 뜻(SURE, UNSURE, HELD). status는 검사 결과(PENDING이나 보류 코드)
+        ai_status = None if r is None else "HELD" if r.status == "HELD" else "UNSURE" if value.get("sure") is False else "SURE"
+        rows.append({"name": name, "answer": answer, "role": role, "status": status, "sure": value.get("sure"),
+                     "aiStatus": ai_status, "ok": status == "PENDING" and role == answer})
     core = [x for x in rows if x["answer"] in CORE]
     return {**calls, "rows": rows, "total": len(rows), "correct": sum(x["ok"] for x in rows),
             "core": len(core), "coreCorrect": sum(x["ok"] for x in core),
@@ -67,6 +71,16 @@ def run_once(module, args, answers, layers, routing, provider) -> dict:
     s["maxLatencyMs"] = max((x[1] for x in budget.log), default=0)
     s["meanLatencyMs"] = round(s["latencyMs"] / s["calls"]) if s["calls"] else 0
     s["heldCount"] = sum(x["status"] not in ("PENDING", "없음") for x in s["rows"])   # 모델이 빠뜨린 레이어는 보류가 아니다
+    # 화면의 확인 필요(모름 또는 보류)가 틀린 답에 얼마나 붙는지. 채택 규칙 4는 아래 unsure로 본다
+    flag = [x for x in s["rows"] if x["aiStatus"] in ("UNSURE", "HELD")]
+    wrong = sum(not x["ok"] for x in s["rows"])
+    s["flagged"] = {"count": len(flag), "wrong": wrong, "flaggedWrong": sum(not x["ok"] for x in flag),
+                    "right": s["correct"], "flaggedRight": sum(x["ok"] for x in flag)}
+    # 규칙 4는 모름(UNSURE)만 본다. 검사를 통과한 후보 안에서 틀린 답과 맞은 답의 모름 비율을 비교한다
+    passed = [x for x in s["rows"] if x["status"] == "PENDING"]
+    s["unsure"] = {"count": sum(x["aiStatus"] == "UNSURE" for x in passed),
+                   "wrong": sum(not x["ok"] for x in passed), "unsureWrong": sum(not x["ok"] and x["aiStatus"] == "UNSURE" for x in passed),
+                   "right": sum(x["ok"] for x in passed), "unsureRight": sum(x["ok"] and x["aiStatus"] == "UNSURE" for x in passed)}
     if args.exclude_suffix:
         kept = [x for x in s["rows"] if not x["name"].endswith(args.exclude_suffix)]
         s["subtotal"] = {"excludeSuffix": args.exclude_suffix, "total": len(kept), "correct": sum(x["ok"] for x in kept)}
@@ -118,6 +132,10 @@ def main(argv=None, provider=None) -> dict:
                 print(f"{'O' if x['ok'] else 'X'} {x['name']:24} 정답 {x['answer']:17} 후보 {x['role'] or '-':17} {x['status']}")
         print(f"[{i}/{args.runs}] 프롬프트 {module.prompt_version}, 호출 {s['calls']}회, 최대 지연 {s['maxLatencyMs']} ms, "
               f"토큰 {s['tokensIn']}/{s['tokensOut']}, 비용 ${s['usd']:.5f}, 보류 {s['heldCount']}")
+        f = s["flagged"]
+        u = s["unsure"]
+        print(f"확인 필요 {f['count']}개: 틀린 답 {f['flaggedWrong']}/{f['wrong']}, 맞은 답 {f['flaggedRight']}/{f['right']}. "
+              f"모름 {u['count']}개: 통과한 틀린 답 {u['unsureWrong']}/{u['wrong']}, 맞은 답 {u['unsureRight']}/{u['right']}")
         print(f"핵심 정확도 {s['coreCorrect']}/{s['core']}, 전체 정확도 {s['correct']}/{s['total']}"
               + (f", {args.exclude_suffix} 뺀 소계 {s['subtotal']['correct']}/{s['subtotal']['total']}" if args.exclude_suffix else ""))
         for key, hold in s["taskHolds"]:

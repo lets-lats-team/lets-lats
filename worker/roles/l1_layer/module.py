@@ -2,7 +2,7 @@
 
 입력        RoleContext.layer_summary()의 레이어마다 name, entityCounts, textSamples를 JSON 한 줄로 보낸다.
             개체가 없는 레이어(레이어 표에만 있는 것)는 보내지 않는다. 블록 이름 목록은 시연 뒤에 더한다.
-응답        LAYER_ROLE 하나: 레이어마다 name, role(12종 코드), evidence(글자 예시 원문).
+응답        LAYER_ROLE 하나: 레이어마다 name, role(12종 코드), evidence(글자 예시 원문), sure(판단 확신), reason(판단 이유 한 문장).
             role은 스키마 enum으로 막지 않는다. 13번째 역할 하나가 응답 전체의 형식 오류(G1)가 되면 다른 레이어 후보까지 잃는다.
 postprocess 입력에 없는 이름은 버린다. G2(근거), G3(12종, 역할에 맞는 개체)는 checks.py. 둘 다 걸리면 AI_NO_EVIDENCE(HOLD_PRIORITY).
 prepare     시스템 프롬프트와 합친 크기가 max_prompt_tokens를 넘으면 레이어를 앞에서부터 나눠 작업을 여러 개 만든다.
@@ -17,9 +17,10 @@ from ..contract import CONTRACT_VERSION, AITask, Candidate, DocumentRef, Evidenc
 from . import checks
 
 HERE = Path(__file__).resolve().parent
-PROMPT_VERSION = "l1-v2"
+PROMPT_VERSION = "l1-v3"
 SAMPLE_CHARS = 200          # 글자 예시 하나를 보낼 때 최대 글자 수
-# 응답은 레이어마다 이름, 역할, 근거를 쓰므로 출력 한도(4096토큰) 안에 들도록 작업 하나에 넣는 레이어 수를 묶는다.
+REASON_CHARS = 80           # 판단 이유는 화면 한 줄로 보인다. 프롬프트는 40자를 요구하고 넘치면 여기서 자른다
+# 응답은 레이어마다 이름, 역할, 근거, 확신, 이유를 쓰므로 출력 한도(8192토큰, 추론 포함) 안에 들도록 작업 하나에 넣는 레이어 수를 묶는다.
 # shortcut: 레이어 하나의 응답을 평균 60토큰 안팎으로 어림한 값이다. 실제 호출 기록의 출력 토큰으로 다시 정한다
 MAX_LAYERS = 30
 
@@ -70,9 +71,16 @@ class L1LayerModule:
                 continue
             role = normalize_text(item["role"])
             hold = checks.evidence_hold(item["evidence"], layer) or checks.role_hold(role, layer)
-            out.append(Candidate(value={"name": layer["name"], "role": role, "evidenceSamples": item["evidence"]},
-                                 raw=item, evidence=[task.source], hold_code=hold))
+            value = {"name": layer["name"], "role": role, "evidenceSamples": item["evidence"], "sure": item["sure"]}
+            # 판단 이유는 value에 넣지 않는다. 교차 확인(G5)이 value를 비교하므로 표현만 다른 이유가 불일치가 된다. reason()으로 raw에서 읽는다
+            out.append(Candidate(value=value, raw=item, evidence=[task.source], hold_code=hold))
         return out
+
+    @staticmethod
+    def reason(raw: dict) -> str | None:
+        """표시용 판단 이유. 공백을 정리하고 REASON_CHARS에서 자른다. G2 근거 검사 대상이 아니다. 비었으면 None"""
+        text = " ".join(str(raw.get("reason") or "").split())[:REASON_CHARS]
+        return text or None
 
     def pair_key(self, candidate: Candidate) -> str:
         return candidate.value["name"]

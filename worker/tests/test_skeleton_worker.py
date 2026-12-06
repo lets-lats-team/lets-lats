@@ -320,8 +320,8 @@ def test_dwg_conversion_timeout_uses_conversion_code(tmp_path, monkeypatch):
 AI_JOB = {"id": "a1", "object_key": "projects/p/uploads/u.dxf", "document_id": uuid.uuid4(), "ai_enabled": True}
 
 
-def unit_label(role="UNIT_LABEL", evidence=("RNW0721C2S",)):
-    return {"task": "LAYER_ROLE", "layers": [{"name": "DVM_PIPE", "role": role, "evidence": list(evidence)}]}
+def unit_label(role="UNIT_LABEL", evidence=("RNW0721C2S",), sure=True, reason="시험 이유"):
+    return {"task": "LAYER_ROLE", "layers": [{"name": "DVM_PIPE", "role": role, "evidence": list(evidence), "sure": sure, "reason": reason}]}
 
 
 @pytest.fixture
@@ -357,23 +357,46 @@ def test_ai_enabled_without_key_skips_l1(dxf, monkeypatch):
     assert (db.ai_config, db.candidates) == ({"aiEnabled": True}, None)   # 돌린 분석과 재사용 키가 다르다
 
 
-def test_ai_enabled_saves_pending_candidates_only(dxf, fake_model):
+def saved(role="UNIT_LABEL", evidence=("RNW0721C2S",), status="SURE", reason="시험 이유", hold=None):
+    return {"DVM_PIPE": {"role": role, "evidenceSamples": list(evidence), "status": status, "reason": reason,
+                         "holdCode": hold, "model": "gpt-6-luna", "promptVersion": "l1-v3"}}
+
+
+def test_ai_enabled_saves_candidates_with_status(dxf, fake_model):
     fake_model.responses = [unit_label()]
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(dxf))
-    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v2", "effort": "medium"}}
-    assert db.candidates == {"DVM_PIPE": {"role": "UNIT_LABEL", "evidenceSamples": ["RNW0721C2S"],
-                                          "model": "gpt-6-luna", "promptVersion": "l1-v2"}}
+    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v3", "effort": "medium"}}
+    assert db.candidates == saved()
     assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     assert "빈 레이어" not in fake_model.requests[0]["parts"][0].text      # 개체가 없는 레이어는 보내지 않는다
 
 
-@pytest.mark.parametrize("response", [unit_label(role="GAS_PIPE"), unit_label(evidence=("없는 글자",))])
-def test_held_candidates_are_not_saved(dxf, fake_model, response):
+@pytest.mark.parametrize("response, expected", [
+    # 모름: 역할은 미리 채울 수 있고 화면이 확인 필요로 보인다. 이유는 공백을 정리하고 80자에서 자른다
+    (unit_label(role="UNKNOWN", sure=False, reason=" 이름이\t숫자 " + "가" * 100),
+     saved(role="UNKNOWN", status="UNSURE", reason=("이름이 숫자 " + "가" * 100)[:80])),
+    # 12종 밖 역할은 보류이고 원래 값은 남기지 않는다
+    (unit_label(role="GAS_PIPE"), saved(role="UNKNOWN", status="HELD", hold="AI_OUT_OF_DOMAIN")),
+    # 근거가 글자 예시에 없으면 보류. 모델이 낸 역할은 남기되 화면이 미리 채우지 않는다(계약 설명)
+    (unit_label(evidence=("없는 글자",)), saved(evidence=("없는 글자",), status="HELD", hold="AI_NO_EVIDENCE")),
+])
+def test_unsure_and_held_candidates_are_saved_with_reason(dxf, fake_model, response, expected):
     fake_model.responses = [response]
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(dxf))
-    assert db.candidates == {} and db.calls[-1][0] == "finish_analysis"
+    assert db.candidates == expected and db.calls[-1][0] == "finish_analysis"
+
+
+def test_same_layer_twice_is_held_without_picking_one(dxf, fake_model):
+    """한 응답에 같은 레이어가 둘이면 순서와 상관없이 역할 UNKNOWN, 이유 없음, HELD다"""
+    two = unit_label()     # 첫 항목은 근거가 맞고 둘째 항목은 근거가 글자 예시에 없다(엔진 보류 코드가 항목마다 다르다)
+    two["layers"].append({**two["layers"][0], "role": "REFRIGERANT_PIPE", "evidence": ["없는 글자"], "reason": "다른 이유"})
+    for response in (two, {**two, "layers": two["layers"][::-1]}):
+        fake_model.responses = [response]
+        db = FakeDb(analysis=AI_JOB)
+        jobs.run_once(db, FakeStorage(dxf))
+        assert db.candidates == saved(role="UNKNOWN", evidence=(), status="HELD", reason=None, hold="AI_OUT_OF_DOMAIN")
 
 
 def test_l1_failure_still_finishes_analysis(dxf, monkeypatch):
