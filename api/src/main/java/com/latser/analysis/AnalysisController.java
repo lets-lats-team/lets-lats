@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -155,7 +156,10 @@ class AnalysisController {
                 layers, suggested, systems, List.of(), null, null);
     }
 
-    /** 워커가 검사(G1~G3)를 통과시킨 L1 후보만 저장한다. 그래도 12종 밖 코드나 다른 모양이 들어 있으면 응답을 깨지 않고 null로 둔다 */
+    /**
+     * 워커가 남긴 L1 후보. 역할과 근거가 12종 밖 코드나 다른 모양이면 응답을 깨지 않고 후보를 null로, 상태와 이유가 다른 모양이면 그 필드만 null로 둔다.
+     * HELD 후보는 역할을 UNKNOWN으로 낸다. 모델이 낸 역할은 DB에만 남긴다(D-072, 역할 칸을 미리 채우는 화면이 검사에 걸린 역할을 채우지 않게).
+     */
     private Layer.AiCandidate aiCandidate(String stored) {
         if (stored == null) {
             return null;
@@ -173,9 +177,25 @@ class AnalysisController {
             }
             texts.add(samples.get(i).asString());
         }
+        AiCandidateStatus status = status(candidate.path("status"));
+        boolean held = status == AiCandidateStatus.HELD;
+        String holdCode = text(candidate.path("holdCode"));
         return Arrays.stream(LayerRole.values()).filter(r -> r.name().equals(role.asString())).findFirst()
-                .map(r -> new Layer.AiCandidate(r, texts))
+                .map(r -> new Layer.AiCandidate(held ? LayerRole.UNKNOWN : r, texts, status, text(candidate.path("reason")),
+                        held && holdCode != null && HOLD_CODES.contains(holdCode) ? holdCode : null))
                 .orElse(null);
+    }
+
+    /** L1 후보에 붙는 보류 코드(G2, G3). 그 밖의 값은 계약에 없어 null로 낸다. Set.of는 null 조회에서 예외를 던지므로 null을 먼저 거른다 */
+    private static final Set<String> HOLD_CODES = Set.of("AI_NO_EVIDENCE", "AI_OUT_OF_DOMAIN");
+
+    private static AiCandidateStatus status(JsonNode node) {
+        String value = text(node);
+        return Arrays.stream(AiCandidateStatus.values()).filter(s -> s.name().equals(value)).findFirst().orElse(null);
+    }
+
+    private static String text(JsonNode node) {
+        return node.isString() ? node.asString() : null;
     }
 
     private static final TypeReference<Map<String, Integer>> COUNTS = new TypeReference<>() {

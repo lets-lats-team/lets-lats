@@ -301,7 +301,7 @@ class OpenApiContractTest {
                 Set.of("drawingId", "documentIds", "scope", "pipingMode"),
                 Set.of("unit", "scale", "floorCount", "floorHeightM", "layerRoles"));
         assertShape("Layer", Set.of("name", "entityCounts", "textSamples"), Set.of("role", "aiCandidate"));
-        assertShape("LayerAiCandidate", Set.of("role", "evidenceSamples"), Set.of());
+        assertShape("LayerAiCandidate", Set.of("role", "evidenceSamples"), Set.of("status", "reason", "holdCode"));
         assertShape("ManualSourceRef", Set.of("kind", "sourceRefId", "documentId", "note"), Set.of("documentId", "measuredAt"));
         assertThat(isNullOnly(prop("ManualSourceRef", "documentId"))).isTrue();
         // S1 실패 코드마다 담당자가 할 일이 계약에 있다(DXF 안내, PR 11)
