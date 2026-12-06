@@ -339,5 +339,6 @@ def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monke
         "SELECT layer_name, role, ai_candidates FROM drawing_layer WHERE analysis_id = %s", (analysis,))}
     assert layers == {
         "0": (None, None), "Defpoints": (None, None),          # 개체가 없어 보내지 않은 레이어는 SQL NULL
-        "공조배관": (None, {"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "model": "gpt-6-luna", "promptVersion": "l1-v1"})}
-    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v1"}}
+        "공조배관": (None, {"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "model": "gpt-6-luna", "promptVersion": "l1-v2"})}
+    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v2",
+                                                                              "effort": "medium"}}

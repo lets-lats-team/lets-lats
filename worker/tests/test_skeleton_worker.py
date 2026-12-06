@@ -361,9 +361,9 @@ def test_ai_enabled_saves_pending_candidates_only(dxf, fake_model):
     fake_model.responses = [unit_label()]
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(dxf))
-    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v1"}}
+    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v2", "effort": "medium"}}
     assert db.candidates == {"DVM_PIPE": {"role": "UNIT_LABEL", "evidenceSamples": ["RNW0721C2S"],
-                                          "model": "gpt-6-luna", "promptVersion": "l1-v1"}}
+                                          "model": "gpt-6-luna", "promptVersion": "l1-v2"}}
     assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     assert "빈 레이어" not in fake_model.requests[0]["parts"][0].text      # 개체가 없는 레이어는 보내지 않는다
 

@@ -27,7 +27,7 @@ def role_hold(role: str, layer: dict) -> str | None:
         return "AI_OUT_OF_DOMAIN"
     if role == "LEGEND_TABLE" and not (texts or counts.get("ACAD_TABLE", 0)):
         return "AI_OUT_OF_DOMAIN"
-    # 배관 태그는 블록 속성(ATTDEF, ATTRIB)으로만 들어 있기도 하다(한신대 DVM_PIPE_MARK). 글자 예시는 TEXT, MTEXT만 모은다
+    # 배관 태그는 블록 속성(ATTDEF, ATTRIB)으로만 들어 있기도 하다(한신대 DVM_PIPE_MARK). 숨김 속성만 있거나 값이 비면 글자 예시가 없다
     if role in TEXT_ROLES and not (texts or counts.get("ATTDEF", 0) or counts.get("ATTRIB", 0)):
         return "AI_OUT_OF_DOMAIN"
     return None

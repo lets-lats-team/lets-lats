@@ -17,7 +17,7 @@ from ..contract import CONTRACT_VERSION, AITask, Candidate, DocumentRef, Evidenc
 from . import checks
 
 HERE = Path(__file__).resolve().parent
-PROMPT_VERSION = "l1-v1"
+PROMPT_VERSION = "l1-v2"
 SAMPLE_CHARS = 200          # 글자 예시 하나를 보낼 때 최대 글자 수
 # 응답은 레이어마다 이름, 역할, 근거를 쓰므로 출력 한도(4096토큰) 안에 들도록 작업 하나에 넣는 레이어 수를 묶는다.
 # shortcut: 레이어 하나의 응답을 평균 60토큰 안팎으로 어림한 값이다. 실제 호출 기록의 출력 토큰으로 다시 정한다
@@ -31,9 +31,11 @@ class L1LayerModule:
     document_roles = ("DRAWING",)
     allow_empty = True          # 보낼 레이어가 없거나 모델이 후보를 내지 않으면 결과 없음
 
-    def __init__(self):
-        self.system_prompt = (HERE / "prompts" / f"{PROMPT_VERSION}.md").read_text(encoding="utf-8")
-        self.schema = json.loads((HERE / "schemas" / f"{PROMPT_VERSION}.json").read_text(encoding="utf-8"))
+    def __init__(self, prompt_version: str = PROMPT_VERSION):
+        # 다른 판은 측정(l1_eval --prompt)에서만 쓴다
+        self.prompt_version = prompt_version
+        self.system_prompt = (HERE / "prompts" / f"{prompt_version}.md").read_text(encoding="utf-8")
+        self.schema = json.loads((HERE / "schemas" / f"{prompt_version}.json").read_text(encoding="utf-8"))
 
     def prepare(self, ctx: RoleContext, doc: DocumentRef) -> list[AITask]:
         room = ctx.limits().max_prompt_tokens - ctx.count_tokens(self.system_prompt)

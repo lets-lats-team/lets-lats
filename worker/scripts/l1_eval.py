@@ -1,6 +1,9 @@
 """L1 실제 호출 1회와 정확도 (개발 계획 M2A, PR 11A 설계 5장). 저장소 밖 정답 JSON과 비교한다.
 
 실행(저장소 루트): worker/.venv/Scripts/python.exe worker/scripts/l1_eval.py <도면.dxf> <정답.json> [--provider luna|haiku]
+  [--runs N] [--prompt 버전] [--no-attrib] [--effort off|low|medium] [--timeout 초] [--max-tokens N] [--exclude-suffix _DIA] [--out 결과.json]
+- 조건 비교(L1-ACCURACY 설계 3장): --runs로 같은 조건을 여러 번 돌려 평균, 최소, 최대를 본다. 실행마다 답이 흔들린다
+- --out 파일에는 회차별 정답 수와 레이어별 정답, 후보 역할, 상태만 남긴다. 근거 글자는 남기지 않는다
 - 정답 JSON: {"레이어 이름": "12종 코드"}. 개체가 1개 이상인 레이어 전체(L1이 보내는 범위)
 - 키는 환경 변수 OPENAI_API_KEY(luna), ANTHROPIC_API_KEY(haiku)로만 읽는다
 - 외부로 보내는 것은 레이어 이름, 개체 수, 글자 예시뿐이다. 이 스크립트는 근거 글자를 출력하지 않는다(AI 설계 16장)
@@ -19,9 +22,10 @@ from worker.cad import layer_summary, read_dxf  # noqa: E402
 from worker.gateway.context import WorkerContext  # noqa: E402
 from worker.gateway.routing import Routing  # noqa: E402
 from worker.gateway.run import run_role  # noqa: E402
-from worker.roles.contract import DocumentRef  # noqa: E402
-from worker.roles.l1_layer.module import MODULE  # noqa: E402
+from worker.roles.contract import LAYER_ROLES, DocumentRef  # noqa: E402
+from worker.roles.l1_layer.module import PROMPT_VERSION, L1LayerModule  # noqa: E402
 
+OUT_OF_RANGE = "(범위 밖)"
 CORE = ("REFRIGERANT_PIPE", "DRAIN_PIPE", "DEMOLITION", "LEGEND_TABLE", "UNIT_LABEL")   # 냉매배관, 드레인, 철거, 기호표, 장비
 
 
@@ -34,6 +38,8 @@ def score(answers: dict[str, str], results, log=()) -> dict:
     for name, answer in answers.items():
         r = got.get(name)
         role = next(iter(r.candidates.values())).value["role"] if r and r.candidates else None
+        if role is not None and role not in LAYER_ROLES:
+            role = OUT_OF_RANGE                       # 12종 밖 값은 도면 글자일 수 있어 남기지 않는다
         status = "없음" if r is None else (r.hold_code or r.status)
         rows.append({"name": name, "answer": answer, "role": role, "status": status,
                      "ok": status == "PENDING" and role == answer})
@@ -52,30 +58,87 @@ def smoke_ok(s: dict) -> bool:
             and s["calls"] > 0 and s["tokensIn"] > 0 and s["tokensOut"] > 0)
 
 
+def run_once(module, args, answers, layers, routing, provider) -> dict:
+    budget = routing.budget()
+    ctx = WorkerContext(uuid.uuid4(), layers, routing.limits("L1"))
+    doc = DocumentRef(id=uuid.uuid4(), role="DRAWING", file_name=args.drawing.name, extension="dxf")
+    s = score(answers, run_role(module, ctx, doc, provider, budget), budget.log)
+    s["usd"] = budget.usd
+    s["maxLatencyMs"] = max((x[1] for x in budget.log), default=0)
+    s["meanLatencyMs"] = round(s["latencyMs"] / s["calls"]) if s["calls"] else 0
+    s["heldCount"] = sum(x["status"] not in ("PENDING", "없음") for x in s["rows"])   # 모델이 빠뜨린 레이어는 보류가 아니다
+    if args.exclude_suffix:
+        kept = [x for x in s["rows"] if not x["name"].endswith(args.exclude_suffix)]
+        s["subtotal"] = {"excludeSuffix": args.exclude_suffix, "total": len(kept), "correct": sum(x["ok"] for x in kept)}
+    return s
+
+
+def summary(runs: list[dict], key: str = "correct") -> dict:
+    values = [r[key] for r in runs]
+    return {"mean": round(sum(values) / len(values), 2), "min": min(values), "max": max(values), "values": values}
+
+
 def main(argv=None, provider=None) -> dict:
     ap = argparse.ArgumentParser()
     ap.add_argument("drawing", type=Path)
     ap.add_argument("answers", type=Path)
     ap.add_argument("--provider", choices=("luna", "haiku"), default="luna")
+    ap.add_argument("--runs", type=int, default=1)
+    ap.add_argument("--prompt", default=PROMPT_VERSION)
+    ap.add_argument("--no-attrib", action="store_true", help="블록 속성 값 없이 요약한다(측정 기준 A)")
+    ap.add_argument("--effort", choices=("off", "low", "medium"), help="off는 설정의 effort를 지운다(Haiku 생각 끔, Luna 어댑터 기본 low)")
+    ap.add_argument("--timeout", type=int)
+    ap.add_argument("--max-tokens", type=int, help="Haiku 생각을 켤 때 생각 토큰까지 들어갈 출력 한도")
+    ap.add_argument("--exclude-suffix")
+    ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
+    if args.runs < 1 or (args.timeout is not None and args.timeout < 1) or (args.max_tokens is not None and args.max_tokens < 1):
+        ap.error("--runs, --timeout, --max-tokens는 1 이상")
     answers = json.loads(args.answers.read_text(encoding="utf-8"))
     routing = Routing()
-    provider = provider or routing.provider("L1", args.provider)
-    budget = routing.budget()
-    ctx = WorkerContext(uuid.uuid4(), layer_summary(read_dxf(args.drawing)), routing.limits("L1"))
-    doc = DocumentRef(id=uuid.uuid4(), role="DRAWING", file_name=args.drawing.name, extension="dxf")
-    s = score(answers, run_role(MODULE, ctx, doc, provider, budget), budget.log)
-    for x in s["rows"]:
-        print(f"{'O' if x['ok'] else 'X'} {x['name']:24} 정답 {x['answer']:17} 후보 {x['role'] or '-':17} {x['status']}")
-    print(f"모델 {provider.name}, 프롬프트 {MODULE.prompt_version}, 호출 {s['calls']}회, 지연 {s['latencyMs']} ms, "
-          f"토큰 {s['tokensIn']}/{s['tokensOut']}, 비용 ${budget.usd:.5f}")
-    print(f"핵심 정확도 {s['coreCorrect']}/{s['core']}, 전체 정확도 {s['correct']}/{s['total']}")
-    for key, hold in s["taskHolds"]:
-        print(f"작업 {key} 보류 {hold}")
-    if s["outside"]:
-        print("정답에 없는 레이어 후보:", ", ".join(s["outside"]))
-    return s
+    role = routing.config["roles"]["L1"]
+    if args.effort == "off":
+        role.pop("effort", None)
+    elif args.effort:
+        role["effort"] = args.effort
+    if args.timeout:
+        role["timeout_s"] = args.timeout
+    if args.max_tokens:
+        role["max_tokens"] = args.max_tokens
+    elif args.provider == "haiku" and role.get("effort"):
+        ap.error("Haiku 생각을 켤 때는 생각 토큰이 들어갈 --max-tokens(예: 16000)를 준다. 생각을 끄려면 --effort off")
+    module = L1LayerModule(args.prompt)
+    layers = layer_summary(read_dxf(args.drawing), attribs=not args.no_attrib)      # 도면은 한 번만 읽는다
+    runs = []
+    for i in range(1, args.runs + 1):
+        s = run_once(module, args, answers, layers, routing, provider or routing.provider("L1", args.provider))
+        runs.append(s)
+        if args.runs == 1:
+            for x in s["rows"]:
+                print(f"{'O' if x['ok'] else 'X'} {x['name']:24} 정답 {x['answer']:17} 후보 {x['role'] or '-':17} {x['status']}")
+        print(f"[{i}/{args.runs}] 프롬프트 {module.prompt_version}, 호출 {s['calls']}회, 최대 지연 {s['maxLatencyMs']} ms, "
+              f"토큰 {s['tokensIn']}/{s['tokensOut']}, 비용 ${s['usd']:.5f}, 보류 {s['heldCount']}")
+        print(f"핵심 정확도 {s['coreCorrect']}/{s['core']}, 전체 정확도 {s['correct']}/{s['total']}"
+              + (f", {args.exclude_suffix} 뺀 소계 {s['subtotal']['correct']}/{s['subtotal']['total']}" if args.exclude_suffix else ""))
+        for key, hold in s["taskHolds"]:
+            print(f"작업 {key} 보류 {hold}")
+        if s["outside"]:
+            print("정답에 없는 레이어 후보:", ", ".join(s["outside"]))
+    report = {"drawing": args.drawing.name, "provider": args.provider, "prompt": module.prompt_version, "attrib": not args.no_attrib,
+              "effort": role.get("effort", "low" if args.provider == "luna" else None), "timeoutS": role["timeout_s"],
+              "maxTokens": role["max_tokens"],
+              "correct": summary(runs), "coreCorrect": summary(runs, "coreCorrect"), "held": summary(runs, "heldCount"),
+              "maxLatencyMs": max(r["maxLatencyMs"] for r in runs),
+              "meanLatencyMs": round(sum(r["latencyMs"] for r in runs) / max(1, sum(r["calls"] for r in runs))), "usd": round(sum(r["usd"] for r in runs), 6), "runs": runs}
+    if args.exclude_suffix:
+        report["subtotal"] = summary([r["subtotal"] for r in runs])
+    if args.runs > 1:
+        c = report["correct"]
+        print(f"{args.runs}회 전체 정확도 평균 {c['mean']}/{runs[0]['total']} (최소 {c['min']}, 최대 {c['max']})")
+    if args.out:
+        args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    return report
 
 
 if __name__ == "__main__":
-    sys.exit(0 if smoke_ok(main()) else 1)
+    sys.exit(0 if all(smoke_ok(r) for r in main()["runs"]) else 1)

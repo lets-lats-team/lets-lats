@@ -178,7 +178,11 @@ def test_haiku_request_and_parsing():
     k = sdk.kwargs
     assert (k["thinking"], k["max_tokens"], k["system"]) == ({"type": "disabled"}, 4096, "시스템")
     assert k["output_config"]["format"]["schema"] is MODULE.schema
-    assert k["messages"] == [{"role": "user", "content": "레이어 줄"}]
+    assert k["messages"] == [{"role": "user", "content": "레이어 줄"}] and "effort" not in k["output_config"]
+    # 추론 강도를 주면 adaptive thinking과 그 강도로 부른다
+    sdk = Sdk(haiku_resp(json.dumps(OK)))
+    HaikuProvider("claude-haiku-5-5", 16000, 60, effort="low", client=sdk).complete("s", MODULE.schema, PARTS)
+    assert sdk.kwargs["thinking"] == {"type": "adaptive"} and sdk.kwargs["output_config"]["effort"] == "low"
 
 
 @pytest.mark.parametrize("resp", [haiku_resp("{깨진"), haiku_resp(json.dumps(OK), stop="max_tokens"),
@@ -203,17 +207,29 @@ def test_adapter_usage_reaches_call_meta_through_harness():
 
 def test_routing_config_for_l1(monkeypatch):
     routing = Routing()
-    assert routing.limits("L1") == RoleLimits(timeout_s=20, max_tokens=4096, max_prompt_tokens=100_000)
+    assert routing.limits("L1") == RoleLimits(timeout_s=26, max_tokens=4096, max_prompt_tokens=100_000)
     assert (routing.primary("L1"), routing.model("luna"), routing.config["roles"]["L1"]["verifier"]) == ("luna", "gpt-6-luna", None)
     p = routing.provider("L1")
     assert (type(p), p.name, p.max_tokens, p._client) == (LunaProvider, "gpt-6-luna", 4096, None)   # SDK는 아직 없다
     assert type(routing.provider("L1", "haiku")) is HaikuProvider
+    assert p.effort == "medium"                                 # L1은 medium으로 부른다(D-069)
     b = routing.budget()
     assert (b.max_calls, b.max_seconds, b.max_usd, b.prices["claude-haiku-5-5"]) == (150, 480, 1.0, (0.10, 0.50))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert routing.ready("L1") is False and routing.ready("L2") is False
     monkeypatch.setenv("OPENAI_API_KEY", "시험값")
     assert routing.ready("L1") is True
+
+
+def test_routing_passes_role_effort_to_provider():
+    config = json.loads(json.dumps(Routing().config))
+    config["roles"]["L1"].pop("effort", None)
+    assert (Routing(config).provider("L1").effort, Routing(config).provider("L1", "haiku").effort) == ("low", None)
+    config["roles"]["L1"]["effort"] = "medium"
+    routing = Routing(config)
+    assert routing.provider("L1").effort == "medium"
+    assert routing.provider("L1", "haiku").effort == "medium"
+    assert routing.limits("L1") == RoleLimits(timeout_s=26, max_tokens=4096, max_prompt_tokens=100_000)
 
 
 # ---------- 실제 호출 스크립트의 채점 (모델 없이) ----------
@@ -234,7 +250,7 @@ def test_l1_eval_scores_pending_matches_only(tmp_path, capsys):
         {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": []},
         {"name": "DRAIN", "role": "GAS", "evidence": []},              # HELD는 틀림
         {"name": "0", "role": "UNKNOWN", "evidence": []}]}               # 입력에 없는 이름(0번은 개체가 없어 안 보냄)
-    s = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=Spy([reply], name="gpt-6-luna"))
+    s = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=Spy([reply], name="gpt-6-luna"))["runs"][0]
     assert (s["coreCorrect"], s["core"], s["correct"], s["total"]) == (1, 2, 1, 3)
     assert (s["calls"], s["tokensIn"], s["holds"], s["taskHolds"]) == (1, 1000, ["AI_OUT_OF_DOMAIN", "없음"], [])
     assert "핵심 정확도 1/2" in capsys.readouterr().out
@@ -250,7 +266,7 @@ def eval_once(tmp_path, provider):
     doc.modelspace().add_line((0, 0), (1, 0), dxfattribs={"layer": "PIPE"})
     doc.saveas(tmp_path / "d.dxf")
     (tmp_path / "a.json").write_text(json.dumps({"PIPE": "REFRIGERANT_PIPE"}), encoding="utf-8")
-    s = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=provider)
+    s = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=provider)["runs"][0]
     return s, l1_eval.smoke_ok(s)
 
 
@@ -267,3 +283,59 @@ def test_l1_eval_smoke_needs_pending_and_tokens(tmp_path):
     assert eval_once(tmp_path, FakeProvider([pipe], name="gpt-6-luna"))[1] is False       # 토큰 기록 없음
     s, ok = eval_once(tmp_path, Spy([{"task": "LAYER_ROLE", "layers": []}], name="gpt-6-luna"))
     assert (s["calls"], s["tokensIn"], ok) == (1, 1000, False)     # 후보 0건 응답도 호출은 센다(버그 검토 12번)
+
+
+def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatch):
+    """조건 비교(L1-ACCURACY): 회차별 정답 수와 평균, 접미사 소계를 파일로 남기고 근거 글자는 남기지 않는다"""
+    import importlib.util
+    import ezdxf
+    spec = importlib.util.spec_from_file_location("l1_eval", Path(__file__).resolve().parents[1] / "scripts" / "l1_eval.py")
+    l1_eval = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(l1_eval)
+    doc = ezdxf.new()
+    doc.blocks.new("TAG").add_attdef("NAME", (0, 0))
+    msp = doc.modelspace()
+    msp.add_line((0, 0), (1, 0), dxfattribs={"layer": "PIPE"})
+    msp.add_line((0, 0), (1, 0), dxfattribs={"layer": "PIPE_DIA"})
+    msp.add_blockref("TAG", (0, 0), dxfattribs={"layer": "ROOM"}).add_attrib("NAME", "비밀실명", dxfattribs={"layer": "ROOM"})
+    doc.saveas(tmp_path / "d.dxf")
+    (tmp_path / "a.json").write_text(json.dumps({"PIPE": "REFRIGERANT_PIPE", "PIPE_DIA": "UNKNOWN", "ROOM": "ROOM_NAME"}),
+                                     encoding="utf-8")
+
+    def reply(dia_role):
+        return {"task": "LAYER_ROLE", "layers": [
+            {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": []},
+            {"name": "PIPE_DIA", "role": dia_role, "evidence": []},
+            {"name": "ROOM", "role": "ROOM_NAME", "evidence": ["비밀실명"]}]}
+    out = tmp_path / "r.json"
+    provider = Spy([reply("UNKNOWN"), reply("REFRIGERANT_PIPE")], name="gpt-6-luna")
+    r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--runs", "2", "--exclude-suffix", "_DIA",
+                      "--prompt", "l1-v2", "--effort", "medium", "--out", str(out)], provider=provider)
+    assert r["correct"] == {"mean": 2.5, "min": 2, "max": 3, "values": [3, 2]}
+    assert r["meanLatencyMs"] == round(sum(x["latencyMs"] for x in r["runs"]) / 2) and all(
+        x["meanLatencyMs"] == round(x["latencyMs"] / x["calls"]) for x in r["runs"])
+    assert r["subtotal"]["values"] == [2, 2] and (r["provider"], r["prompt"], r["effort"], r["attrib"]) == ("luna", "l1-v2", "medium", True)
+    text = out.read_text(encoding="utf-8")
+    assert json.loads(text)["correct"]["mean"] == 2.5 and "비밀실명" not in text
+    # --effort는 설정을 바꿔 실제 어댑터 생성까지 간다. off는 설정의 effort를 지운다
+    made = []
+    monkeypatch.setattr(l1_eval.Routing, "provider", lambda self, role, name=None: made.append(
+        (name, self.config["roles"][role].get("effort"))) or Spy([reply("UNKNOWN")], name="gpt-6-luna"))
+    for effort in ("low", "off"):
+        l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--provider", "haiku", "--effort", effort,
+                      "--max-tokens", "16000"])
+    assert made == [("haiku", "low"), ("haiku", None)]
+    # 12종 밖 역할 값은 남기지 않고, 모델이 빠뜨린 레이어는 틀림이지만 보류로 세지 않는다
+    leak = {"task": "LAYER_ROLE", "layers": [{"name": "PIPE", "role": "비밀역할", "evidence": []}]}
+    r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json")], provider=Spy([leak], name="gpt-6-luna"))["runs"][0]
+    assert [x["role"] for x in r["rows"]] == ["(범위 밖)", None, None] and r["heldCount"] == 1 and r["correct"] == 0
+    # 잘못된 인자, 생각 켠 Haiku에 출력 한도를 안 준 경우는 호출 전에 멈춘다
+    for bad in (["--runs", "0"], ["--timeout", "0"], ["--timeout", "0.5"], ["--max-tokens", "0"],
+                ["--provider", "haiku", "--effort", "low"]):
+        with pytest.raises(SystemExit):
+            l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), *bad])
+    assert made == [("haiku", "low"), ("haiku", None)]                          # 위 경우는 어댑터를 만들지 않았다
+    # 블록 속성 없이(기준 A) 요약하면 ROOM의 글자 예시가 없어 근거 "비밀실명"이 G2에 걸린다
+    r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--no-attrib"],
+                     provider=Spy([reply("UNKNOWN")], name="gpt-6-luna"))
+    assert [x["status"] for x in r["runs"][0]["rows"] if x["name"] == "ROOM"] == ["AI_NO_EVIDENCE"] and r["attrib"] is False
