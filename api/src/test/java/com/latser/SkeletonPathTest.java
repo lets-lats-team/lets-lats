@@ -131,26 +131,65 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.reviewItems").isEmpty())
                 .andExpect(jsonPath("$.suggestedInputs").value(nullValue()));
 
-        // 워커가 L1 후보를 남긴 레이어(D-064). 12종 밖 코드나 모양이 틀린 값은 응답을 깨지 않고 null이다
+        // 워커가 L1 후보를 남긴 레이어(D-064, D-072). 12종 밖 코드나 모양이 틀린 값은 응답을 깨지 않고 null이다
         jdbc.update("""
                 UPDATE drawing_layer SET ai_candidates = '{"role": "UNIT_LABEL", "evidenceSamples": ["RNW0721C2S"],
-                  "model": "gpt-6-luna", "promptVersion": "l1-v1"}' WHERE analysis_id = ?""", aid);
+                  "status": "SURE", "reason": "장비 모델명 글자", "holdCode": "AI_NO_EVIDENCE",
+                  "model": "gpt-6-luna", "promptVersion": "l1-v3"}' WHERE analysis_id = ?""", aid);
         jdbc.update("""
                 INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples, ai_candidates)
-                VALUES (?, 'ZZ_OTHER', '{"LINE": 1}', '[]', '{"role": "GAS_PIPE", "evidenceSamples": []}'),
+                VALUES (?, 'ZZ_H1', '{"LINE": 1}', '[]',
+                        '{"role": "PIPE_TAG", "evidenceSamples": [], "status": "HELD", "reason": "관경 번호", "holdCode": "AI_OUT_OF_DOMAIN"}'),
+                       (?, 'ZZ_H2', '{"LINE": 1}', '[]', '{"role": "PIPE_TAG", "evidenceSamples": [], "status": "HELD", "holdCode": "오타"}'),
+                       (?, 'ZZ_H3', '{"LINE": 1}', '[]', '{"role": "PIPE_TAG", "evidenceSamples": [], "status": "HELD", "holdCode": null}'),
+                       (?, 'ZZ_H4', '{"LINE": 1}', '[]', '{"role": "PIPE_TAG", "evidenceSamples": [], "status": "HELD", "holdCode": 3}'),
+                       (?, 'ZZ_OTHER', '{"LINE": 1}', '[]', '{"role": "GAS_PIPE", "evidenceSamples": []}'),
                        (?, 'ZZ_P1', '{"LINE": 1}', '[]', '{"role": {}, "evidenceSamples": []}'),
-                       (?, 'ZZ_P2', '{"LINE": 1}', '[]', '{"role": "UNKNOWN", "evidenceSamples": {}}')""", aid, aid, aid);
+                       (?, 'ZZ_P2', '{"LINE": 1}', '[]', '{"role": "UNKNOWN", "evidenceSamples": {}}'),
+                       (?, 'ZZ_P3', '{"LINE": 1}', '[]', '{"role": "UNKNOWN", "evidenceSamples": [], "status": "MAYBE", "reason": 3}'),
+                       (?, 'ZZ_V2', '{"LINE": 1}', '[]', '{"role": "ANNOTATION", "evidenceSamples": [], "promptVersion": "l1-v2"}')""",
+                aid, aid, aid, aid, aid, aid, aid, aid, aid);
         mvc.perform(get("/api/analyses/" + analysisId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.layers[0].aiCandidate.role").value("UNIT_LABEL"))
                 .andExpect(jsonPath("$.layers[0].aiCandidate.evidenceSamples[0]").value("RNW0721C2S"))
+                .andExpect(jsonPath("$.layers[0].aiCandidate.status").value("SURE"))
+                .andExpect(jsonPath("$.layers[0].aiCandidate.reason").value("장비 모델명 글자"))
+                .andExpect(jsonPath("$.layers[0].aiCandidate.holdCode").value(nullValue()))   // HELD가 아니면 보류 코드는 없다
                 .andExpect(jsonPath("$.layers[0].aiCandidate.model").doesNotExist())
                 .andExpect(jsonPath("$.layers[0].role").value(nullValue()))
-                .andExpect(jsonPath("$.layers[1].name").value("ZZ_OTHER"))
-                .andExpect(jsonPath("$.layers[1].aiCandidate").value(nullValue()))
-                .andExpect(jsonPath("$.layers[2].aiCandidate").value(nullValue()))     // 모양이 틀린 저장 값도 조회를 깨지 않는다
-                .andExpect(jsonPath("$.layers[3].name").value("ZZ_P2"))
-                .andExpect(jsonPath("$.layers[3].aiCandidate").value(nullValue()));
+                // HELD 후보는 역할 칸을 미리 채우지 않도록 역할을 UNKNOWN으로 내고 이유와 보류 코드를 준다
+                .andExpect(jsonPath("$.layers[1].name").value("ZZ_H1"))
+                .andExpect(jsonPath("$.layers[1].aiCandidate.role").value("UNKNOWN"))
+                .andExpect(jsonPath("$.layers[1].aiCandidate.status").value("HELD"))
+                .andExpect(jsonPath("$.layers[1].aiCandidate.reason").value("관경 번호"))
+                .andExpect(jsonPath("$.layers[1].aiCandidate.holdCode").value("AI_OUT_OF_DOMAIN"))
+                .andExpect(jsonPath("$.layers[2].name").value("ZZ_H2"))
+                .andExpect(jsonPath("$.layers[2].aiCandidate.role").value("UNKNOWN"))
+                .andExpect(jsonPath("$.layers[2].aiCandidate.holdCode").value(nullValue()))   // 모르는 보류 코드
+                // HELD인데 보류 코드가 null이거나 문자열이 아니어도 조회를 깨지 않고 그 필드만 null이다
+                .andExpect(jsonPath("$.layers[3].name").value("ZZ_H3"))
+                .andExpect(jsonPath("$.layers[3].aiCandidate.status").value("HELD"))
+                .andExpect(jsonPath("$.layers[3].aiCandidate.holdCode").value(nullValue()))
+                .andExpect(jsonPath("$.layers[4].name").value("ZZ_H4"))
+                .andExpect(jsonPath("$.layers[4].aiCandidate.role").value("UNKNOWN"))
+                .andExpect(jsonPath("$.layers[4].aiCandidate.holdCode").value(nullValue()))
+                .andExpect(jsonPath("$.layers[5].name").value("ZZ_OTHER"))
+                .andExpect(jsonPath("$.layers[5].aiCandidate").value(nullValue()))
+                .andExpect(jsonPath("$.layers[6].aiCandidate").value(nullValue()))     // 모양이 틀린 저장 값도 조회를 깨지 않는다
+                .andExpect(jsonPath("$.layers[7].name").value("ZZ_P2"))
+                .andExpect(jsonPath("$.layers[7].aiCandidate").value(nullValue()))
+                // 상태와 이유가 다른 모양이면 그 필드만 null이고 후보는 남는다
+                .andExpect(jsonPath("$.layers[8].name").value("ZZ_P3"))
+                .andExpect(jsonPath("$.layers[8].aiCandidate.role").value("UNKNOWN"))
+                .andExpect(jsonPath("$.layers[8].aiCandidate.status").value(nullValue()))
+                .andExpect(jsonPath("$.layers[8].aiCandidate.reason").value(nullValue()))
+                // 이 필드가 생기기 전 분석은 상태, 이유, 보류 코드가 null이다
+                .andExpect(jsonPath("$.layers[9].name").value("ZZ_V2"))
+                .andExpect(jsonPath("$.layers[9].aiCandidate.role").value("ANNOTATION"))
+                .andExpect(jsonPath("$.layers[9].aiCandidate.status").value(nullValue()))
+                .andExpect(jsonPath("$.layers[9].aiCandidate.reason").value(nullValue()))
+                .andExpect(jsonPath("$.layers[9].aiCandidate.holdCode").value(nullValue()));
 
         // 워커가 층 수 후보를 남긴 분석(D-060). sourceRefId와 공사 방식 제안은 아직 없다
         jdbc.update("""
