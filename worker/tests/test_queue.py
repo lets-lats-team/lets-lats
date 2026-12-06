@@ -268,6 +268,7 @@ def test_source_hash_and_reuse_key_are_recorded(db, raw, dxf):
     assert r["state"] == "REVIEW"
     assert sha == jobs.hashlib.sha256(dxf.read_bytes()).hexdigest()
     assert (r["parser_version"], r["ai_config_json"]) == (jobs.PARSER_VERSION, {"aiEnabled": False})
+    assert jobs.PARSER_VERSION.startswith("s2-attrib1 ")          # 레이어 요약에 블록 속성 값을 넣은 판(L1-ACCURACY)
     assert r["reuse_key"] == jobs.reuse_key(sha, jobs.PARSER_VERSION, {"pipingMode": "NEW_ROUTE", "layerRoles": layer_roles},
                                             {"aiEnabled": False})
 

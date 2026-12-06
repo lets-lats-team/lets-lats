@@ -28,7 +28,7 @@ from .export.shd_tree import build_tree
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s2-blocks1 floor1 ezdxf {ezdxf.__version__}"   # 레이어 요약이나 층 수 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
+PARSER_VERSION = f"s2-attrib1 floor1 ezdxf {ezdxf.__version__}"   # 레이어 요약이나 층 수 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
 MODULE_VERSION = "skeleton-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다

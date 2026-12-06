@@ -77,7 +77,7 @@ def _block_name(entity) -> str | None:
     return None
 
 
-def layer_summary(doc) -> list[dict]:
+def layer_summary(doc, attribs: bool = True) -> list[dict]:
     """레이어마다 개체 종류별 수와 글자 예시. 모델 공간과 거기서 쓰인 블록 안 개체를 센다. 레이어 표에만 있고 개체가 없는 레이어도 넣는다.
 
     DXF 레이어 이름은 대소문자를 가리지 않으므로 한 레이어로 모으고 표시는 레이어 표의 표기를 쓴다. doc은 read_dxf가 연 문서다."""
@@ -92,6 +92,13 @@ def layer_summary(doc) -> list[dict]:
             names[key], counts[key], texts[key] = name, {}, []
         return key
 
+    attrib_texts: dict[str, list[str]] = {}
+
+    def sample(bucket: dict[str, list[str]], key: str, text: str) -> None:
+        text = _clean(text)
+        if text and len(bucket.setdefault(key, [])) < TEXT_SAMPLE_LIMIT and text not in bucket[key]:
+            bucket[key].append(text)
+
     for layer in doc.layers:
         slot(layer.dxf.name)
     # 모델 공간 글자가 예시 앞자리를 먼저 차지한다
@@ -99,8 +106,19 @@ def layer_summary(doc) -> list[dict]:
         key = slot(entity.dxf.layer)
         kind = entity.dxftype()
         counts[key][kind] = counts[key].get(kind, 0) + 1
-        if kind in TEXT_TYPES and len(texts[key]) < TEXT_SAMPLE_LIMIT:
-            text = _clean(entity.plain_text() if kind == "MTEXT" else entity.dxf.text)
-            if text and text not in texts[key]:
-                texts[key].append(text)
+        if kind in TEXT_TYPES:
+            sample(texts, key, entity.plain_text() if kind == "MTEXT" else entity.dxf.text)
+        elif kind == "INSERT" and attribs:
+            for attrib in entity.attribs:
+                if attrib.is_invisible:               # 장비 내부 코드가 글자 예시 칸을 먼저 차지하지 않게 뺀다
+                    continue
+                # 0번 레이어 속성은 붙은 INSERT 레이어를 따른다
+                akey = key if attrib.dxf.layer == "0" else slot(attrib.dxf.layer)
+                counts[akey]["ATTRIB"] = counts[akey].get("ATTRIB", 0) + 1
+                text = attrib.virtual_mtext_entity() if attrib.has_embedded_mtext_entity else attrib
+                sample(attrib_texts, akey, text.plain_text())
+    # 블록 속성 값은 TEXT, MTEXT 글자 뒤 남은 칸을 채운다
+    for key, extra in attrib_texts.items():
+        for text in extra:
+            sample(texts, key, text)
     return [{"name": names[k], "entityCounts": counts[k], "textSamples": texts[k]} for k in sorted(names)]
