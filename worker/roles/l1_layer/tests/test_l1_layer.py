@@ -19,7 +19,7 @@ EMPTY = {"name": "DEFPOINTS", "entityCounts": {}, "textSamples": []}
 
 
 def layer(name, role, *evidence):
-    return {"name": name, "role": role, "evidence": list(evidence)}
+    return {"name": name, "role": role, "evidence": list(evidence), "sure": True, "reason": "시험 이유"}
 
 
 def run(response, layers=(PIPE, DRAIN, LEGEND), limits=None):
@@ -81,6 +81,17 @@ def test_unknown_name_dropped_and_duplicate_name_held():
     reply = ok(layer("없는레이어", "UNKNOWN"), layer("드레인", "DRAIN_PIPE"), layer("드레인", "UNKNOWN"))
     results = harness.run_task(MODULE, task, FakeProvider([reply]))
     assert [(r.pair_key, r.status, r.hold_code) for r in results] == [("드레인", "HELD", "AI_OUT_OF_DOMAIN")] * 2
+
+
+def test_reason_is_not_compared_by_cross_check_and_is_cleaned():
+    """판단 이유는 표시용이라 교차 확인(G5)에서 표현만 다르면 일치로 본다. 공백뿐이면 None, 길면 80자에서 자른다"""
+    task, = MODULE.prepare(FakeContext(layers=[DRAIN]), DOC)
+    a, b = layer("드레인", "DRAIN_PIPE"), layer("드레인", "DRAIN_PIPE")
+    a["reason"], b["reason"] = "이름이 드레인", "레이어 이름 드레인"
+    r, = harness.run_task(MODULE, task, FakeProvider([ok(a)], name="luna"), FakeProvider([ok(b)], name="haiku"))
+    assert (r.status, r.agreed) == ("PENDING", True)
+    assert MODULE.reason({"reason": " \n "}) is None and MODULE.reason({}) is None
+    assert MODULE.reason({"reason": " 이름이\t드레인 " + "가" * 100}) == ("이름이 드레인 " + "가" * 100)[:80]
 
 
 def test_format_error_is_asked_again_once():

@@ -9,9 +9,11 @@
         "properties": {
           "name": {"type": "string"},
           "role": {"type": "string"},
-          "evidence": {"type": "array", "items": {"type": "string"}}
+          "evidence": {"type": "array", "items": {"type": "string"}},
+          "sure": {"type": "boolean"},
+          "reason": {"type": "string"}
         },
-        "required": ["name", "role", "evidence"],
+        "required": ["name", "role", "evidence", "sure", "reason"],
         "additionalProperties": false
       }
     }

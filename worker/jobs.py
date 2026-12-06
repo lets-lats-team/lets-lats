@@ -22,7 +22,7 @@ from .gateway.context import WorkerContext
 from .gateway.routing import Routing
 from .gateway.run import run_role
 from .roles import registry
-from .roles.contract import DocumentRef
+from .roles.contract import LAYER_ROLES, DocumentRef
 from .export.shd_archive import read_shd, write_shd
 from .export.shd_tree import build_tree
 
@@ -83,7 +83,8 @@ def ai_plan(ai_enabled: bool):
 
 
 def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict | None:
-    """L1 후보 중 검사를 통과한(PENDING) 것만 레이어 이름별로. 실패해도 분석은 계속한다(suggest_inputs와 같다)."""
+    """L1 후보를 레이어 이름별로. 검사에 걸린 후보도 status HELD와 holdCode로 남겨 화면이 이유를 보이게 한다.
+    작업 전체가 막힌 결과(pair_key 없음)는 레이어가 정해지지 않아 남기지 않는다. 실패해도 분석은 계속한다(suggest_inputs와 같다)."""
     try:
         doc = DocumentRef(id=job["document_id"], role="DRAWING", file_name=job["file_name"],
                           extension=Path(job["file_name"]).suffix.lstrip(".").lower())
@@ -95,13 +96,26 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict 
         return None
     # 후보 0건 응답도 호출은 남도록 예산의 호출 목록을 쓴다. 도면 글자와 응답 원문은 남기지 않는다(AI 설계 16장)
     log.info("analysis %s L1 호출 %s, $%.5f", job["id"], budget.log, budget.usd)
-    log.info("analysis %s L1 결과 %s", job["id"], dict(Counter(r.hold_code or r.status for r in results)))
     out = {}
+    seen = Counter(r.pair_key for r in results if r.pair_key is not None)
     for r in results:
-        if r.status == "PENDING" and r.pair_key is not None:
-            (model, c), = r.candidates.items()
-            out[r.pair_key] = {"role": c.value["role"], "evidenceSamples": c.value["evidenceSamples"],
-                               "model": model, "promptVersion": module.prompt_version}
+        if r.pair_key is None or not r.candidates:
+            continue
+        # shortcut: 교차 확인(G5)을 켜면 결과에 후보가 둘일 수 있는데 첫 모델 후보만 남긴다. G5를 켤 때(시연 뒤) 모델별로 남긴다
+        model, c = next(iter(r.candidates.items()))
+        if seen[r.pair_key] > 1:                         # 한 응답에 같은 이름이 둘이면 어느 답도 고를 근거가 없다(엔진이 둘 다 보류)
+            out[r.pair_key] = {"role": "UNKNOWN", "evidenceSamples": [], "status": "HELD", "reason": None,
+                               "holdCode": "AI_OUT_OF_DOMAIN", "model": model, "promptVersion": module.prompt_version}
+            continue
+        role = c.value["role"]
+        out[r.pair_key] = {
+            "role": role if role in LAYER_ROLES else "UNKNOWN",   # 12종 밖 값은 도면 글자일 수 있어 남기지 않는다
+            "evidenceSamples": c.value["evidenceSamples"],
+            "status": "HELD" if r.status == "HELD" else "SURE" if c.value.get("sure", True) else "UNSURE",
+            "reason": module.reason(c.raw), "holdCode": r.hold_code,
+            "model": model, "promptVersion": module.prompt_version}
+    log.info("analysis %s L1 결과 %s, 레이어 %s", job["id"], dict(Counter(r.hold_code or r.status for r in results)),
+             dict(Counter(c["status"] for c in out.values())))
     return out
 
 
