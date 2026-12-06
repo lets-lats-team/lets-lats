@@ -24,7 +24,7 @@ class Routing:
         self.config = config or json.loads(CONFIG.read_text(encoding="utf-8"))
 
     def limits(self, role: str) -> RoleLimits:
-        return RoleLimits(**{k: v for k, v in self.config["roles"][role].items() if k not in ("primary", "verifier")})
+        return RoleLimits(**{k: v for k, v in self.config["roles"][role].items() if k not in ("primary", "verifier", "effort")})
 
     def primary(self, role: str) -> str:
         return self.config["roles"][role]["primary"]
@@ -40,7 +40,10 @@ class Routing:
         """역할의 어댑터. provider를 주면 그 제공사로 만든다(Haiku 스모크). SDK는 첫 호출 때 만든다."""
         name = provider or self.primary(role)
         lim = self.limits(role)
-        return ADAPTERS[name][0](self.model(name), max_tokens=lim.max_tokens, timeout_s=lim.timeout_s)
+        extra = {}
+        if effort := self.config["roles"][role].get("effort"):     # 없으면 어댑터 기본(Luna low, Haiku 생각 끔)
+            extra["effort"] = effort
+        return ADAPTERS[name][0](self.model(name), max_tokens=lim.max_tokens, timeout_s=lim.timeout_s, **extra)
 
     def budget(self, clock=time.monotonic) -> Budget:
         b = self.config["budgetPerAnalysis"]

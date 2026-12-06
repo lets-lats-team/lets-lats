@@ -28,7 +28,7 @@ from .export.shd_tree import build_tree
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s2-blocks1 floor1 ezdxf {ezdxf.__version__}"   # 레이어 요약이나 층 수 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
+PARSER_VERSION = f"s2-attrib1 floor1 ezdxf {ezdxf.__version__}"   # 레이어 요약이나 층 수 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
 MODULE_VERSION = "skeleton-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -120,7 +120,8 @@ def handle_analysis(db, storage, job: dict) -> None:
         ai_config = {"aiEnabled": job["ai_enabled"]}
         if plan:                        # 실제로 돌릴 때만 모델과 프롬프트 판을 적어 재사용 키에 넣는다
             module, routing = plan
-            ai_config["L1"] = {"model": routing.model(routing.primary("L1")), "promptVersion": module.prompt_version}
+            ai_config["L1"] = {"model": routing.model(routing.primary("L1")), "promptVersion": module.prompt_version,
+                               "effort": routing.config["roles"]["L1"].get("effort")}
         key = reuse_key(sha, PARSER_VERSION, job["input_json"], ai_config)
         if not db.record_source(job["id"], job["attempt"], job["document_id"], sha, PARSER_VERSION, ai_config, key):
             log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])

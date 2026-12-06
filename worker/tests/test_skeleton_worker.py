@@ -65,6 +65,47 @@ def test_layer_summary_counts_block_contents_once_per_definition(tmp_path):
     assert "안 쓰는 블록" not in layers
 
 
+def test_layer_summary_reads_block_attributes(tmp_path):
+    """관경 기호, 실명, 구간 길이가 블록 속성 값으로만 있는 도면이 있다(L1-ACCURACY). 속성은 자기 레이어로 센다.
+    0번 레이어 속성은 붙은 INSERT 레이어로, 숨김 속성은 빼고, TEXT가 글자 예시 앞자리를 먼저 차지한다.
+    바깥 INSERT의 속성은 넣은 횟수만큼, 블록 정의 안 INSERT의 속성은 정의마다 한 번 센다"""
+    doc = ezdxf.new("R2018")                      # 여러 줄 속성은 R2018부터 저장된다
+    tag = doc.blocks.new("TAG")
+    for name in ("NAME", "ID", "ZERO", "LONG"):
+        tag.add_attdef(name, (0, 0))
+    floor = doc.blocks.new("FLOOR")
+    inner = floor.add_blockref("TAG", (0, 0), dxfattribs={"layer": "INNER_MARK"})
+    inner.add_attrib("NAME", "N1", dxfattribs={"layer": "INNER_MARK"})
+    msp = doc.modelspace()
+    msp.add_text("회의실", dxfattribs={"layer": "ROOM_NAME"})
+    for x in (0, 100):                                   # 바깥 INSERT 두 번, 블록 FLOOR 정의는 한 번
+        msp.add_blockref("FLOOR", (x, 0))
+        mark = msp.add_blockref("TAG", (x, 0), dxfattribs={"layer": "ROOM_MARK"})
+        mark.add_attrib("NAME", "로비", dxfattribs={"layer": "ROOM_NAME"})
+        mark.add_attrib("ID", "H-1", dxfattribs={"layer": "ROOM_NAME"}).is_invisible = True
+        mark.add_attrib("ZERO", f"Z{x}", dxfattribs={"layer": "0"})
+    long = msp.add_blockref("TAG", (0, 0), dxfattribs={"layer": "LONG"})
+    for i in range(12):
+        long.add_attrib("LONG", f"L{i % 11}", dxfattribs={"layer": "LONG"})   # 11종 12개
+    msp.add_text("긴글", dxfattribs={"layer": "LONG"})        # 속성 뒤에 넣은 TEXT도 앞자리를 차지한다
+    multi = msp.add_blockref("TAG", (0, 0), dxfattribs={"layer": "MULTI"}).add_attrib("NAME", "", dxfattribs={"layer": "MULTI"})
+    text = msp.add_mtext("2층\\P로비")
+    multi.embed_mtext(text)
+    msp.delete_entity(text)
+    path = tmp_path / "attribs.dxf"
+    doc.saveas(path)
+    layers = by_name(layer_summary(read_dxf(path)))
+    assert layers["ROOM_NAME"] == {"name": "ROOM_NAME", "entityCounts": {"TEXT": 1, "ATTRIB": 2}, "textSamples": ["회의실", "로비"]}
+    assert layers["ROOM_MARK"] == {"name": "ROOM_MARK", "entityCounts": {"INSERT": 2, "ATTRIB": 2}, "textSamples": ["Z0", "Z100"]}
+    assert layers["INNER_MARK"] == {"name": "INNER_MARK", "entityCounts": {"INSERT": 1, "ATTRIB": 1}, "textSamples": ["N1"]}
+    assert layers["LONG"]["entityCounts"] == {"INSERT": 1, "ATTRIB": 12, "TEXT": 1}
+    assert layers["LONG"]["textSamples"] == ["긴글"] + [f"L{i}" for i in range(9)]   # 최대 10개, 중복 제거
+    assert layers["MULTI"]["textSamples"] == ["2층\n로비"]                         # 여러 줄 속성도 통째로
+    assert "ATTRIB" not in layers["0"]["entityCounts"]
+    plain = by_name(layer_summary(read_dxf(path), attribs=False))
+    assert plain["ROOM_NAME"] == {"name": "ROOM_NAME", "entityCounts": {"TEXT": 1}, "textSamples": ["회의실"]}
+
+
 def test_layer_summary_follows_dimension_blocks_and_keeps_distinct_block_names(tmp_path):
     """치수의 익명 블록도 쓰인 블록이다. ezdxf가 구별하는 블록 이름(Maße, MASSE)은 따로 센다(PR 11A 버그 검토 10, 11번)"""
     doc = ezdxf.new()
@@ -320,9 +361,9 @@ def test_ai_enabled_saves_pending_candidates_only(dxf, fake_model):
     fake_model.responses = [unit_label()]
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(dxf))
-    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v1"}}
+    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v2", "effort": "medium"}}
     assert db.candidates == {"DVM_PIPE": {"role": "UNIT_LABEL", "evidenceSamples": ["RNW0721C2S"],
-                                          "model": "gpt-6-luna", "promptVersion": "l1-v1"}}
+                                          "model": "gpt-6-luna", "promptVersion": "l1-v2"}}
     assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     assert "빈 레이어" not in fake_model.requests[0]["parts"][0].text      # 개체가 없는 레이어는 보내지 않는다
 
