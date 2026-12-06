@@ -66,7 +66,7 @@ def test_layer_summary_counts_block_contents_once_per_definition(tmp_path):
 
 
 def test_layer_summary_reads_block_attributes(tmp_path):
-    """한신대 관경 기호, 실명, 구간 길이는 블록 속성 값으로만 있다(L1-ACCURACY). 속성은 자기 레이어로 센다.
+    """관경 기호, 실명, 구간 길이가 블록 속성 값으로만 있는 도면이 있다(L1-ACCURACY). 속성은 자기 레이어로 센다.
     0번 레이어 속성은 붙은 INSERT 레이어로, 숨김 속성은 빼고, TEXT가 글자 예시 앞자리를 먼저 차지한다.
     바깥 INSERT의 속성은 넣은 횟수만큼, 블록 정의 안 INSERT의 속성은 정의마다 한 번 센다"""
     doc = ezdxf.new("R2018")                      # 여러 줄 속성은 R2018부터 저장된다
@@ -77,7 +77,7 @@ def test_layer_summary_reads_block_attributes(tmp_path):
     inner = floor.add_blockref("TAG", (0, 0), dxfattribs={"layer": "INNER_MARK"})
     inner.add_attrib("NAME", "N1", dxfattribs={"layer": "INNER_MARK"})
     msp = doc.modelspace()
-    msp.add_text("예배실", dxfattribs={"layer": "ROOM_NAME"})
+    msp.add_text("회의실", dxfattribs={"layer": "ROOM_NAME"})
     for x in (0, 100):                                   # 바깥 INSERT 두 번, 블록 FLOOR 정의는 한 번
         msp.add_blockref("FLOOR", (x, 0))
         mark = msp.add_blockref("TAG", (x, 0), dxfattribs={"layer": "ROOM_MARK"})
@@ -95,7 +95,7 @@ def test_layer_summary_reads_block_attributes(tmp_path):
     path = tmp_path / "attribs.dxf"
     doc.saveas(path)
     layers = by_name(layer_summary(read_dxf(path)))
-    assert layers["ROOM_NAME"] == {"name": "ROOM_NAME", "entityCounts": {"TEXT": 1, "ATTRIB": 2}, "textSamples": ["예배실", "로비"]}
+    assert layers["ROOM_NAME"] == {"name": "ROOM_NAME", "entityCounts": {"TEXT": 1, "ATTRIB": 2}, "textSamples": ["회의실", "로비"]}
     assert layers["ROOM_MARK"] == {"name": "ROOM_MARK", "entityCounts": {"INSERT": 2, "ATTRIB": 2}, "textSamples": ["Z0", "Z100"]}
     assert layers["INNER_MARK"] == {"name": "INNER_MARK", "entityCounts": {"INSERT": 1, "ATTRIB": 1}, "textSamples": ["N1"]}
     assert layers["LONG"]["entityCounts"] == {"INSERT": 1, "ATTRIB": 12, "TEXT": 1}
@@ -103,7 +103,7 @@ def test_layer_summary_reads_block_attributes(tmp_path):
     assert layers["MULTI"]["textSamples"] == ["2층\n로비"]                         # 여러 줄 속성도 통째로
     assert "ATTRIB" not in layers["0"]["entityCounts"]
     plain = by_name(layer_summary(read_dxf(path), attribs=False))
-    assert plain["ROOM_NAME"] == {"name": "ROOM_NAME", "entityCounts": {"TEXT": 1}, "textSamples": ["예배실"]}
+    assert plain["ROOM_NAME"] == {"name": "ROOM_NAME", "entityCounts": {"TEXT": 1}, "textSamples": ["회의실"]}
 
 
 def test_layer_summary_follows_dimension_blocks_and_keeps_distinct_block_names(tmp_path):
