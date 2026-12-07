@@ -45,7 +45,7 @@ def test_layer_summary_counts_entities_and_samples_text(dxf):
 
 
 def test_layer_summary_counts_block_contents_once_per_definition(tmp_path):
-    """시연 도면(한신대)은 배관, 장비 개체가 층 블록 안에만 있다. 블록 안 개체도 자기 레이어로 센다(PR 11A)"""
+    """시연 도면(도면 A)은 배관, 장비 개체가 층 블록 안에만 있다. 블록 안 개체도 자기 레이어로 센다(PR 11A)"""
     doc = ezdxf.new()
     floor = doc.blocks.new("FLOOR_1")
     floor.add_lwpolyline([(0, 0), (1, 0)], dxfattribs={"layer": "DVM_PIPE"})
@@ -174,8 +174,8 @@ class FakeDb:
         self.calls.append(("extend_lease", analysis_id, attempt))
         return self.lease_ok
 
-    def finish_analysis(self, analysis_id, attempt, layers, suggested, system_key, snapshot, candidates=None):
-        self.calls.append(("finish_analysis", analysis_id, layers, system_key, snapshot))
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None):
+        self.calls.append(("finish_analysis", analysis_id, layers, graph, roles))
         self.suggested, self.candidates = suggested, candidates
         return True
 
@@ -209,9 +209,9 @@ def test_analysis_job_saves_layers_and_fixed_system(dxf):
     db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.DXF"})
     assert jobs.run_once(db, FakeStorage(dxf)) is True
     assert db.calls[0] == ("record_source", "a1", 1, hashlib.sha256(dxf.read_bytes()).hexdigest())
-    (name, analysis_id, layers, system_key, snapshot), = db.calls[1:]
-    assert (name, analysis_id, system_key) == ("finish_analysis", "a1", "SKELETON-1")
-    assert snapshot == skeleton.SNAPSHOT
+    (name, analysis_id, layers, graph, roles), = db.calls[1:]
+    assert (name, analysis_id, roles) == ("finish_analysis", "a1", None)
+    assert graph == {"systems": [{"key": "SKELETON-1", "graph": skeleton.SNAPSHOT, "items": []}], "items": []}
     assert "DVM_PIPE" in by_name(layers)
     assert db.suggested is None             # 층 표기가 없는 도면
 
@@ -347,6 +347,9 @@ def test_roles_reanalysis_makes_no_model_call(dxf, fake_model):
     jobs.run_once(db, FakeStorage(dxf))
     assert (db.ai_config, db.candidates, fake_model.requests) == ({"aiEnabled": True}, None, [])
     assert [c[0] for c in db.calls] == ["record_source", "finish_analysis"]
+    _, _, _, graph, roles = db.calls[-1]
+    assert roles == {"DVM_PIPE": "REFRIGERANT_PIPE"}
+    assert graph["systems"] == [] and graph["stats"]["pipes"] == 2      # 실외기가 없어 계통은 없고 고정 계통도 쓰지 않는다
 
 
 def test_ai_enabled_without_key_skips_l1(dxf, monkeypatch):
