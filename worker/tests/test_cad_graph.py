@@ -236,10 +236,43 @@ def test_ambiguous_mark_leaves_model_empty():
     assert by["idu-1"]["original"]["model"] == "AM072JNGDBH1"
 
 
-def test_unknown_unit_holds_unit_item():
-    by = items(system(run(drawing(insunits=0))))
+@pytest.mark.parametrize("insunits, length_m", [(0, 1.8), (1, 45.72), (5, 18.0)])
+def test_unit_other_than_mm_or_m_holds_unit_and_lengths(insunits, length_m):
+    by = items(run(drawing(insunits=insunits))["systems"][0])                 # 단위가 바뀌면 장비 표기와 짝이 안 맞을 수 있다
     assert (by["unit"]["status"], by["unit"]["holdCode"], by["unit"]["original"]["unit"]) == ("HELD", "CAD_UNREADABLE", None)
-    assert by["seg-2:length"]["original"]["lengthM"] == 1.8                  # mm로 계산한다
+    lengths = [i for k, i in by.items() if k.endswith(":length")]
+    assert lengths and {(i["status"], i["holdCode"]) for i in lengths} == {("HELD", "NEEDS_UNIT")}
+    assert by["seg-2:length"]["original"]["lengthM"] == pytest.approx(length_m)      # 계산값은 남긴다
+    assert by["seg-2:height"]["status"] == "PENDING"                          # 고저차는 층고로 계산한다
+
+
+def test_unknown_unit_keeps_the_missing_floor_height_code():
+    by = items(system(run(drawing(insunits=0), floorHeightM=None)))
+    assert (by["seg-1:length"]["holdCode"], by["seg-2:length"]["holdCode"]) == ("NEEDS_FLOOR_HEIGHT", "NEEDS_UNIT")
+
+
+def test_segment_points_run_from_parent_to_child_and_items_point_at_the_drawing():
+    s = system(run())
+    graph, by = s["graph"], items(s)
+    at = {n["targetKey"]: (n["x"], n["y"]) for n in graph["nodes"]}
+    assert graph["mmPerUnit"] == 1.0
+    for seg in graph["segments"]:
+        first, last = seg["points"][0], seg["points"][-1]
+        assert math.dist(last, at[seg["to"]]) < math.dist(first, at[seg["to"]]), seg["targetKey"]
+        start = {"handle": seg["pipes"][0], "layer": "PIPE", "x": first[0], "y": first[1], "unit": "mm"}
+        assert all(by[f"{seg['targetKey']}:{k}"]["evidence"] == start for k in ("length", "height", "diameter"))
+    odu = graph["nodes"][0]
+    assert by["odu"]["evidence"] == {**{k: odu[k] for k in ("handle", "layer", "x", "y")}, "unit": "mm"}
+    assert by["unit"]["evidence"] is None
+
+
+def test_unit_position_keeps_three_decimals_like_the_pipe_end():
+    """미터 도면에서 장비 위치를 거칠게 반올림하면 맞닿은 배관 끝과 떨어져 보인다"""
+    doc = drawing()
+    for e in doc.modelspace():
+        e.translate(0.04, 0, 0)
+    for n in system(run(doc))["graph"]["nodes"]:
+        assert round(n["x"] % 1, 3) == 0.04, n
 
 
 def test_input_unit_overrides_header():

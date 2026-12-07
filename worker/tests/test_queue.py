@@ -359,11 +359,19 @@ def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
     assert (stored["PIPE"], stored["LEG"], stored["DRAIN"], stored["0"]) == ("REFRIGERANT_PIPE", "LEGEND_TABLE", None, None)
     graph, = raw.execute("SELECT id, system_key, graph_json FROM system_graph WHERE analysis_id = %s", (analysis,))
     assert graph["system_key"] == "ODU-1" and len(graph["graph_json"]["segments"]) == 5
-    items = raw.execute("""SELECT system_graph_id, target_key, kind, status, hold_code, shd_required, original_json
+    items = raw.execute("""SELECT system_graph_id, target_key, kind, status, hold_code, shd_required, original_json, source_ref_ids
                            FROM review_item WHERE analysis_id = %s""", (analysis,)).fetchall()
     assert len(items) == 20 + 3
     assert {i["system_graph_id"] for i in items if i["kind"] == "CAD_VALUE"} == {graph["id"]}
     assert [i["system_graph_id"] for i in items if i["kind"] == "LEGEND"] == [None] * 3
     assert {i["status"] for i in items} == {"PENDING"}
+    # 장비 4대와 구간 5개가 도면 근거를 하나씩 쓰고 한 구간의 세 항목은 같은 근거를 가리킨다. 단위와 기호표는 근거가 없다
+    ref = {i["target_key"]: i["source_ref_ids"] for i in items}
+    assert len({r for ids in ref.values() for r in ids}) == 9 and ref["ODU-1:unit"] == ref["legend:B"] == []
+    assert ref["ODU-1:seg-1:length"] == ref["ODU-1:seg-1:height"] == ref["ODU-1:seg-1:diameter"]
+    stored = raw.execute("""SELECT s.kind, s.location_json, s.document_id = a.drawing_id AS of_drawing
+                            FROM source_ref s, analysis a WHERE s.id = %s AND a.id = %s""", (ref["ODU-1:odu"][0], analysis)).fetchone()
+    assert stored["of_drawing"] and stored["kind"] == "CAD"
+    assert stored["location_json"] == {**{k: graph["graph_json"]["nodes"][0][k] for k in ("handle", "layer", "x", "y")}, "unit": "mm"}
     seg1 = next(i for i in items if i["target_key"] == "ODU-1:seg-1:length")
     assert (seg1["shd_required"], seg1["original_json"]["lengthKind"]) == (True, "FIELD_INPUT")
