@@ -1,5 +1,7 @@
 """S1 도면 변환(DWG → DXF)과 S2 레이어 요약. 멀티에이전트 구성 S1, S2의 MS 골격 범위다."""
 import itertools
+import logging
+import re
 import subprocess
 from pathlib import Path
 
@@ -8,10 +10,18 @@ from ezdxf import recover
 
 from .errors import JobError
 
+log = logging.getLogger("worker")
+
 TEXT_SAMPLE_LIMIT = 10          # 계약 1.2 layer_summary: 레이어마다 글자 예시 최대 10개
 TEXT_TYPES = ("TEXT", "MTEXT")
 CONVERT_TIMEOUT_S = 300
 CONVERT_FAILED = "DWG_CONVERSION_FAILED"     # 웹(web/src/api/contracts.ts)과 같은 코드
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+_NON_ESCAPE_SURROGATE = re.compile(r"[\ud800-\udc7f\udd00-\udfff]")
+_HANGUL = re.compile(r"[\uac00-\ud7a3]")
+_HANJA = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+_CP949_RUN = re.compile(r"(?:[\udc80-\udcff]{2}|[\udc80-\udcff][A-Za-z])+")
+_INVALID_TABLE_CHARS = re.compile(r'[<>/\\":;?*=|]')
 
 
 def to_dxf(src: Path, workdir: Path) -> Path:
@@ -32,20 +42,181 @@ def to_dxf(src: Path, workdir: Path) -> Path:
     return out
 
 
+def _recover_text(text: str) -> str:
+    """UTF-8로 잘못 읽힌 CP949 대리 문자를 되돌린다. 정상 글자는 그대로 두고 대리 문자를 남기지 않는다."""
+    if text.isascii() or not _SURROGATE.search(text):
+        return text
+    if _NON_ESCAPE_SURROGATE.search(text):
+        parts = _NON_ESCAPE_SURROGATE.split(text)
+        return "\ufffd".join(_recover_text(p) for p in parts)
+    raw = text.encode("utf-8", "surrogateescape")
+    try:
+        whole = raw.decode("cp949")
+    except UnicodeDecodeError:
+        whole = None
+    if _HANGUL.search(text):
+        # 정상 한글과 섞인 글자. 정상 UTF-8 한글을 CP949로 다시 풀면 한자가 나오므로 그때는 깨진 구간만 되돌린다
+        part = _CP949_RUN.sub(lambda m: m[0].encode("utf-8", "surrogateescape").decode("cp949", "replace"), text)
+        part = _SURROGATE.sub("\ufffd", part)
+        if whole is None or (_HANJA.search(whole) and not _HANJA.search(part) and "\ufffd" not in part):
+            return part
+    return whole if whole is not None else raw.decode("cp949", "replace")
+
+
+def _safe_table_name(name: str) -> str:
+    """DXF 표 이름에 허용되지 않는 문자를 빼고 정리한다."""
+    return _INVALID_TABLE_CHARS.sub("_", name.replace("\x00", ""))
+
+
+def _recover_doc(doc):
+    """문서의 레이어와 블록 이름, 개체 글자에서 대리 문자를 한 번에 되돌린다."""
+    layer_map: dict[str, str] = {}
+    for layer in list(doc.layers):
+        old = layer.dxf.name
+        if old.isascii() or not _SURROGATE.search(old):
+            continue
+        target = _safe_table_name(_recover_text(old)) or "0"
+        if doc.layers.has_entry(target):
+            canonical = doc.layers.get(target).dxf.name
+            layer_map[old] = canonical
+            doc.layers.remove(old)
+        else:
+            layer.dxf.name = target
+            doc.layers.replace(old, layer)
+            layer_map[old] = target
+
+    block_map: dict[str, str] = {}
+    for block in list(doc.blocks):
+        if block.is_any_layout:
+            continue
+        old = block.name
+        if old.isascii() or not _SURROGATE.search(old):
+            continue
+        target = _safe_table_name(_recover_text(old)) or f"BLOCK_{block.block_record_handle}"
+        existing = doc.blocks.get(target)
+        if existing is None:
+            doc.blocks.rename_block(old, target)
+            block_map[old] = target
+        elif not existing.is_any_layout and len(existing) == 0 and len(block) > 0:
+            doc.blocks.delete_block(existing.name, safe=False)
+            doc.blocks.rename_block(old, target)
+            block_map[old] = target
+        elif len(block) == 0:
+            doc.blocks.delete_block(old, safe=False)
+            block_map[old] = existing.name
+        else:
+            n = 2
+            cand = f"{target}_{n}"
+            while doc.blocks.get(cand) is not None:
+                n += 1
+                cand = f"{target}_{n}"
+            doc.blocks.rename_block(old, cand)
+            block_map[old] = cand
+
+    existing_layers = {layer.dxf.name.casefold(): layer.dxf.name for layer in doc.layers}
+    layer_cache: dict[str, str] = dict(layer_map)
+    block_cache: dict[str, str] = dict(block_map)
+
+    def fix_layer(raw: str) -> str:
+        cached = layer_cache.get(raw)
+        if cached is not None:
+            return cached
+        if not _SURROGATE.search(raw):
+            layer_cache[raw] = raw
+            return raw
+        fixed = _safe_table_name(_recover_text(raw)) or "0"
+        fixed = existing_layers.get(fixed.casefold(), fixed)
+        layer_cache[raw] = fixed
+        return fixed
+
+    def fix_block(raw: str) -> str:
+        cached = block_cache.get(raw)
+        if cached is not None:
+            return cached
+        if not _SURROGATE.search(raw):
+            block_cache[raw] = raw
+            return raw
+        fixed = _safe_table_name(_recover_text(raw)) or raw
+        block_cache[raw] = fixed
+        return fixed
+
+    for entity in doc.entitydb.values():
+        dxf = entity.dxf
+        if dxf.hasattr("layer"):
+            lay = dxf.layer
+            if not lay.isascii():
+                new_lay = fix_layer(lay)
+                if new_lay != lay:
+                    dxf.layer = new_lay
+        kind = entity.dxftype()
+        if kind == "INSERT":
+            bname = dxf.name
+            if not bname.isascii():
+                new_b = fix_block(bname)
+                if new_b != bname:
+                    dxf.name = new_b
+        elif kind in ("TEXT", "ATTRIB", "ATTDEF"):
+            if dxf.hasattr("text"):
+                val = dxf.text
+                if val and not val.isascii():
+                    fixed = _recover_text(val)
+                    if fixed != val:
+                        dxf.text = fixed
+            if kind in ("ATTRIB", "ATTDEF"):
+                if dxf.hasattr("tag"):
+                    tag = dxf.tag
+                    if tag and not tag.isascii():
+                        fixed = _recover_text(tag)
+                        if fixed != tag:
+                            dxf.tag = fixed
+                if entity.has_embedded_mtext_entity:
+                    mt = entity.virtual_mtext_entity()
+                    mval = mt.text
+                    if mval and not mval.isascii():
+                        mfixed = _recover_text(mval)
+                        if mfixed != mval:
+                            mt.text = mfixed
+                            entity.set_mtext(mt)
+        elif kind == "MTEXT":
+            val = entity.text
+            if val and not val.isascii():
+                fixed = _recover_text(val)
+                if fixed != val:
+                    entity.text = fixed
+        elif kind in ("DIMENSION", "ACAD_TABLE"):
+            if dxf.hasattr("geometry"):
+                geom = dxf.geometry
+                if geom and not geom.isascii():
+                    new_g = fix_block(geom)
+                    if new_g != geom:
+                        dxf.geometry = new_g
+            if kind == "DIMENSION" and dxf.hasattr("text"):
+                val = dxf.text
+                if val and not val.isascii():
+                    fixed = _recover_text(val)
+                    if fixed != val:
+                        dxf.text = fixed
+    return doc
+
+
 def read_dxf(path: Path):
     try:
-        return ezdxf.readfile(path)
+        doc = ezdxf.readfile(path)
     except Exception:  # noqa: BLE001 - 일반 판독기가 형식을 못 알아봐도 복구 판독기는 여는 도면이 있다
         try:
             doc, _auditor = recover.readfile(path)
         except Exception as e:  # noqa: BLE001
             raise JobError("DXF_READ_FAILED", str(e)[:300]) from None
-        return doc
+    try:
+        _recover_doc(doc)
+    except Exception:  # noqa: BLE001 - 글자 복구에 실패해도 배관은 읽을 수 있다
+        log.exception("깨진 글자 복구 실패, 원래 글자로 진행")
+    return doc
 
 
 def _clean(text: str) -> str:
-    """jsonb와 text 칸은 NUL을 받지 않는다. 표시용 값이라 지우기만 한다"""
-    return text.replace("\x00", "").strip()
+    """jsonb와 text 칸은 NUL과 대리 문자를 받지 않는다. 표시용 값이라 정리한다"""
+    return _recover_text(text).replace("\x00", "").strip()
 
 
 def _block_entities(doc):
