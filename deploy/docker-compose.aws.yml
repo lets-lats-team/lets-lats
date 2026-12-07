@@ -38,7 +38,10 @@ services:
 
   api:
     <<: *always
-    build: ../api
+    build:
+      context: ../api
+      additional_contexts:
+        catalog: ../catalog
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}

@@ -158,6 +158,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/catalog/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A17 LG 모델 목록
+         * @description 장비 검토 항목에서 모델을 고를 때 쓴다. 검토 항목의 modelCandidates에 원하는 모델이 없을 때 보여 준다.
+         */
+        get: operations["models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/exports/{exportId}": {
         parameters: {
             query?: never;
@@ -530,6 +550,23 @@ export interface components {
              * @example 3400
              */
             y: number;
+        };
+        /** @description LATS 1.9.14.0 선택 창에 있는 LG 장비 모델 */
+        CatalogModel: {
+            /**
+             * Format: double
+             * @description 냉방 용량(kW)
+             * @example 7.2
+             */
+            coolingKw: number;
+            kind: components["schemas"]["ElementKind"];
+            /** @example RNW072PA2S */
+            model: string;
+            /**
+             * @description 제품 이름. modelCandidates의 name과 같다
+             * @example 인공지능 3.0 듀얼베인 카세트 - 일반
+             */
+            name: string;
         };
         CheckStep: {
             /** @example 경고 0건 */
@@ -2340,6 +2377,35 @@ export interface operations {
             };
             /** @description Unsupported Media Type */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogModel"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

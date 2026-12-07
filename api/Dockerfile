@@ -8,6 +8,8 @@ COPY settings.gradle build.gradle ./
 COPY gradle gradle
 RUN ./gradlew --no-daemon --console=plain dependencies > /dev/null
 COPY src src
+# build.gradle의 ../catalog. 저장소 루트에 있어 이름 붙인 빌드 컨텍스트로 받는다
+COPY --from=catalog . /catalog
 RUN ./gradlew --no-daemon --console=plain bootJar
 
 FROM eclipse-temurin:25-jre-noble@sha256:e7c82c0971967388515e64f063e4dd5a162c5250991ba514a3f33d2146037185
