@@ -34,8 +34,8 @@ def _call(module: RoleModule, task: AITask, provider: Provider, is_primary: bool
         try:
             response = provider.complete(module.system_prompt, module.schema, task.parts)
         except Exception as e:  # 시간 초과와 공급사 오류의 재시도는 게이트웨이(M2A) 몫이다. 여기서는 이 작업만 무응답으로 둔다
-            # 원인을 볼 수 있게 예외 종류와 메시지 앞부분만 남긴다. 공급사 오류 메시지에는 도면 글자가 들어 있지 않다
-            log.warning("%s %s 호출 실패 %s: %s", task.role, task.target_key, type(e).__name__, str(e)[:300])
+            # 공급사 오류 메시지에 입력한 도면 글자가 되풀이될 수 있어 예외 종류와 상태 코드만 남긴다
+            log.warning("%s %s 호출 실패 %s %s", task.role, task.target_key, type(e).__name__, getattr(e, "status_code", ""))
             failed = True
         usage = getattr(provider, "usage", None) or {}   # 실제 어댑터가 남긴 응답 ID와 토큰. 가짜 어댑터는 없다
         calls.append(CallMeta(model=provider.name, is_primary=is_primary, response_id=usage.get("responseId"),
