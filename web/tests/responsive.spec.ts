@@ -6,7 +6,7 @@ test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
  * 창 폭을 줄여도 화면이 일그러지지 않는지:
  * 페이지가 가로로 넘치지 않고, 상단 바 · 하단 단추 줄이 넘치지 않으며, 상단 바와 버튼 글자가 두 줄로 꺾이지 않는다
  */
-const views = ['top', 'projects', 'register?p=p_done', 'layers?p=p_done', 'review?p=p_done', 'table?p=p_done', 'summary?p=p_done', 'exports?p=p_done', 'account'];
+const views = ['top', 'projects', 'register?p=p_done', 'layers?p=p_done', 'review?p=p_done', 'review?p=p_a', 'link?p=p_a', 'table?p=p_done', 'summary?p=p_done', 'exports?p=p_done', 'account'];
 const widths = [1280, 1100, 981, 900, 760, 600, 390, 320];
 
 test('창 폭을 줄여도 상단 바와 버튼이 줄바꿈되거나 넘치지 않는다', async ({ page }) => {

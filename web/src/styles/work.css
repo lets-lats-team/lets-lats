@@ -370,3 +370,82 @@
 .mbox:has(.trash-h) { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; }
 .t tr.pickable, .mcard.pickable { cursor: pointer; }
 .t tbody tr.pickable:hover td { background: var(--sub); }
+
+/* ---------- 배관 잇기 ---------- */
+.link-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 16px; background: var(--tint); border-bottom: 1px solid var(--line); color: var(--t1); font-size: 14px; }
+.link-banner > .ico { width: 18px; height: 18px; color: var(--brand); flex: none; }
+.link-banner > span { flex: 1 1 260px; }
+.view .link-banner { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 12px; }
+#v-review:has(> .link-banner) { display: flex; flex-direction: column; }
+#v-review:has(> .link-banner) > .rv3 { flex: 1; height: auto; min-height: 0; }
+
+.lk-view { display: flex; flex-direction: column; }
+.lk { display: grid; grid-template-columns: 260px minmax(0, 1fr) 280px; gap: 12px; flex: 1; min-height: 520px; }
+.lk-list, .lk-hints { display: flex; flex-direction: column; gap: 8px; padding: 14px; min-height: 0; overflow: auto; }
+.lk-h { font-size: 14px; }
+.lk-list ul, .lk-hints ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.lk-item { width: 100%; display: grid; gap: 2px; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--t1); cursor: pointer; }
+.lk-item:hover { border-color: var(--brand); }
+.lk-item.on { border-color: var(--brand); background: var(--tint); }
+.lk-name { display: flex; justify-content: space-between; gap: 8px; }
+.lk-why { font-size: 12px; color: var(--warn); }
+.lk-hints li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.lk-hints li > span { flex: 1; display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.lk-hints li .btn { min-height: 32px; padding: 0 8px; }
+.lk-hints li .btn .ico { width: 14px; height: 14px; }
+.lk-draw { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--card); }
+.lk-step { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.lk-step > span { flex: 1 1 240px; }
+.lk-tabs { display: none; }
+
+.tv { position: relative; flex: 1; min-height: 420px; background: var(--cad-bg); }
+.tv-svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; user-select: none; }
+.tv-svg:active { cursor: grabbing; }
+.tv-bg { fill: var(--cad-bg); }
+.tv-pipe { fill: none; stroke: var(--cad-pipe); stroke-width: 2.5px; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.tv-pipe-hit { fill: none; stroke: transparent; stroke-width: 14px; vector-effect: non-scaling-stroke; }
+.tv-frag.done { opacity: .3; }
+.tv-frag.on .tv-pipe { stroke: var(--brand); stroke-width: 3.5px; }
+.tv-end { fill: var(--cad-unit); }
+.tv-unit rect { fill: var(--cad-unit-fill, #fff); stroke: var(--cad-unit); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.tv-unit.k-OUTDOOR rect { fill: var(--cad-unit); stroke: var(--cad-bg); }
+.tv-unit.k-UNIT rect { fill: var(--cad-sel); stroke: var(--cad-bg); }
+.tv-unit[data-pick] { cursor: pointer; }
+.tv-unit[data-pick]:hover rect, .tv-unit[data-pick]:focus-visible rect { stroke: var(--brand); stroke-width: 3px; }
+.tv-hit { fill: transparent; }
+.tv-open circle:not(.tv-hit) { fill: var(--brand); stroke: var(--cad-bg); stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.tv-open.live { cursor: pointer; }
+.tv-open.live:hover circle:not(.tv-hit), .tv-open.live:focus-visible circle:not(.tv-hit) { stroke: var(--t1); stroke-width: 3px; }
+.tv-open.taken circle { fill: var(--t2); opacity: .7; }
+.tv-svg g:focus { outline: none; }
+.tv-link { stroke: var(--brand); stroke-width: 2.5px; stroke-dasharray: 8 6; vector-effect: non-scaling-stroke; }
+.tv-hint { fill: none; stroke: var(--brand); stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
+.tv-ring { fill: none; stroke: var(--brand); stroke-width: 3px; vector-effect: non-scaling-stroke; animation: tv-pulse 1.2s ease-in-out infinite; }
+@keyframes tv-pulse { 50% { stroke-opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .tv-ring { animation: none; } }
+.tv-tools { position: absolute; top: 10px; right: 10px; display: grid; gap: 6px; }
+.tv-tools button { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--t1); cursor: pointer; }
+.tv-tools .ico { width: 18px; height: 18px; }
+.tv-legend { position: absolute; left: 10px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 10px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-size: 11px; color: var(--t2); pointer-events: none; }
+.tv-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.tv-legend i { display: inline-block; width: 10px; height: 10px; }
+.tv-legend .lg-open { border-radius: 50%; background: var(--brand); }
+.tv-legend .lg-ou { border-radius: 2px; background: var(--cad-unit); }
+.tv-legend .lg-unit { background: var(--cad-sel); transform: rotate(45deg) scale(.8); }
+.tv-legend .lg-link { height: 0; width: 14px; border-top: 2px dashed var(--brand); }
+.tv-legend .lg-done { height: 3px; width: 14px; background: var(--cad-pipe); opacity: .35; }
+.tv { --cad-unit-fill: var(--card); }
+
+@media (max-width: 1180px) { .lk { grid-template-columns: 220px minmax(0, 1fr) 240px; } }
+@media (max-width: 980px) {
+  .lk-tabs { display: flex; margin: 0 0 10px; padding: 0; background: none; border: 0; }
+  .lk { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .lk > * { display: none; }
+  .lk[data-m=list] > .lk-list, .lk[data-m=hints] > .lk-hints { display: flex; }
+  .lk[data-m=draw] > .lk-draw { display: flex; min-height: 60vh; }
+}
+.tv-unit-in { fill: var(--cad-unit-fill, #fff); stroke: var(--cad-unit); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.tv-unit.done, .tv-open.done { opacity: .3; }
+/* 누르는 범위(44px)는 코드에서 가장 가까운 점으로 고른다. 큰 원끼리 서로 가리지 않게 눌림은 받지 않는다 */
+.tv-hit { pointer-events: none; }
+@media (max-width: 600px) { .tv-legend { display: none; } }

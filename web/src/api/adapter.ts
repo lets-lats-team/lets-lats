@@ -1,5 +1,5 @@
 import type {
-  Analysis, AppEvent, CreateExportBody, CreateProjectBody, ExportJob, LatsCheckBody, Project,
+  Analysis, AppEvent, Topology, CreateExportBody, CreateProjectBody, ExportJob, LatsCheckBody, Project,
   DocumentCreated, RegisterDocumentBody, ReviewPatchBody, StartAnalysisBody, UploadRequestBody, UploadTicket,
 } from './contracts';
 import { MockApiAdapter } from './mock/mockAdapter';
@@ -34,6 +34,8 @@ export interface ApiAdapter {
   startAnalysis(projectId: string, body: StartAnalysisBody): Promise<{ analysisId: string }>;
   /** A04 */
   getAnalysis(analysisId: string, signal?: AbortSignal): Promise<Analysis>;
+  /** 배관 잇기용 배관 묶음과 열린 끝(GET /api/analyses/{id}/topology, 초안). 서버가 아직 주지 않으면 null */
+  getTopology(analysisId: string, signal?: AbortSignal): Promise<Topology | null>;
   /** A05 — 버전 충돌이면 ApiError(409, details.latest) */
   saveReviews(analysisId: string, body: ReviewPatchBody): Promise<Analysis>;
   /** A06 — SHD/SHDX 필수 항목 미확정이면 ApiError(422, details.missing) */
@@ -51,4 +53,6 @@ export interface ApiAdapter {
 }
 
 const mode = (import.meta.env.VITE_API_MODE ?? 'mock') === 'real' ? 'real' : 'mock';
+/** 배관 잇기 지정(topologyHints)을 A03에 보낼 수 있는지. Mock은 늘, 실제 서버는 VITE_TOPOLOGY_HINTS=true일 때만 */
+export const TOPOLOGY_HINTS_READY = mode === 'mock' || import.meta.env.VITE_TOPOLOGY_HINTS === 'true';
 export const api: ApiAdapter = mode === 'real' ? new RealApiAdapter() : new MockApiAdapter();

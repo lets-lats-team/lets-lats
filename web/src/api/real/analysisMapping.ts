@@ -1,6 +1,6 @@
 import type { components } from '../generated/openapi';
 import type {
-  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlanNode, ReviewItem, SourceRef, SystemSummary,
+  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlanNode, ReviewItem, SourceRef, SystemSummary, TopologyHints,
 } from '../contracts';
 
 /**
@@ -140,9 +140,26 @@ export function fromAnalysisView(v: View): Analysis {
     reviewVersion: v.reviewVersion,
     compareVersion: v.compareVersion,
     reference: null,
-    input: { floorCount: v.input?.floorCount ?? null, floorHeightM: v.input?.floorHeightM ?? null },
+    input: toInput(v.input),
     suggestedInputs: v.suggestedInputs ?? null,
     isDemo: false,
     createdAt: '',
+  };
+}
+
+/** A04 input 전부. 다시 분석할 때 그대로 다시 보낸다(topologyHints는 초안이라 생성 타입에 아직 없다) */
+function toInput(i: View['input'] | undefined): Analysis['input'] {
+  const hints = (i as { topologyHints?: TopologyHints | null } | undefined)?.topologyHints ?? null;
+  return {
+    floorCount: i?.floorCount ?? null,
+    floorHeightM: i?.floorHeightM ?? null,
+    drawingId: i?.drawingId,
+    documentIds: i?.documentIds ?? [],
+    scope: i?.scope ?? null,
+    unit: i?.unit ?? null,
+    scale: i?.scale ?? null,
+    pipingMode: i?.pipingMode ?? null,
+    layerRoles: (i?.layerRoles ?? null) as Record<string, LayerRole> | null,
+    topologyHints: hints,
   };
 }

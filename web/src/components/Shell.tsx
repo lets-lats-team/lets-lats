@@ -39,6 +39,7 @@ export function Shell({ view, children, loadProject = true }: { view: View; chil
   const link = (v: View) => go(v, projectId);
   const prev = () => {
     const i = ORDER.indexOf(view);
+    if (view === 'link') return link('review');
     if (i <= 0) location.hash = 'top';
     else link(ORDER[i - 1]);
   };

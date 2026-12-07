@@ -87,15 +87,20 @@ test('A04 레이어: aiCandidate(L1 후보)와 시도 번호를 넘긴다', () =
   expect(a.layers[3].aiCandidate).toMatchObject({ role: 'UNKNOWN', status: 'HELD', reason: null, holdCode: 'AI_NO_EVIDENCE' });
 });
 
-test('A04 입력과 제안: input의 층 수 · 층고와 suggestedInputs를 넘긴다', () => {
+test('A04 입력과 제안: input 전부(다시 분석할 때 그대로 보낸다)와 suggestedInputs를 넘긴다', () => {
   const empty = fromAnalysisView(base);
-  expect(empty.input).toEqual({ floorCount: null, floorHeightM: null });
+  expect(empty.input).toMatchObject({ floorCount: null, floorHeightM: null, drawingId: 'd1', documentIds: [], pipingMode: 'NEW_ROUTE', scope: {}, topologyHints: null });
   expect(empty.suggestedInputs).toBeNull();
   const a = fromAnalysisView({
     ...base,
     input: { ...base.input, floorCount: 3, floorHeightM: 3.6 },
     suggestedInputs: { floorCount: { value: 3, evidenceText: '1층, 2층, 3층, 지붕층', sourceRefId: null } },
   });
-  expect(a.input).toEqual({ floorCount: 3, floorHeightM: 3.6 });
+  expect(a.input).toMatchObject({ floorCount: 3, floorHeightM: 3.6 });
+  const full = fromAnalysisView({
+    ...base,
+    input: { ...base.input, unit: 'MM', scale: 100, layerRoles: { P: 'REFRIGERANT_PIPE' }, topologyHints: { links: [{ from: [1, 2], to: [3, 4], floors: 3 }], units: [] } } as unknown as View['input'],
+  });
+  expect(full.input).toMatchObject({ unit: 'MM', scale: 100, layerRoles: { P: 'REFRIGERANT_PIPE' }, topologyHints: { links: [{ from: [1, 2], to: [3, 4], floors: 3 }], units: [] } });
   expect(a.suggestedInputs?.floorCount?.value).toBe(3);
 });

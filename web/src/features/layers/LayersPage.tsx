@@ -8,10 +8,10 @@ import { Guide } from '../../components/Shell';
 import { useCurrent } from '../../hooks/useCurrent';
 import { qk } from '../../hooks/queries';
 import { go } from '../../lib/router';
-import { newRequestId } from '../../lib/util';
+import { reanalysisBody } from '../../lib/reanalysis';
 import { useHiddenLayers, useTrash } from '../../store/trashStore';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
-import { floorBody, parseFloorCount, parseFloorHeight } from '../../lib/floorInputs';
+import { parseFloorCount, parseFloorHeight } from '../../lib/floorInputs';
 import { candidateLabel, candidateOf, groupOf, HOLD_LABEL, initialRoleOf, type LayerGroup } from '../../lib/layerRoles';
 import { useUi } from '../../store/uiStore';
 
@@ -184,8 +184,9 @@ export function LayersPage() {
     setBusy(true);
     setErr(null);
     try {
-      // 역할 확정 · 수정은 항상 새 분석 (A03 + layerRoles). 이전 분석은 덮어쓰지 않음
-      const r = await api.startAnalysis(projectId, { drawingId: p.drawing.documentId, documentIds: p.documents.map((d) => d.documentId), layerRoles: roles, ...floorBody(count, height), requestId: newRequestId() });
+      // 역할 확정 · 수정은 항상 새 분석 (A03 + layerRoles). 이전 분석은 덮어쓰지 않음.
+      // A04 input(범위 · 단위 · 축척 · 배관 방식 · 배관 잇기 지정)은 그대로 다시 보낸다
+      const r = await api.startAnalysis(projectId, reanalysisBody(a, p, { layerRoles: roles, floorCount: count.value ?? null, floorHeightM: height.value ?? null }));
       setConfirm(false);
       await qc.invalidateQueries({ queryKey: qk.project(projectId) });
       await qc.invalidateQueries({ queryKey: qk.projects });
