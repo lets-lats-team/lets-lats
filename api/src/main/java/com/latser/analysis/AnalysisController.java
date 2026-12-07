@@ -6,10 +6,13 @@ import com.latser.common.Access;
 import com.latser.common.ApiException;
 import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
+import com.latser.common.InvalidRequestException;
 import com.latser.common.NotFoundException;
 import com.latser.common.NotImplementedException;
 import com.latser.common.Scope;
 import com.latser.common.Skeleton;
+import com.latser.review.ReviewItem;
+import com.latser.review.ReviewRepository;
 import com.latser.review.ReviewStatus;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -31,8 +34,13 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,8 +67,10 @@ class AnalysisController {
     private final JsonMapper json;
 
     private final Access access;
+    private final ReviewRepository reviews;
 
-    AnalysisController(AnalysisRepository analyses, JsonMapper json, Access access) {
+    AnalysisController(AnalysisRepository analyses, JsonMapper json, Access access, ReviewRepository reviews) {
+        this.reviews = reviews;
         this.access = access;
         this.analyses = analyses;
         this.json = json;
@@ -140,21 +150,53 @@ class AnalysisController {
             @RequestParam(defaultValue = "100") @Min(1) @Max(200) int limit,
             @AuthenticationPrincipal LoginUser user) {
         access.requireAnalysisOwner(analysisId, user);
-        // shortcut: MS 골격은 systemKey, status, cursor, limit을 무시하고 검토 항목과 미리보기를 비운다. PR 13에서 채운다
+        String after = cursor == null ? null : decodeCursor(cursor);
+        // 검토 버전을 먼저 읽는다. 그 뒤에 A05가 끼어들면 옛 버전과 새 값이 나가고 다음 저장이 409라 덮어쓰지 않는다
         AnalysisRepository.Row row = analyses.find(analysisId).orElseThrow(NotFoundException::new);
-        List<Layer> layers = analyses.layers(analysisId).stream()
+        Preview preview = systemKey == null ? null : PreviewBuilder.build(systemKey,
+                json.readTree(analyses.graph(analysisId, systemKey).orElseThrow(NotFoundException::new)));
+        List<ReviewItem> items = reviews.items(analysisId, systemKey, status).stream()
+                .filter(i -> after == null || NaturalOrder.INSTANCE.compare(i.targetKey(), after) > 0)
+                .sorted(Comparator.comparing(ReviewItem::targetKey, NaturalOrder.INSTANCE))
+                .toList();
+        String next = items.size() > limit ? encodeCursor(items.get(limit - 1).targetKey()) : null;
+        List<ReviewItem> page = items.subList(0, Math.min(limit, items.size()));
+        SuggestedInputs suggested = row.suggestedInputsJson() == null ? null
+                : json.readValue(row.suggestedInputsJson(), SuggestedInputs.class);
+        boolean first = after == null;
+        return new AnalysisView(row.id(), row.projectId(), row.state(), row.stage(), row.errorCode(), row.attemptNo(),
+                MAX_ATTEMPTS, row.reviewVersion(), row.compareVersion(), json.readValue(row.inputJson(), AnalysisInput.class),
+                first ? layers(analysisId) : List.of(), suggested, first ? systems(analysisId) : List.of(), page, next,
+                first ? preview : null);
+    }
+
+    private static String encodeCursor(String targetKey) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(targetKey.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String decodeCursor(String cursor) {
+        try {
+            // new String은 깨진 UTF-8을 다른 글자로 바꿔 400 대신 빈 목록이 된다
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Base64.getUrlDecoder().decode(cursor))).toString();
+        } catch (IllegalArgumentException | CharacterCodingException e) {
+            throw new InvalidRequestException("cursor", "이전 응답의 nextCursor 값을 그대로 보내야 합니다.");
+        }
+    }
+
+    private List<Layer> layers(UUID analysisId) {
+        return analyses.layers(analysisId).stream()
                 .map(l -> new Layer(l.name(), json.readValue(l.entityCounts(), COUNTS),
                         json.readValue(l.textSamples(), TEXTS), l.role() == null ? null : LayerRole.valueOf(l.role()),
                         aiCandidate(l.aiCandidates())))
                 .toList();
-        List<SystemSummary> systems = analyses.systems(analysisId).stream()
-                .map(sys -> summarize(sys.systemKey(), json.readTree(sys.graphJson()).path("root")))
+    }
+
+    private List<SystemSummary> systems(UUID analysisId) {
+        var lengths = analyses.lengths(analysisId);
+        return analyses.systems(analysisId).stream()
+                .sorted(Comparator.comparing(AnalysisRepository.SystemRow::systemKey, NaturalOrder.INSTANCE))
+                .map(s -> summarize(s, lengths.getOrDefault(s.systemKey(), List.of())))
                 .toList();
-        SuggestedInputs suggested = row.suggestedInputsJson() == null ? null
-                : json.readValue(row.suggestedInputsJson(), SuggestedInputs.class);
-        return new AnalysisView(row.id(), row.projectId(), row.state(), row.stage(), row.errorCode(), row.attemptNo(),
-                MAX_ATTEMPTS, row.reviewVersion(), row.compareVersion(), json.readValue(row.inputJson(), AnalysisInput.class),
-                layers, suggested, systems, List.of(), null, null);
     }
 
     /**
@@ -212,10 +254,12 @@ class AnalysisController {
     };
 
     /** 계통 스냅샷(worker/export/shd_tree.py 입력 모양)의 노드마다 부모에서 오는 구간이 하나씩 있다 */
-    private static SystemSummary summarize(String systemKey, JsonNode root) {
+    private SystemSummary summarize(AnalysisRepository.SystemRow s, List<SystemSummary.LengthSummary> lengths) {
         int[] counts = new int[2];
+        JsonNode root = json.readTree(s.rootJson());
         count(root, counts);
-        return new SystemSummary(systemKey, null, counts[0], counts[1], List.of(), null, 0, 0, 0);
+        return new SystemSummary(s.systemKey(), s.outdoorTag(), root.isNull() ? s.candidateIndoor() : counts[0], counts[1], lengths, null, s.pending(), s.held(),
+                s.unconfirmed());
     }
 
     private static void count(JsonNode node, int[] counts) {

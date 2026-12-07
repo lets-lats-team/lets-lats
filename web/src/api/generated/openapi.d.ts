@@ -1287,6 +1287,34 @@ export interface components {
              */
             sourceRefId: string;
         };
+        /** @description 도면 장비에 맞는 LG 모델 후보 */
+        ModelCandidate: {
+            /**
+             * @description 두 AI의 답이 같은지. AI를 쓰지 않은 후보는 null
+             * @example true
+             */
+            aiAgreed?: boolean | null;
+            /**
+             * @description AI가 고른 형식. AI를 쓰지 않은 후보는 null
+             * @example 천장형 카세트 4Way
+             */
+            aiType?: string | null;
+            /**
+             * Format: double
+             * @description 냉방 용량(kW)
+             * @example 7.2
+             */
+            coolingKw?: number | null;
+            /** @example RNW072PA2S */
+            model: string;
+            /** @example 인공지능 3.0 듀얼베인 카세트 - 일반 */
+            name?: string | null;
+            /**
+             * @description 후보로 고른 까닭. 알려진 값: EXACT_MODEL, SAME_CAPACITY, NEXT_LARGER, TYPE_UNKNOWN. 새 값이 더해질 수 있다
+             * @example SAME_CAPACITY
+             */
+            reason: string;
+        };
         /** @description 검토표 PDF 출력(시연 뒤) */
         PdfExportRequest: {
             /**
@@ -1555,7 +1583,7 @@ export interface components {
             /** @example seg-12 */
             elementId?: string | null;
             /**
-             * @description 보류 코드. 알려진 값: AI_NO_RESPONSE, AI_UNREADABLE, AI_DISAGREE, AI_NO_EVIDENCE, AI_NOT_ATTACHED, AI_OUT_OF_DOMAIN, AI_CONFLICT, AI_BUDGET, AI_DISABLED, USER_HELD. 새 값이 더해질 수 있다
+             * @description 보류 코드. 알려진 값: AI_NO_RESPONSE, AI_UNREADABLE, AI_DISAGREE, AI_NO_EVIDENCE, AI_NOT_ATTACHED, AI_OUT_OF_DOMAIN, AI_CONFLICT, AI_BUDGET, AI_DISABLED, USER_HELD, NEEDS_FLOOR_HEIGHT, NEEDS_UNIT, CAD_UNREADABLE, CAD_CONFLICT, CAD_DISCONNECTED, CAD_NO_OUTDOOR, CAD_MULTIPLE_OUTDOOR, CAD_UNKNOWN_UNIT_KIND, CAD_NOT_BINARY, CAD_CYCLE, CAD_TOO_DEEP. 새 값이 더해질 수 있다
              * @example USER_HELD
              */
             holdCode?: string | null;
@@ -1571,6 +1599,8 @@ export interface components {
             itemId: string;
             kind: components["schemas"]["ReviewItemKind"];
             lastRevision?: components["schemas"]["Revision"] | (null);
+            /** @description LG 모델 후보. 장비 항목에만 있고 후보가 없으면 빈 목록이다. 고르는 것은 담당자다 */
+            modelCandidates?: components["schemas"]["ModelCandidate"][] | null;
             original: components["schemas"]["ReviewValue"];
             /**
              * @description SHD에 꼭 들어가야 하는 값
@@ -1583,6 +1613,11 @@ export interface components {
             systemKey?: string | null;
             /** @example OAC-5-1:seg-12:length */
             targetKey: string;
+            /**
+             * @description 장비일람표에 적힌 형식. 장비 항목에만 있다
+             * @example 4방향 천장카세트형
+             */
+            typeText?: string | null;
             verdict?: components["schemas"]["Verdict"] | (null);
         };
         /**
@@ -1678,7 +1713,8 @@ export interface components {
         SegmentHeightValue: {
             /**
              * Format: double
-             * @example 3.6
+             * @description 실외기 쪽 끝에서 실내기 쪽 끝으로 갈 때의 높이 변화(m). 내려가면 음수이고 올라가면 양수다
+             * @example -3.6
              */
             heightDiffM?: number | null;
             /**

@@ -21,12 +21,33 @@ public record ReviewItem(
         ReviewValue original,
         @Nullable ReviewValue adopted,
         @Schema(description = "보류 코드. 알려진 값: AI_NO_RESPONSE, AI_UNREADABLE, AI_DISAGREE, AI_NO_EVIDENCE, AI_NOT_ATTACHED, "
-                + "AI_OUT_OF_DOMAIN, AI_CONFLICT, AI_BUDGET, AI_DISABLED, USER_HELD. 새 값이 더해질 수 있다",
+                + "AI_OUT_OF_DOMAIN, AI_CONFLICT, AI_BUDGET, AI_DISABLED, USER_HELD, NEEDS_FLOOR_HEIGHT, NEEDS_UNIT, CAD_UNREADABLE, "
+                + "CAD_CONFLICT, CAD_DISCONNECTED, CAD_NO_OUTDOOR, CAD_MULTIPLE_OUTDOOR, CAD_UNKNOWN_UNIT_KIND, CAD_NOT_BINARY, "
+                + "CAD_CYCLE, CAD_TOO_DEEP. 새 값이 더해질 수 있다",
                 example = "USER_HELD") @Nullable String holdCode,
         @Schema(description = "마지막 HOLD 이력의 사유", example = "입상 위치 현장 확인 필요") @Nullable String holdReason,
         @Schema(description = "SHD에 꼭 들어가야 하는 값", example = "true") boolean shdRequired,
         List<SourceRef> sourceRefs,
-        @Nullable Revision lastRevision) {
+        @Nullable Revision lastRevision,
+        @Schema(description = "장비일람표에 적힌 형식. 장비 항목에만 있다", example = "4방향 천장카세트형") @Nullable String typeText,
+        @Schema(description = "LG 모델 후보. 장비 항목에만 있고 후보가 없으면 빈 목록이다. 고르는 것은 담당자다")
+        @Nullable List<ModelCandidate> modelCandidates) {
+
+    ReviewItem withSourceRefs(List<SourceRef> refs) {
+        return new ReviewItem(itemId, systemKey, targetKey, elementId, kind, status, verdict, original, adopted, holdCode,
+                holdReason, shdRequired, refs, lastRevision, typeText, modelCandidates);
+    }
+
+    @Schema(name = "ModelCandidate", description = "도면 장비에 맞는 LG 모델 후보")
+    public record ModelCandidate(
+            @Schema(example = "RNW072PA2S") String model,
+            @Schema(example = "인공지능 3.0 듀얼베인 카세트 - 일반") @Nullable String name,
+            @Schema(description = "냉방 용량(kW)", example = "7.2") @Nullable Double coolingKw,
+            @Schema(description = "후보로 고른 까닭. 알려진 값: EXACT_MODEL, SAME_CAPACITY, NEXT_LARGER, TYPE_UNKNOWN. 새 값이 더해질 수 있다",
+                    example = "SAME_CAPACITY") String reason,
+            @Schema(description = "AI가 고른 형식. AI를 쓰지 않은 후보는 null", example = "천장형 카세트 4Way") @Nullable String aiType,
+            @Schema(description = "두 AI의 답이 같은지. AI를 쓰지 않은 후보는 null", example = "true") @Nullable Boolean aiAgreed) {
+    }
 
     @Schema(description = "마지막 수정 이력")
     public record Revision(
