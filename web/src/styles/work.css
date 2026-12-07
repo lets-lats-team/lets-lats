@@ -305,3 +305,15 @@
 .doc-role input { position: absolute; opacity: 0; pointer-events: none; }
 .doc-role b { font-size: 13px; }
 .doc-role small { font-size: 11px; color: var(--t2); }
+
+/* 휴지통 버튼(작업 삭제): 내 작업 카드 오른쪽과 상단 바. 누르면 같은 삭제 확인 창이 열린다 */
+.del-inline { display: inline-flex; flex: none; }
+.trashb { display: inline-grid; place-items: center; width: 36px; height: 36px; flex: none; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--t2); cursor: pointer; }
+.trashb svg { width: 17px; height: 17px; }
+.trashb:hover { border-color: var(--err); color: var(--err); }
+.mbox { white-space: normal; text-align: left; }
+.work-item { position: relative; }
+.work-item .work-card { padding-right: 58px; }
+/* transform을 쓰면 안의 확인 창(position: fixed)이 이 칸에 갇히므로 위아래를 늘려 가운데 둔다 */
+.work-item > .del-inline { position: absolute; top: 0; bottom: 0; right: 12px; align-items: center; }
+@media (pointer: coarse) { .trashb { width: var(--tap); height: var(--tap); } }

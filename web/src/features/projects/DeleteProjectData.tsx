@@ -4,6 +4,7 @@ import { api } from '../../api/adapter';
 import { ApiError, type Project } from '../../api/contracts';
 import { Modal } from '../../components/ui';
 import { BusyLabel } from '../../components/Loading';
+import { Icon } from '../../components/Sprite';
 import { qk } from '../../hooks/queries';
 import { go } from '../../lib/router';
 import { useUi } from '../../store/uiStore';
@@ -16,8 +17,11 @@ const FAIL: Record<string, string> = {
 /**
  * A16 도면 관련 데이터 삭제. 작업 하나와 그 도면 · 문서 · 분석 · 검토 · 출력 파일을 즉시 지운다(D-053).
  * 204와 404(이미 지움)는 같은 결과로 보고 작업 목록으로 간다. [취소]는 요청을 보내지 않는다.
+ * variant: zone은 산출물 화면 아래의 삭제 칸, icon은 내 작업 카드와 상단 바의 휴지통 버튼. 확인 창은 같다
  */
-export function DeleteProjectData({ projectId, projectName, onDeleted }: { projectId: string; projectName: string; onDeleted?: () => void }) {
+export function DeleteProjectData({ projectId, projectName, onDeleted, variant = 'zone' }: {
+  projectId: string; projectName: string; onDeleted?: () => void; variant?: 'zone' | 'icon';
+}) {
   const qc = useQueryClient();
   const { notify, forgetProject } = useUi();
   const [open, setOpen] = useState(false);
@@ -51,17 +55,11 @@ export function DeleteProjectData({ projectId, projectName, onDeleted }: { proje
     go('projects');
   }
 
-  return (
-    <div className="card pad20 del-zone">
-      <div className="del-zone-body">
-        <b>도면 관련 데이터 삭제</b>
-        <p className="mut13">이 작업에 올린 도면과 문서, 분석과 검토 결과, 출력 파일을 서버에서 모두 지웁니다. 지우면 되돌릴 수 없습니다.</p>
-      </div>
-      <button type="button" className="btn b-danger sm" onClick={() => setOpen(true)}>도면 관련 데이터 삭제</button>
-
+  const name = projectName || '이름 없는 작업';
+  const dialog = (
       <Modal open={open} onClose={close} label="도면 관련 데이터 삭제">
         <h2 className="del-title">도면 관련 데이터를 삭제할까요?</h2>
-        <p className="del-name"><b>{projectName || '이름 없는 작업'}</b></p>
+        <p className="del-name"><b>{name}</b></p>
         <p className="mut13">올린 도면과 문서, 분석과 검토 결과, 출력 파일이 모두 지워지고 되돌릴 수 없습니다. 이 작업은 내 작업 목록에서도 사라집니다.</p>
         {error && <p className="info err del-error" role="alert">{error}</p>}
         <div className="del-actions">
@@ -69,6 +67,27 @@ export function DeleteProjectData({ projectId, projectName, onDeleted }: { proje
           <button type="button" className="btn b-danger" disabled={busy} onClick={remove}>{busy ? <BusyLabel>삭제 중</BusyLabel> : '삭제'}</button>
         </div>
       </Modal>
+  );
+
+  if (variant === 'icon') {
+    return (
+      <span className="del-inline">
+        <button type="button" className="trashb" aria-label={`작업 삭제: ${name}`} title="작업 삭제 (도면 관련 데이터 삭제)"
+          onClick={(e) => { e.stopPropagation(); setOpen(true); }}>
+          <Icon name="i-trash" />
+        </button>
+        {dialog}
+      </span>
+    );
+  }
+  return (
+    <div className="card pad20 del-zone">
+      <div className="del-zone-body">
+        <b>도면 관련 데이터 삭제</b>
+        <p className="mut13">이 작업에 올린 도면과 문서, 분석과 검토 결과, 출력 파일을 서버에서 모두 지웁니다. 지우면 되돌릴 수 없습니다.</p>
+      </div>
+      <button type="button" className="btn b-danger sm" onClick={() => setOpen(true)}>도면 관련 데이터 삭제</button>
+      {dialog}
     </div>
   );
 }

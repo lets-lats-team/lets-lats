@@ -59,3 +59,36 @@ test('분석이 진행 중인 작업은 409 안내가 보이고 지워지지 않
   await page.goto('/#projects');
   await expect(page.getByText(DONE).filter({ visible: true }).first()).toBeVisible();
 });
+
+test('내 작업 카드의 휴지통 버튼으로 지운다. 버튼을 눌러도 작업이 열리지 않고, [취소]는 아무것도 지우지 않는다', async ({ page }) => {
+  await login(page);
+  await page.goto('/#projects');
+  const trash = page.getByRole('button', { name: `작업 삭제: ${DONE}` }).filter({ visible: true });
+  await trash.click();
+  const dialog = page.getByRole('dialog', { name: '도면 관련 데이터 삭제' });
+  await expect(dialog).toContainText(DONE);
+  await expect(page).toHaveURL(/#projects$/);
+  await dialog.getByRole('button', { name: '취소' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/#projects$/);
+
+  await trash.click();
+  await dialog.getByRole('button', { name: '삭제', exact: true }).click();
+  await expect(page.locator('#toast')).toContainText('삭제했습니다');
+  await expect(page.getByText(DONE)).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '내 작업' }).first()).toBeVisible();
+  await expect(page.getByText(DONE)).toHaveCount(0);
+});
+
+test('작업 화면 상단 바(검토 버전 옆)의 휴지통 버튼으로 지운다', async ({ page }) => {
+  await login(page);
+  await page.goto('/#layers?p=p_done');
+  await expect(page.locator('.top')).toContainText('검토 v');
+  await page.locator('.top').getByRole('button', { name: `작업 삭제: ${DONE}` }).click();
+  const dialog = page.getByRole('dialog', { name: '도면 관련 데이터 삭제' });
+  await expect(dialog).toContainText('되돌릴 수 없습니다');
+  await dialog.getByRole('button', { name: '삭제', exact: true }).click();
+  await expect(page).toHaveURL(/#projects$/);
+  await expect(page.getByText(DONE)).toHaveCount(0);
+});

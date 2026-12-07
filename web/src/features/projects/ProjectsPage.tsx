@@ -13,6 +13,7 @@ import { go, VIEW_LABEL, type View } from '../../lib/router';
 import { ago } from '../../lib/util';
 import { failureShort } from '../../lib/analysisFailure';
 import { useUi } from '../../store/uiStore';
+import { DeleteProjectData } from './DeleteProjectData';
 
 /** 목록 탭. 담당자가 먼저 알아야 하는 것(확인할 곳이 남은 작업)을 앞에 둔다 */
 type Tab = 'all' | 'todo' | 'running' | 'done' | 'error';
@@ -117,7 +118,7 @@ export function ProjectsPage() {
       ) : (
         <ul className="work-list">
           {rows.map((p) => (
-            <li key={p.projectId}>
+            <li key={p.projectId} className="work-item">
               <button className={`work-card ${p.projectId === currentProjectId ? 'sel' : ''}`} onClick={() => open(p)}>
                 <span className="wc-body">
                   <span className="wc-top"><b>{p.name || '새 작업'}</b><time className="mut12">{ago(p.updatedAt)}</time></span>
@@ -130,6 +131,7 @@ export function ProjectsPage() {
                   )}
                 </span>
               </button>
+              <DeleteProjectData variant="icon" projectId={p.projectId} projectName={p.name} />
             </li>
           ))}
         </ul>
