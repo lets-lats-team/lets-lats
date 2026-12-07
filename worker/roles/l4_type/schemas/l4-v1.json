@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "task": {"type": "string", "enum": ["UNIT_TYPE"]},
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "no": {"type": "integer"},
+          "type": {"type": "string"}
+        },
+        "required": ["no", "type"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["task", "units"],
+  "additionalProperties": false
+}

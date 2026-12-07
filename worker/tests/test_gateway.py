@@ -247,6 +247,17 @@ def test_routing_config_for_l1(monkeypatch):
     assert routing.ready("L1") is True
 
 
+def test_routing_verifier_needs_its_key(monkeypatch):
+    routing = Routing()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
+    assert (routing.verifier("L1"), routing.primary("L4"), routing.verifier("L4")) == (None, "luna", "haiku")
+    v = routing.verifier_provider("L4")
+    assert (type(v), v.effort, routing.verifier_provider("L1")) == (HaikuProvider, "low", None)
+    assert routing.limits("L4") == RoleLimits(timeout_s=30, max_tokens=4096, max_prompt_tokens=100_000)
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert routing.verifier("L4") is routing.verifier_provider("L4") is None
+
+
 def test_routing_passes_role_effort_to_provider():
     config = json.loads(json.dumps(Routing().config))
     config["roles"]["L1"].pop("effort", None)

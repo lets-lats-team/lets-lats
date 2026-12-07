@@ -5,7 +5,8 @@
     "haiku": {"model": "claude-haiku-5-5", "usdPerMTok": [0.10, 0.50]}
   },
   "roles": {
-    "L1": {"primary": "luna", "verifier": null, "effort": "medium", "timeout_s": 46, "max_tokens": 8192, "max_prompt_tokens": 100000}
+    "L1": {"primary": "luna", "verifier": null, "effort": "medium", "timeout_s": 46, "max_tokens": 8192, "max_prompt_tokens": 100000},
+    "L4": {"primary": "luna", "verifier": "haiku", "effort": "low", "verifierEffort": "low", "timeout_s": 30, "max_tokens": 4096, "max_prompt_tokens": 100000}
   },
   "budgetPerAnalysis": {"calls": 150, "seconds": 480, "usd": 1.0}
 }
