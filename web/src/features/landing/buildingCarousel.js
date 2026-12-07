@@ -13,14 +13,15 @@ const SL=[
 const q=s=>document.querySelector(s);
 const sec=q('#inside'),cv=q('#bCv'),ctx=cv.getContext('2d'),txt=q('#bTxt');
 let si=0,cam={yaw:-0.62,pitch:0.42,zoom:1},tw=null,userUntil=0,hover=false,timer=null,W=0,H=0,DPR=1;const t0=performance.now();
-q('#bDots').innerHTML=SL.map((s,i)=>`<button role="tab" aria-label="${i+1}번 장면" aria-selected="${i===0}"></button>`).join('');
-function show(i,fromUser){si=(i+SL.length)%SL.length;const s=SL[si];q('#bK').textContent=s[0];q('#bT').innerHTML=s[1];q('#bD').textContent=s[2];q('#bG').innerHTML=s[3].map(t=>`<li>${t}</li>`).join('');q('#bN').textContent=`0${si+1} / 04`;
- [...q('#bDots').children].forEach((b,j)=>{const n=b.cloneNode(true);n.setAttribute('aria-selected',j===si);b.replaceWith(n)});
+q('#bDots').innerHTML=SL.map((s,i)=>`<button type="button" role="tab" data-i="${i}" aria-label="${i+1}번 장면" aria-selected="${i===0}"></button>`).join('');
+/* 점(칸)은 갈아 끼우지 않고 data-i로 몇 번째인지 안다. 개발 모드처럼 두 번 초기화돼도 지운 쪽(__alive=false)은 아무것도 하지 않는다 */
+function show(i,fromUser){if(!__alive)return;si=(i+SL.length)%SL.length;const s=SL[si];q('#bK').textContent=s[0];q('#bT').innerHTML=s[1];q('#bD').textContent=s[2];q('#bG').innerHTML=s[3].map(t=>`<li>${t}</li>`).join('');q('#bN').textContent=`0${si+1} / 04`;
+ [...q('#bDots').children].forEach((b,j)=>{b.setAttribute('aria-selected','false');if(j===si){void b.offsetWidth;b.setAttribute('aria-selected','true')}});
  txt.classList.remove('swap');void txt.offsetWidth;txt.classList.add('swap');
  if(!fromUser||performance.now()>userUntil)tw={from:{...cam},to:{...s[4]},t:performance.now()};
  sched()}
-function sched(){clearTimeout(timer);const paused=RMb||hover||performance.now()<userUntil||document.hidden;sec.classList.toggle('paused',paused);if(!paused)timer=setTimeout(()=>show(si+1),3000);else timer=setTimeout(sched,800)}
-q('#bDots').addEventListener('click',e=>{const b=e.target.closest('button');if(b)show([...q('#bDots').children].indexOf(b),true)});
+function sched(){clearTimeout(timer);if(!__alive)return;const paused=RMb||hover||performance.now()<userUntil||document.hidden;sec.classList.toggle('paused',paused);if(!paused)timer=setTimeout(()=>show(si+1),3000);else timer=setTimeout(sched,800)}
+const onDot=e=>{const b=e.target.closest('button[data-i]');if(b)show(Number(b.dataset.i),true)};const dotsEl=q('#bDots');dotsEl.addEventListener('click',onDot);__cleanups.push(()=>dotsEl.removeEventListener('click',onDot));
 q('#bPrev').onclick=()=>show(si-1,true);q('#bNext').onclick=()=>show(si+1,true);
 const fig=q('#bFig');fig.addEventListener('pointerenter',()=>{hover=true;sched()});fig.addEventListener('pointerleave',()=>{hover=false;sched()});
 const touch=()=>{userUntil=performance.now()+6000;tw=null;q('#bHint').style.opacity=.35;sched()};
@@ -56,7 +57,7 @@ function scene(st){const I=[];const fadeShell=st===3?0.04:0.07;
  IDU.forEach(([x,y,z])=>I.push(...box(x-0.65,y,z-0.65,x+0.65,y+0.32,z+0.65,'#6E9BFF',1,{e:0.6,s:'idu'})));
  PIPES.forEach(p=>{let col='#FF4D8A',w=3,dash=null,glow=1;
   if(st===1){col='#E3A37F';dash=[7,6];glow=0}
-  if(st===2){col='#34C38F';glow=0;if(p.kind==='riser'){col='#F5B13D';dash=[8,6]}if(p.id==='m2'){col='#B794FF';w=5;glow=1}if(p.k===0&&p.kind==='br'&&p.x===9){col='#F5B13D';dash=[6,5]}}
+  if(st===2){col='#34C38F';glow=0;if(p.kind==='riser'){col='#F9A8D4';dash=[8,6]}if(p.id==='m2'){col='#B794FF';w=5;glow=1}if(p.k===0&&p.kind==='br'&&p.x===9){col='#F9A8D4';dash=[6,5]}}
   if(st===3){w=2;glow=0}
   for(let i=1;i<p.pts.length;i++)I.push({k:'l',a:p.pts[i-1],b:p.pts[i],col,w:p.kind==='br'?w*0.75:w,dash,glow})});
  for(let k=0;k<NF;k++)for(const x of [3,9,15])I.push({k:'dia',c:[x,k*FH+FH-0.55,RZ],col:'#E07A3A'});

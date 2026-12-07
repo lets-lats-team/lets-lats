@@ -69,7 +69,7 @@
 .auth-hero .ah-pipes { opacity: 0; animation: ah-in .8s ease 1.4s forwards; }
 .auth-hero .ah-pipe-base { fill: none; stroke: #ff4d8a59; stroke-width: 2.5; stroke-linejoin: round; }
 .auth-hero .ah-pipe-flow { fill: none; stroke: #ff4d8a; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 4 14; animation: ah-flow 1.2s linear infinite; }
-.auth-hero .ah-node { fill: #C2410C; stroke: var(--night); stroke-width: 1.5; }
+.auth-hero .ah-node { fill: #BE185D; stroke: var(--night); stroke-width: 1.5; }
 .auth-hero .ah-unit { fill: #6e9bff33; stroke: #6E9BFF; stroke-width: 1.2; }
 .auth-hero .ah-scan { animation: ah-scan var(--scan) linear 2s infinite; transform: translateY(var(--from)); opacity: 0; }
 .auth-hero .ah-detect { opacity: 0; animation-name: ah-detect; animation-timing-function: ease-out; animation-iteration-count: infinite; animation-fill-mode: both; }

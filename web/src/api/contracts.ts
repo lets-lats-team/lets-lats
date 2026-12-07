@@ -34,7 +34,7 @@ export type LayerRole =
 
 export const LAYER_ROLE_LABEL: Record<LayerRole, string> = {
   REFRIGERANT_PIPE: '냉매 배관', DRAIN_PIPE: '드레인 배관', BRANCH_FITTING: '분기 이음', UNIT_LABEL: '장비 라벨', PIPE_TAG: '배관 태그',
-  LEGEND_TABLE: '기호표', DEMOLITION: '철거', ROOM_NAME: '실명', ARCH_BACKGROUND: '건축 배경', ANNOTATION: '주석', TITLE_BLOCK: '도곽', UNKNOWN: '미지정',
+  LEGEND_TABLE: '기호표', DEMOLITION: '철거', ROOM_NAME: '실명', ARCH_BACKGROUND: '건축 배경', ANNOTATION: '주석', TITLE_BLOCK: '도곽', UNKNOWN: '해당 없음',
 };
 
 export type HoldCode =
@@ -84,8 +84,30 @@ export interface Project {
 }
 
 /* ---------- 분석 결과 (A04) ---------- */
-/** L1 레이어 역할 후보. 담당자가 고르기 전까지는 확정이 아니다(G7) */
-export interface LayerAiCandidate { role: LayerRole; evidenceSamples: string[] }
+/**
+ * L1 레이어 역할 후보. 담당자가 고르기 전까지는 확정이 아니다(G7).
+ * SURE: 근거가 역할을 뒷받침함. UNSURE: AI가 판단할 재료가 없던 레이어(대부분 실제로 해당 없음).
+ * HELD: 검사에 걸린 후보라 role은 항상 UNKNOWN이고 holdCode가 있다
+ */
+export type AiCandidateStatus = 'SURE' | 'UNSURE' | 'HELD';
+export interface LayerAiCandidate {
+  role: LayerRole;
+  evidenceSamples: string[];
+  /** 서버가 null로 주면(이 필드가 생기기 전 분석) SURE로 둔다 */
+  status: AiCandidateStatus;
+  /** AI가 쓴 판단 이유 한 문장. 없으면 null */
+  reason: string | null;
+  /** HELD일 때 보류 코드(AI_NO_EVIDENCE, AI_OUT_OF_DOMAIN). 그 밖에는 null */
+  holdCode: string | null;
+  /**
+   * AI_DISAGREE일 때 두 AI가 각각 낸 역할(앞이 주 AI). 보통 둘, 하나일 수도 있다. 그 밖에는 null.
+   * 아직 서버 main에 없는 초안 필드(2026-12-07 요청)라 없을 수도 있다
+   */
+  disagreedRoles?: string[] | null;
+}
+
+/** 계통 구성에 쓰는 역할. 레이어 역할 화면에서 위쪽에 모아 담당자가 확인한다 */
+export const SYSTEM_ROLES: readonly LayerRole[] = ['REFRIGERANT_PIPE', 'DRAIN_PIPE', 'DEMOLITION', 'LEGEND_TABLE', 'UNIT_LABEL', 'BRANCH_FITTING', 'PIPE_TAG'];
 export interface Layer {
   name: string;
   entityCount: number;
@@ -93,7 +115,7 @@ export interface Layer {
   /** 담당자가 정한 역할. 첫 분석처럼 아직 정하지 않았으면 null(선택 칸 기본값은 UNKNOWN) */
   role: LayerRole | null;
   previewColor: string;
-  /** AI를 켠 작업에서 검사를 통과한 후보만 값이 있다 */
+  /** AI를 켠 작업의 L1 후보. AI를 껐거나 개체가 없거나 작업 전체가 막히면 null */
   aiCandidate: LayerAiCandidate | null;
 }
 export interface PlanNode { id: string; label: string; kind: 'OU' | 'BRANCH' | 'IDU'; x: number; y: number; model?: string }
@@ -178,7 +200,56 @@ export interface Analysis {
 }
 
 /** 수직 구간 계산 입력. 층 수는 1 이상 정수, 층고는 0보다 큰 m. 둘 다 있어야 수직 구간을 계산한다 */
-export interface AnalysisInputValues { floorCount: number | null; floorHeightM: number | null }
+/**
+ * A04 input. 다시 분석(A03)할 때 이 값을 그대로 다시 보낸다. 하나라도 빠지면 그 값 없이 분석된다.
+ * 층 수 · 층고 말고는 서버가 주지 않으면 비어 있을 수 있다(Mock의 옛 분석 등)
+ */
+export interface AnalysisInputValues {
+  floorCount: number | null;
+  floorHeightM: number | null;
+  drawingId?: string;
+  documentIds?: string[];
+  scope?: AnalysisScope | null;
+  unit?: string | null;
+  scale?: number | null;
+  pipingMode?: string | null;
+  layerRoles?: Record<string, LayerRole> | null;
+  /** 배관 잇기로 지금까지 지정한 것 전부(서버가 돌려준다) */
+  topologyHints?: TopologyHints | null;
+}
+
+/** A03 · A04의 범위(건물, 층) */
+export interface AnalysisScope { building?: string | null; floors?: string[] | null }
+
+/* ---------- 배관 잇기 (GET /api/analyses/{id}/topology, A03 topologyHints) ----------
+   초안 계약(2026-12-07 프론트엔드 요청). 서버에 올라가기 전이라 이름이 바뀔 수 있다.
+   좌표는 mm, y가 위쪽(A04 preview와 같다) */
+export type Point = [number, number];
+/** 끝: OPEN(이을 수 있는 열린 끝) · INDOOR(실내기가 닿음) · OUTDOOR · UNIT(종류 모름) */
+export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
+export type UnitKind = 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
+export interface TopologyTerminal { x: number; y: number; kind: TerminalKind }
+export interface TopologyUnit { x: number; y: number; kind: UnitKind }
+export interface TopologyFragment {
+  systemKey: string;
+  /** null이면 이미 완성된 계통. NO_OUTDOOR · DISCONNECTED · CYCLE · MULTIPLE_OUTDOOR · NOT_BINARY · UNKNOWN_UNIT_KIND, 새 값이 더해질 수 있다 */
+  holdReason: string | null;
+  indoorUnitCount: number;
+  pipes: { points: Point[] }[];
+  terminals: TopologyTerminal[];
+  units: TopologyUnit[];
+}
+export interface Topology {
+  bounds: { minX: number; minY: number; maxX: number; maxY: number };
+  /** 서버가 자리를 찾지 못한 지정 수 */
+  unmatchedLinkHints: number;
+  unmatchedUnitHints: number;
+  fragments: TopologyFragment[];
+}
+/** from · to는 받은 terminals(실외기면 units) 좌표 그대로. floors: 실외기가 위면 양수, 같은 층 0, 아래면 음수 */
+export interface TopologyLink { from: Point; to: Point; floors: number }
+export interface TopologyUnitHint { x: number; y: number; kind: 'OUTDOOR' | 'INDOOR' }
+export interface TopologyHints { links: TopologyLink[]; units: TopologyUnitHint[] }
 /** floorCount: 도면 글자에서 찾은 지상 층 수(value)와 근거 문구(evidenceText) */
 export type SuggestedInputs = components['schemas']['SuggestedInputs'];
 export type FloorCountSuggestion = components['schemas']['FloorCountSuggestion'];
@@ -194,8 +265,13 @@ export interface StartAnalysisBody {
   drawingId: string;
   documentIds: string[];
   floor?: string;
-  unit?: string;
+  unit?: string | null;
+  scope?: AnalysisScope | null;
+  scale?: number | null;
+  pipingMode?: string | null;
   layerRoles?: Record<string, LayerRole>;
+  /** 배관 잇기 지정(초안). 실제 서버에 올라갔다고 알리기 전에는 실제 A03에 보내지 않는다(realAdapter가 뺀다) */
+  topologyHints?: TopologyHints;
   /** 비우면 빼거나 null로 보낸다(빈 문자열 · 0 · NaN은 보내지 않는다) */
   floorCount?: number | null;
   floorHeightM?: number | null;

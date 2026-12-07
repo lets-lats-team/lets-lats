@@ -9,6 +9,7 @@ import { DrawingRegistration } from './features/register/DrawingRegistration';
 import { RegisterPage } from './features/register/RegisterPage';
 import { LayersPage } from './features/layers/LayersPage';
 import { ReviewPage } from './features/review/ReviewPage';
+import { PipeLinkPage } from './features/link/PipeLinkPage';
 import { SummaryPage } from './features/summary/SummaryPage';
 import { PipeTablePage } from './features/table/PipeTablePage';
 import { ComparePage } from './features/compare/ComparePage';
@@ -16,7 +17,7 @@ import { ExportsPage } from './features/exports/ExportsPage';
 import { AccountPage } from './features/auth/AccountPage';
 
 const PAGES: Record<View, ComponentType> = {
-  projects: ProjectsPage, register: RegisterPage, layers: LayersPage, summary: SummaryPage, review: ReviewPage, table: PipeTablePage, compare: ComparePage, exports: ExportsPage, account: AccountPage,
+  projects: ProjectsPage, register: RegisterPage, layers: LayersPage, summary: SummaryPage, review: ReviewPage, link: PipeLinkPage, table: PipeTablePage, compare: ComparePage, exports: ExportsPage, account: AccountPage,
 };
 
 export default function App() {

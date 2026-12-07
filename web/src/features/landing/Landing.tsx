@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AccountMenu } from '../auth/AccountMenu';
 import { SIGNUP_HREF } from '../auth/LoginPage';
 import { sessionEnabled, useSession } from '../../api/session';
@@ -15,6 +15,9 @@ export function Landing({ section }: { section: string }) {
   const cap = useRef<HTMLDivElement>(null);
   const nav = useRef<HTMLElement>(null);
   const track = useRef<HTMLDivElement>(null);
+  /** 히어로 장면(0~3). 아래 칸을 누르면 그 장면으로 간다 */
+  const [stage, setStage] = useState(0);
+  const goStage = useRef<(i: number) => void>(() => {});
 
   // 랜딩은 다크 모드를 쓰지 않는다(테마 버튼도 없다). 떠나면 고른 테마로 돌아간다
   useEffect(() => {
@@ -24,7 +27,8 @@ export function Landing({ section }: { section: string }) {
 
   useEffect(() => {
     if (!sky.current || !hero.current || !cap.current) return;
-    const stopHero = initHero(sky.current, hero.current, cap.current, nav.current);
+    const stopHero = initHero(sky.current, hero.current, cap.current, nav.current, setStage);
+    goStage.current = (i: number) => { stopHero.go(i); setStage(i); };
     const stopBld = initBuildingCarousel();
     const io = new IntersectionObserver((es) => es.forEach((e) => e.isIntersecting && (e.target.classList.add('in'), io.unobserve(e.target))), { threshold: 0.15 });
     document.querySelectorAll('.rv').forEach((el) => io.observe(el));
@@ -75,11 +79,12 @@ export function Landing({ section }: { section: string }) {
               <a className="btn b-light" href="#projects">서비스 시작하기 <Icon name="i-arrow" /></a>
               <a className="btn b-out" href="#review">샘플 체험</a>
             </div>
-            <div className="hero-meta">
-              <span><b>입력</b><span>DWG/DXF</span></span>
-              <span><b>판독</b><span>레이어 · 장비 · 배관 · 분기</span></span>
-              <span><b>검토</b><span>원본 근거 대조</span></span>
-              <span><b>출력</b><span>SHD · SHDX 시험 · 실물 검증</span></span>
+            <div className="hero-meta" role="group" aria-label="장면 고르기">
+              {([['입력', 'DWG/DXF'], ['판독', '레이어 · 장비 · 배관 · 분기'], ['검토', '원본 근거 대조'], ['출력', 'SHD · SHDX 시험 · 실물 검증']] as const).map(([k, v], i) => (
+                <button key={k} type="button" aria-pressed={stage === i} onClick={() => goStage.current(i)} title={`${i + 1}번째 장면 보기`}>
+                  <b>{k}</b><span>{v}</span>
+                </button>
+              ))}
             </div>
           </div>
           <div className="stage-cap" id="cap" ref={cap}><b>01 · 받은 CAD 도면</b>도면의 선과 글자를 읽어</div>
@@ -175,7 +180,7 @@ export function Landing({ section }: { section: string }) {
                   <polyline className="flowline" points="86,365 820,365" fill="none" stroke="#fff" strokeWidth="2" />
                   {[150, 320, 510, 690, 820].map((x) => <polyline key={x} points={`${x},190 ${x},520`} fill="none" stroke="#0E7490" strokeWidth="5" />)}
                   <polyline points="320,365 510,365" fill="none" stroke="#7C3AED" strokeWidth="8" strokeDasharray="12 7" />
-                  {[150, 320, 510, 690, 820].map((x) => <rect key={'b' + x} x={x - 9} y={356} width="18" height="18" transform={`rotate(45 ${x} 365)`} fill="#C2410C" stroke="#fff" strokeWidth="2" />)}
+                  {[150, 320, 510, 690, 820].map((x) => <rect key={'b' + x} x={x - 9} y={356} width="18" height="18" transform={`rotate(45 ${x} 365)`} fill="#BE185D" stroke="#fff" strokeWidth="2" />)}
                   {[150, 320, 510, 690, 820].flatMap((x) => [190, 520].map((y) => <rect key={`${x}-${y}`} x={x - 26} y={y - 26} width="52" height="52" rx="6" fill="#fff" stroke="#1D4ED8" strokeWidth="4" />))}
                   <rect x="56" y="335" width="60" height="60" rx="6" fill="#1D4ED8" />
                 </svg>

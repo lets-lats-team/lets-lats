@@ -9,7 +9,18 @@ export const qk = {
   project: (id: string) => ['project', id] as const,
   analysis: (id: string) => ['analysis', id] as const,
   export: (id: string) => ['export', id] as const,
+  topology: (id: string) => ['topology', id] as const,
 };
+
+/** 배관 잇기 데이터(초안 API). 역할을 확정한 분석이 끝난 뒤에만 부른다. 서버에 아직 없으면 null */
+export const useTopology = (analysisId: string | null, enabled = true) =>
+  useQuery({
+    queryKey: qk.topology(analysisId ?? '-'),
+    queryFn: ({ signal }) => api.getTopology(analysisId!, signal),
+    enabled: !!analysisId && enabled,
+    staleTime: 60_000,
+    retry: false,
+  });
 
 export const useProjects = () => useQuery({ queryKey: qk.projects, queryFn: () => api.listProjects() });
 

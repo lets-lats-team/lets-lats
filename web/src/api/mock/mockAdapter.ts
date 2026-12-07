@@ -2,12 +2,16 @@ import { readCookie, setAccount, useSession } from '../session';
 import { mockSessionCookie } from './config';
 import type { ApiAdapter } from '../adapter';
 import {
-  ApiError, type Analysis, type AnalysisErrorCode, type AppEvent, type CreateExportBody, type CreateProjectBody,
-  type DocumentCreated, type DocumentMeta, type ExportJob, type LatsCheckBody, type LayerRole, type MissingRequiredItem, type Project,
+  ApiError, LAYER_ROLE_LABEL, type Analysis, type AnalysisErrorCode, type AppEvent, type CreateExportBody, type CreateProjectBody,
+  type DocumentCreated, type DocumentMeta, type ExportJob, type LatsCheckBody, type LayerAiCandidate, type LayerRole, type MissingRequiredItem, type Project,
   type RegisterDocumentBody, type ReviewItem, type ReviewPatchBody, type StartAnalysisBody, type UploadRequestBody,
-  type UploadTicket,
+  type UploadTicket, type AnalysisScope, type Topology, type TopologyHints,
 } from '../contracts';
 import { BIG_DRAWING, buildPlan, SAMPLE_DRAWING } from './data';
+import { brokenTopology, completeTopology } from './topology';
+
+/** 배관 잇기 Mock: 이 도면들은 계통이 이미 다 이어져 있고, 그 밖의 도면(A동 등)은 끊긴 배관 묶음이 나온다 */
+const COMPLETE_DRAWINGS = [SAMPLE_DRAWING, '산학협력관_3F_C.dwg'];
 import { contentTypeFor, extOf, MAX_UPLOAD_BYTES, ROLE_EXTENSIONS } from '../uploadRules';
 import { summarizeAnalysis } from '../../lib/triage';
 import { failureShort } from '../../lib/analysisFailure';
@@ -33,6 +37,15 @@ interface StoredAnalysis {
   /** A03으로 받은 층 수 · 층고 (A04 input으로 돌려준다) */
   floorCount?: number | null;
   floorHeightM?: number | null;
+  /** A03으로 받은 나머지 입력(A04 input으로 그대로 돌려준다) */
+  drawingId?: string;
+  documentIds?: string[];
+  scope?: AnalysisScope | null;
+  unit?: string | null;
+  scale?: number | null;
+  pipingMode?: string | null;
+  /** 배관 잇기 지정(초안). 받은 그대로 돌려주고 Mock 배관 묶음을 맞춰 본다 */
+  topologyHints?: TopologyHints | null;
   startedAt: number;
   /** REVIEW 이후 검토 결과 (A05로 갱신) */
   items: ReviewItem[] | null;
@@ -125,7 +138,11 @@ function materialize(sa: StoredAnalysis): Analysis {
     analysisId: sa.analysisId, projectId: sa.projectId, requestId: sa.requestId, state: 'QUEUED', stage: 'UPLOADED', errorCode: null, attemptNo: 1, maxAttempts: 3,
     layers: [], layerRolesApplied: !!sa.layerRoles, systems: [], nodes: [], reviewItems: [], reviewVersion: sa.reviewVersion,
     compareVersion: sa.reviewVersion, reference: null, isDemo: true,
-    input: { floorCount: sa.floorCount ?? null, floorHeightM: sa.floorHeightM ?? null },
+    input: {
+      floorCount: sa.floorCount ?? null, floorHeightM: sa.floorHeightM ?? null,
+      drawingId: sa.drawingId, documentIds: sa.documentIds ?? [], scope: sa.scope ?? { building: null, floors: [] }, unit: sa.unit ?? 'MM', scale: sa.scale ?? 100,
+      pipingMode: sa.pipingMode ?? 'NEW_ROUTE', layerRoles: sa.layerRoles && Object.keys(sa.layerRoles).length ? sa.layerRoles : null, topologyHints: sa.topologyHints ?? null,
+    },
     // Mock 제안: 서버처럼 도면 글자에서 찾은 층 표기를 지하 · 지상 · 옥상 순서로 잇고 지상 층만 센다
     suggestedInputs: { floorCount: { value: 3, evidenceText: '1층, 2층, 3층, 지붕층', sourceRefId: null } }, createdAt: new Date(sa.startedAt).toISOString(),
   };
@@ -134,6 +151,10 @@ function materialize(sa: StoredAnalysis): Analysis {
   if (sa.fail) return { ...base, state: 'FAILED', stage: 'CONVERTING', errorCode: sa.fail };
   if (el < T.extract) return { ...base, state: 'RUNNING', stage: 'EXTRACTING' };
   if (!sa.layerRoles) return { ...base, state: 'REVIEW', stage: 'LAYER_ROLES', layers: sa.aiEnabled ? withAiCandidates(plan.layers) : plan.layers };
+  // 표기 방식이 다른 도면처럼: 계통이 그려진 레이어(M-REF-PIPE)를 냉매 배관으로 두지 않으면 계통을 찾지 못한다
+  if (!plan.layers.some((l) => l.name === 'M-REF-PIPE' && l.role === 'REFRIGERANT_PIPE')) {
+    return { ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers };
+  }
   const items = sa.items ?? plan.items;
   return {
     ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers, nodes: plan.nodes, reviewItems: items, reference: plan.reference,
@@ -141,17 +162,38 @@ function materialize(sa: StoredAnalysis): Analysis {
   };
 }
 
+/** AI 후보가 샘플 레이어의 기본 역할과 다른 경우: 검사에 걸린 후보(HELD), 판단 재료가 없던 레이어(UNSURE) */
+const MOCK_AI_OVERRIDE: Record<string, Pick<LayerAiCandidate, 'role' | 'status' | 'reason' | 'holdCode' | 'disagreedRoles'>> = {
+  // 두 AI가 서로 확인한다(2026-12-07 요청 초안): 답이 다르면 HELD · AI_DISAGREE와 두 답, 한 AI만 답하면 AI_NO_RESPONSE
+  'M-PIPE-TXT': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_DISAGREE', disagreedRoles: ['PIPE_TAG', 'ANNOTATION'], reason: '관경을 가리키는 번호로 봄' },
+  'E-TAG2': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_DISAGREE', disagreedRoles: ['UNIT_LABEL'], reason: '장비 태그 모양의 글자' },
+  'C-NOTE': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_NO_RESPONSE', disagreedRoles: null, reason: null },
+  // 화면이 모르는 새 보류 코드도 "확인 필요"로 보여야 한다
+  'Q-NEW': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_SOMETHING_NEW', disagreedRoles: null, reason: '검사 기준이 새로 생김' },
+  '0': { role: 'UNKNOWN', status: 'UNSURE', holdCode: null, reason: '이름이 숫자이고 뜻을 알 만한 글자가 없음' },
+};
+
 /**
- * 실제 서버처럼 AI를 켠 작업의 첫 분석은 role이 null이고 L1 후보(aiCandidate)가 붙는다.
- * Mock 후보는 샘플 레이어의 기본 역할이고, 미지정(UNKNOWN)과 개체가 없는 레이어는 후보가 없다
+ * 실제 서버처럼 AI를 켠 작업의 첫 분석은 role이 null이고, 개체가 있는 레이어에는 모두 L1 후보(aiCandidate)가 붙는다.
+ * 해당 없음(UNKNOWN) 후보와 개체가 없는 레이어(후보 없음)도 하나씩 더한다
  */
 function withAiCandidates(layers: Analysis['layers']): Analysis['layers'] {
-  return layers.map((l) => ({
-    ...l, role: null,
-    aiCandidate: l.role && l.role !== 'UNKNOWN' && l.entityCount > 0
-      ? { role: l.role, evidenceSamples: l.textSample && l.textSample !== '—' ? [l.textSample] : [] }
-      : null,
-  }));
+  const extra: Analysis['layers'] = [
+    { name: 'X-OLD-REF', entityCount: 12, textSample: '', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
+    { name: 'E-TAG2', entityCount: 9, textSample: 'OAC', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
+    { name: 'C-NOTE', entityCount: 5, textSample: '', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
+    { name: 'Q-NEW', entityCount: 4, textSample: '', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
+    { name: 'DEFPOINTS', entityCount: 0, textSample: '', role: null, previewColor: '#9ca3af', aiCandidate: null },
+  ];
+  return [...layers, ...extra].map((l) => {
+    if (l.entityCount === 0) return { ...l, role: null, aiCandidate: null };
+    const role = l.role ?? 'UNKNOWN';
+    const evidence = l.textSample && l.textSample !== '—' ? [l.textSample] : [];
+    const reason = role === 'UNKNOWN' ? '계통과 관계없는 외부 참조 흔적으로 봄' : `이름 ${l.name}와 개체 ${l.entityCount}개로 ${LAYER_ROLE_LABEL[role]}(으)로 봄`;
+    const ai: LayerAiCandidate = { evidenceSamples: evidence, ...(MOCK_AI_OVERRIDE[l.name] ?? { role, status: 'SURE', reason, holdCode: null }) };
+    if (ai.status === 'HELD') ai.evidenceSamples = [];
+    return { ...l, role: null, aiCandidate: ai };
+  });
 }
 
 function summarize(db: DB, p: Project): Project {
@@ -188,6 +230,26 @@ export class MockApiAdapter implements ApiAdapter {
     const p = db.projects[projectId];
     if (!p) throw new ApiError(404, 'NOT_FOUND', '작업을 찾을 수 없습니다.');
     return summarize(db, p);
+  }
+  /** Mock 전용: 지운 예시 작업(처음 넣어 둔 작업) 목록. 실제 서버에는 없는 기능이다 */
+  missingSeedProjects(): { projectId: string; name: string }[] {
+    const db = load();
+    return Object.values(seedDb().projects).filter((p) => !db.projects[p.projectId]).map((p) => ({ projectId: p.projectId, name: p.name }));
+  }
+  /** Mock 전용: 지운 예시 작업을 처음 상태(분석 · 출력 포함)로 다시 넣는다 */
+  async restoreSeedProjects(ids: string[]) {
+    await latency();
+    const db = load();
+    const seed = seedDb();
+    for (const id of ids) {
+      if (db.projects[id] || !seed.projects[id]) continue;
+      db.projects[id] = seed.projects[id];
+      for (const an of Object.values(seed.analyses).filter((x) => x.projectId === id)) {
+        db.analyses[an.analysisId] = an;
+        for (const ex of Object.values(seed.exports).filter((x) => x.analysisId === an.analysisId)) db.exports[ex.exportId] = ex;
+      }
+    }
+    save(db);
   }
   /** A16. 실제 API처럼 분석이나 출력이 진행 중이면 409, 없으면 404 */
   async deleteProject(projectId: string) {
@@ -304,13 +366,26 @@ export class MockApiAdapter implements ApiAdapter {
     db.analyses[id] = {
       analysisId: id, projectId, requestId: body.requestId, drawingName: p.drawing.fileName, drawingSize: p.drawing.sizeBytes,
       layerRoles: body.layerRoles ?? null, fail, aiEnabled: p.aiEnabled,
-      floorCount: body.floorCount ?? null, floorHeightM: body.floorHeightM ?? null, startedAt: Date.now() - (body.layerRoles ? T.extract - 1500 : 0), items: null, reviewVersion: 1,
+      floorCount: body.floorCount ?? null, floorHeightM: body.floorHeightM ?? null,
+      drawingId: body.drawingId, documentIds: body.documentIds, scope: body.scope ?? null, unit: body.unit ?? null, scale: body.scale ?? null, pipingMode: body.pipingMode ?? null,
+      topologyHints: body.topologyHints ?? null,
+      // 배관 잇기를 적용하면 서버처럼 DWG 변환부터 다시 하므로 처음부터 시작한다
+      startedAt: Date.now() - (body.layerRoles && !body.topologyHints ? T.extract - 1500 : 0), items: null, reviewVersion: 1,
     };
     p.latestAnalysisId = id;
     p.updatedAt = new Date().toISOString();
     db.requests[body.requestId] = id;
     save(db);
     return { analysisId: id };
+  }
+  /** 배관 잇기(초안 API). 역할을 확정한 분석만. 예시 도면은 완성된 계통 하나, 그 밖의 도면은 끊긴 배관 묶음 */
+  async getTopology(analysisId: string): Promise<Topology | null> {
+    await latency();
+    const sa = load().analyses[analysisId];
+    if (!sa) throw new ApiError(404, 'NOT_FOUND', '분석을 찾을 수 없습니다.');
+    const a = materialize(sa);
+    if (a.state !== 'REVIEW' || a.stage === 'LAYER_ROLES') throw new ApiError(409, 'NOT_READY', '레이어 역할을 확정한 분석이 끝난 뒤에 볼 수 있습니다.');
+    return COMPLETE_DRAWINGS.includes(sa.drawingName) ? completeTopology() : brokenTopology(sa.topologyHints);
   }
   async getAnalysis(analysisId: string, signal?: AbortSignal) {
     await sleep(100 + Math.random() * 120, signal);

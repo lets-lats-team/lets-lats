@@ -18,7 +18,7 @@ const cadThemeStore = safeStorage<'light' | 'dark' | null>('letslats-cad-theme',
 
 export type LayerKey = 'arch' | 'pipe' | 'br' | 'unit' | 'lbl' | 'other';
 const LAYER_NAMES: [LayerKey, string, string][] = [
-  ['arch', '건축 배경 · ARCH_BACKGROUND', '#BDB6B0'], ['pipe', '냉매 배관 · REFRIGERANT_PIPE', '#0E7490'], ['br', '분기 · BRANCH_FITTING', '#C2410C'],
+  ['arch', '건축 배경 · ARCH_BACKGROUND', '#BDB6B0'], ['pipe', '냉매 배관 · REFRIGERANT_PIPE', '#0E7490'], ['br', '분기 · BRANCH_FITTING', '#BE185D'],
   ['unit', '장비 · UNIT', '#1D4ED8'], ['lbl', '라벨 · UNIT_LABEL/PIPE_TAG', '#4b4650'], ['other', '타 계통 선 (교차 확인)', '#9CA3AF'],
 ];
 interface VB { x: number; y: number; w: number; h: number }
