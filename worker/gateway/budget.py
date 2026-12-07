@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-RESERVE = 2                     # 작업 하나는 G1 재요청까지 최대 2회 부른다
+RESERVE = 2                     # 작업 하나는 모델마다 G1 재요청까지 최대 2회 부른다
 
 
 class Budget:
@@ -21,8 +21,8 @@ class Budget:
         self.log: list[tuple[str, int, int, int]] = []     # (모델, 지연 ms, 입력 토큰, 출력 토큰)
 
     # shortcut: 시간 예산은 호출 직전에만 보고 남은 시간으로 timeout을 줄이지 않는다. 마지막 호출이 timeout x (재시도+1)만큼 넘길 수 있다(L1 medium 약 52초). M3A에서 남은 시간으로 timeout을 줄인다
-    def exhausted(self) -> bool:
-        return (self.calls + RESERVE > self.max_calls or self.clock() - self.started >= self.max_seconds
+    def exhausted(self, reserve: int = RESERVE) -> bool:
+        return (self.calls + reserve > self.max_calls or self.clock() - self.started >= self.max_seconds
                 or self.usd >= self.max_usd)
 
     def over(self) -> bool:

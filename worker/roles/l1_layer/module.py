@@ -7,13 +7,14 @@
 postprocess 입력에 없는 이름은 버린다. G2(근거), G3(12종, 역할에 맞는 개체)는 checks.py. 둘 다 걸리면 AI_NO_EVIDENCE(HOLD_PRIORITY).
 prepare     시스템 프롬프트와 합친 크기가 max_prompt_tokens를 넘으면 레이어를 앞에서부터 나눠 작업을 여러 개 만든다.
 pair_key    레이어 이름. 한 응답에 같은 이름이 두 번이면 엔진이 둘 다 보류한다.
+settle      두 모델로 확인한 결과(G5)에서 쓸 후보와 보류 코드를 정한다.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from ..contract import CONTRACT_VERSION, AITask, Candidate, DocumentRef, Evidence, Part, RoleContext, normalize_text
+from ..contract import CONTRACT_VERSION, AIResult, AITask, Candidate, DocumentRef, Evidence, Part, RoleContext, normalize_text
 from . import checks
 
 HERE = Path(__file__).resolve().parent
@@ -23,6 +24,8 @@ REASON_CHARS = 80           # 판단 이유는 화면 한 줄로 보인다. 프�
 # 응답은 레이어마다 이름, 역할, 근거, 확신, 이유를 쓰므로 출력 한도(8192토큰, 추론 포함) 안에 들도록 작업 하나에 넣는 레이어 수를 묶는다.
 # shortcut: 레이어 하나의 응답을 평균 60토큰 안팎으로 어림한 값이다. 실제 호출 기록의 출력 토큰으로 다시 정한다
 MAX_LAYERS = 30
+# 두 모델의 답이 같아야 하는 역할(AI 설계 7장 1번). 계통과 관경에 들어간다
+CROSS_CHECK_ROLES = ("REFRIGERANT_PIPE", "DRAIN_PIPE", "DEMOLITION", "LEGEND_TABLE", "BRANCH_FITTING", "UNIT_LABEL", "PIPE_TAG")
 
 
 class L1LayerModule:
@@ -71,8 +74,8 @@ class L1LayerModule:
                 continue
             role = normalize_text(item["role"])
             hold = checks.evidence_hold(item["evidence"], layer) or checks.role_hold(role, layer)
-            value = {"name": layer["name"], "role": role, "evidenceSamples": item["evidence"], "sure": item["sure"]}
-            # 판단 이유는 value에 넣지 않는다. 교차 확인(G5)이 value를 비교하므로 표현만 다른 이유가 불일치가 된다. reason()으로 raw에서 읽는다
+            value = {"name": layer["name"], "role": role}
+            # 근거, 확신, 이유는 value에 넣지 않고 raw에서 읽는다. 교차 확인(G5)이 value를 비교하므로 역할이 같아도 불일치가 된다
             out.append(Candidate(value=value, raw=item, evidence=[task.source], hold_code=hold))
         return out
 
@@ -81,6 +84,15 @@ class L1LayerModule:
         """표시용 판단 이유. 공백을 정리하고 REASON_CHARS에서 자른다. G2 근거 검사 대상이 아니다. 비었으면 None"""
         text = " ".join(str(raw.get("reason") or "").split())[:REASON_CHARS]
         return text or None
+
+    @staticmethod
+    def settle(result: AIResult, primary: str) -> tuple[str, Candidate, str | None]:
+        """(모델, 후보, 보류 코드). 어느 모델도 CROSS_CHECK_ROLES로 보지 않은 레이어는 주 모델의 답과 검사 결과를 그대로 쓴다."""
+        own = result.candidates.get(primary)
+        if own is not None and not any(c.value["role"] in CROSS_CHECK_ROLES for c in result.candidates.values()):
+            return primary, own, own.hold_code
+        model = primary if own is not None else next(iter(result.candidates))
+        return model, result.candidates[model], result.hold_code
 
     def pair_key(self, candidate: Candidate) -> str:
         return candidate.value["name"]

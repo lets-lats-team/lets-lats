@@ -84,6 +84,11 @@ def ai_plan(ai_enabled: bool):
     return module, routing
 
 
+def storable(text: str) -> str:
+    """모델 응답 글자에서 PostgreSQL jsonb가 받지 않는 NUL과 짝 없는 대리 문자를 뺀다."""
+    return text.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+
+
 def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict | None:
     """L1 후보를 레이어 이름별로. 검사에 걸린 후보도 status HELD와 holdCode로 남겨 화면이 이유를 보이게 한다.
     작업 전체가 막힌 결과(pair_key 없음)는 레이어가 정해지지 않아 남기지 않는다. 실패해도 분석은 계속한다(suggest_inputs와 같다)."""
@@ -92,7 +97,7 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict 
                           extension=Path(job["file_name"]).suffix.lstrip(".").lower())
         budget = routing.budget()
         results = run_role(module, WorkerContext(job["id"], layers, routing.limits("L1")), doc,
-                           routing.provider("L1"), budget)
+                           routing.provider("L1"), budget, routing.verifier_provider("L1"))
     except Exception:  # noqa: BLE001
         log.exception("analysis %s L1 실패, 레이어 역할 후보 없이 진행", job["id"])
         return None
@@ -103,8 +108,7 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict 
     for r in results:
         if r.pair_key is None or not r.candidates:
             continue
-        # shortcut: 교차 확인(G5)을 켜면 결과에 후보가 둘일 수 있는데 첫 모델 후보만 남긴다. G5를 켤 때(시연 뒤) 모델별로 남긴다
-        model, c = next(iter(r.candidates.items()))
+        model, c, hold = module.settle(r, routing.model(routing.primary("L1")))
         if seen[r.pair_key] > 1:                         # 한 응답에 같은 이름이 둘이면 어느 답도 고를 근거가 없다(엔진이 둘 다 보류)
             out[r.pair_key] = {"role": "UNKNOWN", "evidenceSamples": [], "status": "HELD", "reason": None,
                                "holdCode": "AI_OUT_OF_DOMAIN", "model": model, "promptVersion": module.prompt_version}
@@ -112,10 +116,12 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict 
         role = c.value["role"]
         out[r.pair_key] = {
             "role": role if role in LAYER_ROLES else "UNKNOWN",   # 12종 밖 값은 도면 글자일 수 있어 남기지 않는다
-            "evidenceSamples": c.value["evidenceSamples"],
-            "status": "HELD" if r.status == "HELD" else "SURE" if c.value.get("sure", True) else "UNSURE",
-            "reason": module.reason(c.raw), "holdCode": r.hold_code,
+            "evidenceSamples": [storable(s) for s in c.raw["evidence"]],
+            "status": "HELD" if hold else "SURE" if c.raw.get("sure", True) else "UNSURE",
+            "reason": storable(module.reason(c.raw) or "") or None, "holdCode": hold,
             "model": model, "promptVersion": module.prompt_version}
+        if hold == "AI_DISAGREE":                        # 담당자가 고르도록 두 모델의 역할을 함께 남긴다
+            out[r.pair_key]["disagreedRoles"] = [x.value["role"] for x in r.candidates.values() if x.value["role"] in LAYER_ROLES]
     log.info("analysis %s L1 결과 %s, 레이어 %s", job["id"], dict(Counter(r.hold_code or r.status for r in results)),
              dict(Counter(c["status"] for c in out.values())))
     return out
@@ -144,6 +150,9 @@ def handle_analysis(db, storage, job: dict) -> None:
             module, routing = plan
             ai_config["L1"] = {"model": routing.model(routing.primary("L1")), "promptVersion": module.prompt_version,
                                "effort": routing.config["roles"]["L1"].get("effort")}
+            if verifier := routing.verifier("L1"):
+                ai_config["L1"]["verifier"] = {"model": routing.model(verifier),
+                                               "effort": routing.config["roles"]["L1"].get("verifierEffort")}
         key = reuse_key(sha, PARSER_VERSION, job["input_json"], ai_config)
         if not db.record_source(job["id"], job["attempt"], job["document_id"], sha, PARSER_VERSION, ai_config, key):
             log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])

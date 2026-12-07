@@ -391,6 +391,48 @@ def test_unsure_and_held_candidates_are_saved_with_reason(dxf, fake_model, respo
     assert db.candidates == expected and db.calls[-1][0] == "finish_analysis"
 
 
+def test_unstorable_characters_in_ai_answer_are_dropped(dxf, fake_model):
+    """NUL과 짝 없는 대리 문자는 jsonb가 받지 않아 분석 전체가 실패한다"""
+    answer = unit_label()
+    answer["layers"][0].update(reason="시험\x00 이유\ud800", evidence=["RNW0721C2S\x00"])
+    fake_model.responses = [answer]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    c = db.candidates["DVM_PIPE"]
+    assert (c["reason"], c["evidenceSamples"]) == ("시험 이유", ["RNW0721C2S"])
+
+
+@pytest.fixture
+def two_models(monkeypatch):
+    """L1에 확인 모델을 켠 설정. (주 모델, 확인 모델) 가짜 어댑터"""
+    monkeypatch.setenv("OPENAI_API_KEY", "시험값")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
+    models = {None: FakeProvider([], name="gpt-6-luna"), "haiku": FakeProvider([], name="claude-haiku-5-5")}
+    load = Routing.__init__
+
+    def with_verifier(self, config=None):
+        load(self, config)
+        self.config["roles"]["L1"]["verifier"] = "haiku"
+    monkeypatch.setattr(Routing, "__init__", with_verifier)
+    monkeypatch.setattr(Routing, "provider", lambda self, role, name=None, effort_key="effort": models[name])
+    return models[None], models["haiku"]
+
+
+@pytest.mark.parametrize("second, expected", [
+    (unit_label(), saved()),
+    (unit_label(role="REFRIGERANT_PIPE"),
+     {"DVM_PIPE": {**saved(status="HELD", hold="AI_DISAGREE")["DVM_PIPE"], "disagreedRoles": ["UNIT_LABEL", "REFRIGERANT_PIPE"]}}),
+    # 12종 밖 값은 도면 글자일 수 있어 남기지 않는다. 검사에 걸린 코드가 불일치보다 먼저다
+    (unit_label(role="GAS_PIPE"), saved(status="HELD", hold="AI_OUT_OF_DOMAIN")),
+])
+def test_two_models_save_agreed_or_held_candidate(dxf, two_models, second, expected):
+    two_models[0].responses, two_models[1].responses = [unit_label()], [second]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    assert db.candidates == expected
+    assert db.ai_config["L1"]["verifier"] == {"model": "claude-haiku-5-5", "effort": None}
+
+
 def test_same_layer_twice_is_held_without_picking_one(dxf, fake_model):
     """한 응답에 같은 레이어가 둘이면 순서와 상관없이 역할 UNKNOWN, 이유 없음, HELD다"""
     two = unit_label()     # 첫 항목은 근거가 맞고 둘째 항목은 근거가 글자 예시에 없다(엔진 보류 코드가 항목마다 다르다)

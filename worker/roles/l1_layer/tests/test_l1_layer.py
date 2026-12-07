@@ -44,7 +44,7 @@ def test_normal_candidates_are_pending():
                 layer("범례", "LEGEND_TABLE", "Ø9.52 액관"))])
     assert {k: (v.status, v.candidates["fake"].value["role"]) for k, v in r.items()} == {
         "DVM_PIPE": ("PENDING", "REFRIGERANT_PIPE"), "드레인": ("PENDING", "DRAIN_PIPE"), "범례": ("PENDING", "LEGEND_TABLE")}
-    assert r["범례"].candidates["fake"].value["evidenceSamples"] == ["Ø9.52 액관"]   # MTEXT 한 구절 인용
+    assert r["범례"].candidates["fake"].raw["evidence"] == ["Ø9.52 액관"]   # MTEXT 한 구절 인용
 
 
 def test_thirteenth_role_holds_only_that_layer():
@@ -152,6 +152,40 @@ def test_pipe_tag_with_attribute_definitions_only_passes_g3():
 
 def test_provider_exception_is_logged_with_type(caplog):
     task, = MODULE.prepare(FakeContext(layers=[DRAIN]), DOC)
-    r, = harness.run_task(MODULE, task, FakeProvider([RuntimeError("Error code: 400 형식")]))
+    r, = harness.run_task(MODULE, task, FakeProvider([RuntimeError("400 도면 글자")]))
     assert r.hold_code == "AI_NO_RESPONSE"
-    assert "L1 layers#1 호출 실패 RuntimeError: Error code: 400 형식" in caplog.text
+    assert "L1 layers#1 호출 실패 RuntimeError" in caplog.text and "도면 글자" not in caplog.text
+
+
+# ---------- 두 모델 확인 (G5) ----------
+
+def settled(luna, haiku, layers=(PIPE, DRAIN)):
+    """두 모델의 응답으로 돌려 레이어별 (역할, 보류 코드)를 낸다. 응답이 None이면 그 모델은 답하지 못했다."""
+    task, = MODULE.prepare(FakeContext(layers=list(layers)), DOC)
+    results = harness.run_task(MODULE, task, FakeProvider([luna, luna], "luna"), FakeProvider([haiku, haiku], "haiku"))
+    out = {}
+    for r in results:
+        _, c, hold = MODULE.settle(r, "luna")
+        out[r.pair_key] = (c.value["role"], hold)
+    return out
+
+
+def test_same_role_agrees_even_if_evidence_sure_and_reason_differ():
+    other = {**layer("DVM_PIPE", "REFRIGERANT_PIPE", "Ø15.88 RG"), "sure": False, "reason": "다른 이유"}
+    assert settled(ok(layer("DVM_PIPE", "REFRIGERANT_PIPE", "Ø9.52")), ok(other)) == {"DVM_PIPE": ("REFRIGERANT_PIPE", None)}
+
+
+def test_key_role_seen_by_either_model_is_held_when_they_differ():
+    assert settled(ok(layer("드레인", "UNKNOWN")), ok(layer("드레인", "DRAIN_PIPE"))) == {"드레인": ("UNKNOWN", "AI_DISAGREE")}
+    assert settled(ok(layer("드레인", "DRAIN_PIPE")), ok(layer("드레인", "UNKNOWN"))) == {"드레인": ("DRAIN_PIPE", "AI_DISAGREE")}
+
+
+def test_other_roles_follow_primary_when_they_differ():
+    assert settled(ok(layer("드레인", "ARCH_BACKGROUND")), ok(layer("드레인", "UNKNOWN"))) == {"드레인": ("ARCH_BACKGROUND", None)}
+    # 주 모델의 답이 검사(G2)에 걸렸으면 그 보류는 남는다
+    assert settled(ok(layer("드레인", "ARCH_BACKGROUND", "없는 글자")), ok(layer("드레인", "UNKNOWN")))["드레인"][1] == "AI_NO_EVIDENCE"
+
+
+def test_silent_verifier_holds_key_roles_only():
+    r = settled(ok(layer("DVM_PIPE", "REFRIGERANT_PIPE", "Ø9.52"), layer("드레인", "ARCH_BACKGROUND")), None)
+    assert r == {"DVM_PIPE": ("REFRIGERANT_PIPE", "AI_NO_RESPONSE"), "드레인": ("ARCH_BACKGROUND", None)}

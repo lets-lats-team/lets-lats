@@ -1,7 +1,8 @@
 """L1 실제 호출 1회와 정확도 (개발 계획 M2A, PR 11A 설계 5장). 저장소 밖 정답 JSON과 비교한다.
 
 실행(저장소 루트): worker/.venv/Scripts/python.exe worker/scripts/l1_eval.py <도면.dxf> <정답.json> [--provider luna|haiku]
-  [--runs N] [--prompt 버전] [--no-attrib] [--effort off|low|medium] [--timeout 초] [--max-tokens N] [--exclude-suffix _DIA] [--out 결과.json]
+  [--verifier haiku] [--runs N] [--prompt 버전] [--no-attrib] [--effort off|low|medium] [--timeout 초] [--max-tokens N] [--exclude-suffix _DIA] [--out 결과.json]
+- --verifier를 주면 두 모델로 확인한(G5) 결과를 채점한다. --verifier-effort를 주지 않으면 확인 모델은 생각을 끈다
 - 조건 비교(L1-ACCURACY 설계 3장): --runs로 같은 조건을 여러 번 돌려 평균, 최소, 최대를 본다. 실행마다 답이 흔들린다
 - --out 파일에는 회차별 정답 수와 레이어별 정답, 후보 역할, 상태만 남긴다. 근거 글자는 남기지 않는다
 - 정답 JSON: {"레이어 이름": "12종 코드"}. 개체가 1개 이상인 레이어 전체(L1이 보내는 범위)
@@ -14,6 +15,7 @@ import argparse
 import json
 import sys
 import uuid
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # 저장소 루트에서 worker 패키지를 찾는다
@@ -29,23 +31,28 @@ OUT_OF_RANGE = "(범위 밖)"
 CORE = ("REFRIGERANT_PIPE", "DRAIN_PIPE", "DEMOLITION", "LEGEND_TABLE", "UNIT_LABEL")   # 냉매배관, 드레인, 철거, 기호표, 장비
 
 
-def score(answers: dict[str, str], results, log=()) -> dict:
+def score(answers: dict[str, str], results, log=(), primary: str | None = None) -> dict:
     """맞음은 PENDING 후보의 역할이 정답과 같을 때. HELD와 후보 없음은 틀림. 핵심은 정답 역할이 CORE인 레이어"""
     got = {r.pair_key: r for r in results if r.pair_key is not None}
+    seen = Counter(r.pair_key for r in results)
     rows = []
     calls = {"calls": len(log), "latencyMs": sum(x[1] for x in log), "tokensIn": sum(x[2] for x in log),
              "tokensOut": sum(x[3] for x in log)}      # 예산의 호출 기록. 후보 0건 응답의 호출도 들어 있다
     for name, answer in answers.items():
         r = got.get(name)
-        value = next(iter(r.candidates.values())).value if r and r.candidates else {}
-        role = value.get("role")
+        role = sure = hold = None
+        if r and r.candidates:
+            _, c, hold = L1LayerModule.settle(r, primary or next(iter(r.candidates)))
+            role, sure = c.value["role"], c.raw.get("sure")
+        if r and (seen[name] > 1 or not r.candidates):     # 한 응답에 같은 이름이 둘이면 엔진의 보류 코드를 그대로 쓴다
+            hold = r.hold_code
         if role is not None and role not in LAYER_ROLES:
             role = OUT_OF_RANGE                       # 12종 밖 값은 도면 글자일 수 있어 남기지 않는다
-        status = "없음" if r is None else (r.hold_code or r.status)
+        status = "없음" if r is None else (hold or "PENDING")
         # 판단 이유(reason)는 도면 글자를 옮길 수 있어 남기지 않는다. sure는 l1-v3부터 있다
         # aiStatus는 A04 aiCandidate.status와 같은 뜻(SURE, UNSURE, HELD). status는 검사 결과(PENDING이나 보류 코드)
-        ai_status = None if r is None else "HELD" if r.status == "HELD" else "UNSURE" if value.get("sure") is False else "SURE"
-        rows.append({"name": name, "answer": answer, "role": role, "status": status, "sure": value.get("sure"),
+        ai_status = None if r is None else "HELD" if hold else "UNSURE" if sure is False else "SURE"
+        rows.append({"name": name, "answer": answer, "role": role, "status": status, "sure": sure,
                      "aiStatus": ai_status, "ok": status == "PENDING" and role == answer})
     core = [x for x in rows if x["answer"] in CORE]
     return {**calls, "rows": rows, "total": len(rows), "correct": sum(x["ok"] for x in rows),
@@ -62,11 +69,11 @@ def smoke_ok(s: dict) -> bool:
             and s["calls"] > 0 and s["tokensIn"] > 0 and s["tokensOut"] > 0)
 
 
-def run_once(module, args, answers, layers, routing, provider) -> dict:
+def run_once(module, args, answers, layers, routing, provider, verifier=None) -> dict:
     budget = routing.budget()
     ctx = WorkerContext(uuid.uuid4(), layers, routing.limits("L1"))
     doc = DocumentRef(id=uuid.uuid4(), role="DRAWING", file_name=args.drawing.name, extension="dxf")
-    s = score(answers, run_role(module, ctx, doc, provider, budget), budget.log)
+    s = score(answers, run_role(module, ctx, doc, provider, budget, verifier), budget.log, provider.name)
     s["usd"] = budget.usd
     s["maxLatencyMs"] = max((x[1] for x in budget.log), default=0)
     s["meanLatencyMs"] = round(s["latencyMs"] / s["calls"]) if s["calls"] else 0
@@ -97,6 +104,8 @@ def main(argv=None, provider=None) -> dict:
     ap.add_argument("drawing", type=Path)
     ap.add_argument("answers", type=Path)
     ap.add_argument("--provider", choices=("luna", "haiku"), default="luna")
+    ap.add_argument("--verifier", choices=("haiku",), help="주 모델(luna)의 답을 확인할 모델")
+    ap.add_argument("--verifier-effort", choices=("low", "medium"))
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--prompt", default=PROMPT_VERSION)
     ap.add_argument("--no-attrib", action="store_true", help="블록 속성 값 없이 요약한다(측정 기준 A)")
@@ -108,9 +117,12 @@ def main(argv=None, provider=None) -> dict:
     args = ap.parse_args(argv)
     if args.runs < 1 or (args.timeout is not None and args.timeout < 1) or (args.max_tokens is not None and args.max_tokens < 1):
         ap.error("--runs, --timeout, --max-tokens는 1 이상")
+    if args.verifier == args.provider:
+        ap.error("주 모델과 확인 모델은 달라야 한다")
     answers = json.loads(args.answers.read_text(encoding="utf-8"))
     routing = Routing()
     role = routing.config["roles"]["L1"]
+    role["verifierEffort"] = args.verifier_effort
     if args.effort == "off":
         role.pop("effort", None)
     elif args.effort:
@@ -125,7 +137,8 @@ def main(argv=None, provider=None) -> dict:
     layers = layer_summary(read_dxf(args.drawing), attribs=not args.no_attrib)      # 도면은 한 번만 읽는다
     runs = []
     for i in range(1, args.runs + 1):
-        s = run_once(module, args, answers, layers, routing, provider or routing.provider("L1", args.provider))
+        s = run_once(module, args, answers, layers, routing, provider or routing.provider("L1", args.provider),
+                     routing.provider("L1", args.verifier, "verifierEffort") if args.verifier else None)
         runs.append(s)
         if args.runs == 1:
             for x in s["rows"]:
@@ -142,7 +155,7 @@ def main(argv=None, provider=None) -> dict:
             print(f"작업 {key} 보류 {hold}")
         if s["outside"]:
             print("정답에 없는 레이어 후보:", ", ".join(s["outside"]))
-    report = {"drawing": args.drawing.name, "provider": args.provider, "prompt": module.prompt_version, "attrib": not args.no_attrib,
+    report = {"drawing": args.drawing.name, "provider": args.provider, "verifier": args.verifier, "verifierEffort": args.verifier_effort, "prompt": module.prompt_version, "attrib": not args.no_attrib,
               "effort": role.get("effort", "low" if args.provider == "luna" else None), "timeoutS": role["timeout_s"],
               "maxTokens": role["max_tokens"],
               "correct": summary(runs), "coreCorrect": summary(runs, "coreCorrect"), "held": summary(runs, "heldCount"),

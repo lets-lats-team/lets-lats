@@ -1,5 +1,5 @@
 {
-  "notes": "근거: AI 설계 11.2, 11.3, 멀티에이전트 구성 5장. 시연(P0)은 역할마다 모델 하나(verifier null). 값을 바꾸면 이유를 DECISIONS.md에 남긴다. 단가는 AI 설계 2장(100만 토큰당 입력, 출력 달러)",
+  "notes": "근거: AI 설계 11.2, 11.3, 멀티에이전트 구성 5장. verifier가 있으면 두 모델로 확인한다(G5, D-078). 값을 바꾸면 이유를 DECISIONS.md에 남긴다. 단가는 AI 설계 2장(100만 토큰당 입력, 출력 달러)",
   "providers": {
     "luna": {"model": "gpt-6-luna", "usdPerMTok": [0.10, 0.50]},
     "haiku": {"model": "claude-haiku-5-5", "usdPerMTok": [0.10, 0.50]}

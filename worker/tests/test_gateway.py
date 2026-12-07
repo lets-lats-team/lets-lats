@@ -109,6 +109,32 @@ def test_adapter_exception_is_no_response_and_still_counted():
     assert (r.hold_code, budget.calls) == ("AI_NO_RESPONSE", 1)
 
 
+# ---------- 확인 모델 (G5) ----------
+
+TWO = PRICES | {"check": (0.10, 0.50)}
+
+
+def test_verifier_is_called_and_both_calls_are_counted():
+    budget = Budget(150, 480, 1.0, TWO)
+    r, = run_role(MODULE, ctx(), DOC, Spy([OK]), budget, Spy([OK], "check"))
+    assert (r.status, r.agreed, [c.is_primary for c in r.calls]) == ("PENDING", True, [True, False])
+    assert budget.calls == 2 and [m for m, *_ in budget.log] == ["fake", "check"]
+
+
+def test_verifier_needs_budget_for_both_models():
+    provider = FakeProvider([OK])
+    r, = run_role(MODULE, ctx(), DOC, provider, Budget(3, 480, 1.0, TWO), FakeProvider([OK], "check"))   # 두 모델이면 최대 4회
+    assert (r.hold_code, provider.requests) == ("AI_BUDGET", [])
+
+
+@pytest.mark.parametrize("first, kept", [(OK, 1), (None, 1)])       # 확인 모델만 막힘, 주 모델 재요청부터 막힘
+def test_cost_limit_before_verifier_holds_task_and_keeps_real_calls(first, kept):
+    budget = Budget(150, 480, 0.0001, TWO)                           # 첫 호출 $0.0002
+    verifier = Spy([OK], "check")
+    r, = run_role(MODULE, ctx(), DOC, Spy([first, OK]), budget, verifier)
+    assert (r.hold_code, len(r.calls), budget.calls, verifier.requests) == ("AI_BUDGET", kept, 1, [])
+
+
 # ---------- 어댑터 응답 해석 (가짜 SDK 클라이언트) ----------
 
 PARTS = [Part(kind="text", text="레이어 줄")]
