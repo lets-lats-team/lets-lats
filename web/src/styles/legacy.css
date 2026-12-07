@@ -288,7 +288,7 @@ kbd{font:700 12px var(--n);background:var(--card);border:1px solid var(--line);b
 .bld-tags{list-style:none;margin:0 0 34px;padding:0;display:flex;gap:8px;flex-wrap:wrap}.bld-tags li{border:1px solid #ffffff33;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:700}
 .bld-ctl{display:flex;align-items:center;gap:18px}.bld-n{font:700 13px var(--n);color:#ffffff99;letter-spacing:.08em}
 .bld-dots{display:flex;gap:8px}.bld-dots button{width:34px;height:6px;border-radius:3px;border:0;background:#ffffff33;padding:0;position:relative;overflow:hidden}
-.bld-dots button[aria-selected=true]:after{content:"";position:absolute;inset:0;background:#E3A37F;transform-origin:left;animation:bfill 3s linear forwards}
+.bld-dots button[aria-selected=true]:after{content:"";position:absolute;inset:0;background:#ff4d8a;transform-origin:left;animation:bfill 3s linear forwards}
 .bld.paused .bld-dots button[aria-selected=true]:after{animation:none;transform:none}
 @keyframes bfill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 .bld-txt.swap>*{animation:bswap .6s cubic-bezier(.2,.8,.2,1) both}.bld-txt.swap>*:nth-child(2){animation-delay:.05s}.bld-txt.swap>*:nth-child(3){animation-delay:.1s}.bld-txt.swap>*:nth-child(4){animation-delay:.15s}

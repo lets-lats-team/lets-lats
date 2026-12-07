@@ -58,3 +58,19 @@ test('랜딩 히어로: 아래 칸(입력 · 판독 · 검토 · 출력)을 누�
     await expect(slots.nth(i)).toHaveAttribute('aria-pressed', 'true');
   }
 });
+
+test('랜딩 건물 장면: 점(칸)을 누르면 누른 장면으로, 화살표는 앞뒤 장면으로 간다', async ({ page }) => {
+  await page.goto('/#inside');
+  const n = page.locator('#bN');
+  const dots = page.locator('#bDots button');
+  await expect(dots).toHaveCount(4);
+  for (const i of [1, 2, 3, 0, 2]) {
+    await dots.nth(i).click();
+    await expect(n).toHaveText(`0${i + 1} / 04`);
+    await expect(dots.nth(i)).toHaveAttribute('aria-selected', 'true');
+  }
+  await page.getByRole('button', { name: '다음 장면' }).click();
+  await expect(n).toHaveText('04 / 04');
+  await page.getByRole('button', { name: '이전 장면' }).click();
+  await expect(n).toHaveText('03 / 04');
+});
