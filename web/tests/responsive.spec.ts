@@ -45,3 +45,16 @@ test('창 폭을 줄여도 상단 바와 버튼이 줄바꿈되거나 넘치지 
     }
   }
 });
+
+test('랜딩 히어로: 아래 칸(입력 · 판독 · 검토 · 출력)을 누르면 그 장면으로 간다', async ({ page }) => {
+  await page.goto('/#top');
+  const cap = page.locator('#cap');
+  const slots = page.getByRole('group', { name: '장면 고르기' }).getByRole('button');
+  await expect(slots).toHaveCount(4);
+  const want = ['01 · 받은 CAD 도면', '02 · 계통 검산', '03 · 원본 근거 검토', '04 · LATS 초안'];
+  for (const i of [3, 0, 2, 1]) {
+    await slots.nth(i).click();
+    await expect(cap).toContainText(want[i]);
+    await expect(slots.nth(i)).toHaveAttribute('aria-pressed', 'true');
+  }
+});

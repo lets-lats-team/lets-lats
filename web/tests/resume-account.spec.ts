@@ -43,3 +43,25 @@ test('랜딩의 [내 작업]은 작업 목록을 열고, 목록의 [이어서 �
   await expect(page.locator('.acct-resume')).toHaveAttribute('href', `#${opened}`);
   if (shots) await page.screenshot({ path: `${shots}/account-${info.project.name}.png`, fullPage: true });
 });
+
+test('로그아웃했다가 다시 로그인하면 하던 작업 화면으로 바로 이어서 들어간다', async ({ page }) => {
+  const login = async () => {
+    await page.getByLabel('아이디').fill('123');
+    await page.getByLabel('비밀번호').fill('123456');
+    await page.getByRole('button', { name: '로그인하기' }).click();
+  };
+  await page.goto('/#projects');
+  await login();
+  await expect(page).toHaveURL(/#top$/);
+  await page.goto('/#layers?p=p_done');
+  await expect(page.getByRole('heading', { name: '레이어 역할 지정' })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('letslats-ui') ?? '')).toContain('"projectId":"p_done"');
+
+  await page.getByRole('button', { name: '로그아웃' }).first().click();
+  await expect(page).toHaveURL(/#(top|login)$/);
+  await page.goto('/#login');
+  await expect(page.getByRole('heading', { name: '로그인' })).toBeVisible();
+  await login();
+  await expect(page).toHaveURL(/#layers\?p=p_done$/);
+  await expect(page.getByRole('heading', { name: '레이어 역할 지정' })).toBeVisible();
+});

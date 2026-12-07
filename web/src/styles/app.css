@@ -509,13 +509,28 @@ button.mcard:active {
   max-width: 100%;
 }
 
-.hero-meta>span {
+/* 히어로 아래 칸(입력 · 판독 · 검토 · 출력): 누르면 그 장면으로. 지금 장면 칸은 밝게 */
+.hero-meta>button {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  padding: 6px 10px;
+  margin: -6px -10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  opacity: .72;
+  transition: opacity .2s, background .2s;
 }
 
-.hero-meta>span>b {
+.hero-meta>button:hover { opacity: 1; background: #ffffff14; }
+.hero-meta>button[aria-pressed=true] { opacity: 1; box-shadow: inset 0 -2px 0 #ff4d8a; }
+
+.hero-meta>button>b {
   flex-shrink: 0;
 }
 /* ---------- 내 정보 ---------- */

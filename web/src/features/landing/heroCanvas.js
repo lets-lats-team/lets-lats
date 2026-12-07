@@ -1,6 +1,6 @@
 // @ts-nocheck
 /* 기존 웹사이트 히어로 캔버스(해 질 녘 도시 · 청사진 타워 · 냉매 배관 흐름)를 그대로 재사용합니다. */
-export function initHero(cv, hero, capEl, nav){
+export function initHero(cv, hero, capEl, nav, onStage){
 let introT0=performance.now()-2300;let alive=true;const cleanups=[];
 /* ---------------- hero canvas ---------------- */
 const cx=cv.getContext('2d');let W=0,H=0,DPR=1,mx=0,my=0,sy=0;
@@ -13,6 +13,8 @@ hero.addEventListener('pointermove',e=>{const b=hero.getBoundingClientRect();mx=
 const onScroll=()=>{sy=scrollY;nav&&nav.classList.toggle('solid',scrollY>innerHeight*0.7)};addEventListener('scroll',onScroll,{passive:true});cleanups.push(()=>removeEventListener('scroll',onScroll));
 const caps=[['01 · 받은 CAD 도면','도면의 선과 글자를 읽어'],['02 · 계통 검산','실외기에서 실내기까지 연결하고'],['03 · 원본 근거 검토','담당자가 근거를 보며 확정'],['04 · LATS 초안','SHD(X)로 후속 설계 연결']];
 let capI=-1;
+/* 장면 고르기: 아래 칸(입력 · 판독 · 검토 · 출력)을 누르면 그 장면으로 가서 잠시 머문 뒤 다시 돌아간다 */
+const HOLD=6000;let capOff=0,holdI=-1,holdUntil=0,lastT=0;
 function draw(now){
  const t=(now-introT0)/1000; const ease=x=>1-Math.pow(1-Math.min(1,Math.max(0,x)),3);
  const hz=H*0.8; const px=mx*18, py=my*10, sc=1+Math.sin(t*0.08)*0.012+Math.min(sy/H,1)*0.06;
@@ -46,9 +48,12 @@ function draw(now){
  cx.strokeStyle='rgba(255,255,255,.05)';cx.lineWidth=1;for(let i=-10;i<=10;i++){cx.beginPath();cx.moveTo(W/2+px,hz+8);cx.lineTo(W/2+i*W*0.12+px*2,H);cx.stroke()}
  // dust
  cx.fillStyle='rgba(255,220,200,.35)';for(let i=0;i<40;i++){const x=(i*97.3+t*(6+i%5))%W,y=(i*53.7+Math.sin(t*.4+i)*20)%(hz);cx.globalAlpha=.15+.25*Math.sin(t+i);cx.fillRect(x,y,1.5,1.5)}cx.globalAlpha=1;
- const ci=Math.min(3,Math.floor(Math.max(0,t-0.5)/2.6)%4);if(ci!==capI){capI=ci;capEl.innerHTML=`<b>${caps[ci][0]}</b>${caps[ci][1]}`}
+ lastT=t;if(holdI>=0&&now>=holdUntil){capOff=t-(0.5+holdI*2.6+0.001);holdI=-1}
+ const ci=holdI>=0?holdI:Math.min(3,Math.floor(Math.max(0,t-capOff-0.5)/2.6)%4);if(ci!==capI){capI=ci;capEl.innerHTML=`<b>${caps[ci][0]}</b>${caps[ci][1]}`;onStage&&onStage(ci)}
  if(!document.hidden&&hero.getBoundingClientRect().bottom>0)(alive&&requestAnimationFrame(draw));else setTimeout(()=>(alive&&requestAnimationFrame(draw)),400);
 }
 (alive&&requestAnimationFrame(draw));
-return ()=>{alive=false;cleanups.forEach(f=>f())};
+const stop=()=>{alive=false;cleanups.forEach(f=>f())};
+stop.go=(i)=>{holdI=Math.max(0,Math.min(3,i));holdUntil=performance.now()+HOLD;capI=-1;void lastT};
+return stop;
 }
