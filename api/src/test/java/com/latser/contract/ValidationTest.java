@@ -210,7 +210,7 @@ class ValidationTest {
         expectInvalid(HttpMethod.PATCH, ANALYSIS + "/reviews", date, null);
     }
 
-    /** oneOf의 모든 분기가 정상 요청으로 통과하는지 본다. 검증을 통과하면 껍데기의 501이 나온다 */
+    /** oneOf의 모든 분기가 정상 요청으로 통과하는지 본다. 검증을 통과하면 없는 분석이라 404가 나온다 */
     @Test
     void everyBranchOfPolymorphicRequestsIsAccepted() throws Exception {
         for (String action : new String[] {"CONFIRM", "HOLD"}) {
@@ -221,7 +221,7 @@ class ValidationTest {
                 item.remove("value");
             }
             mvc.perform(request(HttpMethod.PATCH, ANALYSIS + "/reviews").contentType(MediaType.APPLICATION_JSON).content(body.toString()))
-                    .andExpect(status().isNotImplemented());
+                    .andExpect(status().isNotFound());
         }
         for (String format : new String[] {"CSV", "PDF"}) {
             ObjectNode body = examples.body("CreateExportRequest");

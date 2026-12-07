@@ -85,7 +85,9 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     ProblemDetail apiError(ApiException e, HttpServletRequest request) {
-        return problem(e.code(), request);
+        ProblemDetail p = problem(e.code(), request);
+        e.properties().forEach(p::setProperty);
+        return p;
     }
 
     @ExceptionHandler(NotFoundException.class)

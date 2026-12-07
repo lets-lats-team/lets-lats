@@ -51,7 +51,6 @@ class NotImplementedTest {
         String export = "/api/exports/" + Examples.EXPORT_ID;
         return Stream.of(
                 Arguments.of("A04A", HttpMethod.GET, analysis + "/background", null),
-                Arguments.of("A05", HttpMethod.PATCH, analysis + "/reviews", "SaveReviewsRequest"),
                 Arguments.of("A08", HttpMethod.POST, export + "/lats-checks", "CreateLatsCheckRequest"));
     }
 
