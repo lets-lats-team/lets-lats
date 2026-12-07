@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -180,14 +181,21 @@ class AnalysisController {
         AiCandidateStatus status = status(candidate.path("status"));
         boolean held = status == AiCandidateStatus.HELD;
         String holdCode = text(candidate.path("holdCode"));
-        return Arrays.stream(LayerRole.values()).filter(r -> r.name().equals(role.asString())).findFirst()
+        List<LayerRole> disagreed = held && "AI_DISAGREE".equals(holdCode)
+                ? candidate.path("disagreedRoles").valueStream().flatMap(r -> layerRole(r).stream()).toList() : null;
+        return layerRole(role)
                 .map(r -> new Layer.AiCandidate(held ? LayerRole.UNKNOWN : r, texts, status, text(candidate.path("reason")),
-                        held && holdCode != null && HOLD_CODES.contains(holdCode) ? holdCode : null))
+                        held && holdCode != null && HOLD_CODES.contains(holdCode) ? holdCode : null, disagreed))
                 .orElse(null);
     }
 
-    /** L1 후보에 붙는 보류 코드(G2, G3). 그 밖의 값은 계약에 없어 null로 낸다. Set.of는 null 조회에서 예외를 던지므로 null을 먼저 거른다 */
-    private static final Set<String> HOLD_CODES = Set.of("AI_NO_EVIDENCE", "AI_OUT_OF_DOMAIN");
+    private static Optional<LayerRole> layerRole(JsonNode node) {
+        String value = text(node);
+        return Arrays.stream(LayerRole.values()).filter(r -> r.name().equals(value)).findFirst();
+    }
+
+    /** L1 후보에 붙는 보류 코드(G2, G3, G5). 그 밖의 값은 계약에 없어 null로 낸다. Set.of는 null 조회에서 예외를 던지므로 null을 먼저 거른다 */
+    private static final Set<String> HOLD_CODES = Set.of("AI_NO_EVIDENCE", "AI_OUT_OF_DOMAIN", "AI_DISAGREE", "AI_NO_RESPONSE");
 
     private static AiCandidateStatus status(JsonNode node) {
         String value = text(node);

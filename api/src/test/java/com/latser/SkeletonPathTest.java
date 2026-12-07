@@ -147,8 +147,12 @@ class SkeletonPathTest {
                        (?, 'ZZ_P1', '{"LINE": 1}', '[]', '{"role": {}, "evidenceSamples": []}'),
                        (?, 'ZZ_P2', '{"LINE": 1}', '[]', '{"role": "UNKNOWN", "evidenceSamples": {}}'),
                        (?, 'ZZ_P3', '{"LINE": 1}', '[]', '{"role": "UNKNOWN", "evidenceSamples": [], "status": "MAYBE", "reason": 3}'),
-                       (?, 'ZZ_V2', '{"LINE": 1}', '[]', '{"role": "ANNOTATION", "evidenceSamples": [], "promptVersion": "l1-v2"}')""",
-                aid, aid, aid, aid, aid, aid, aid, aid, aid);
+                       (?, 'ZZ_V2', '{"LINE": 1}', '[]', '{"role": "ANNOTATION", "evidenceSamples": [], "promptVersion": "l1-v2"}'),
+                       (?, 'ZZ_X1', '{"LINE": 1}', '[]', '{"role": "DRAIN_PIPE", "evidenceSamples": [], "status": "HELD",
+                         "holdCode": "AI_DISAGREE", "disagreedRoles": ["DRAIN_PIPE", "REFRIGERANT_PIPE", "오타", 3]}'),
+                       (?, 'ZZ_X2', '{"LINE": 1}', '[]', '{"role": "DRAIN_PIPE", "evidenceSamples": [], "status": "HELD",
+                         "holdCode": "AI_NO_RESPONSE"}')""",
+                aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid);
         mvc.perform(get("/api/analyses/" + analysisId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.layers[0].aiCandidate.role").value("UNIT_LABEL"))
@@ -189,7 +193,18 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.layers[9].aiCandidate.role").value("ANNOTATION"))
                 .andExpect(jsonPath("$.layers[9].aiCandidate.status").value(nullValue()))
                 .andExpect(jsonPath("$.layers[9].aiCandidate.reason").value(nullValue()))
-                .andExpect(jsonPath("$.layers[9].aiCandidate.holdCode").value(nullValue()));
+                .andExpect(jsonPath("$.layers[9].aiCandidate.holdCode").value(nullValue()))
+                .andExpect(jsonPath("$.layers[9].aiCandidate.disagreedRoles").value(nullValue()))
+                // 두 모델의 답이 다르면 역할은 UNKNOWN이고 두 역할을 함께 준다. 12종 밖 값은 뺀다
+                .andExpect(jsonPath("$.layers[10].name").value("ZZ_X1"))
+                .andExpect(jsonPath("$.layers[10].aiCandidate.role").value("UNKNOWN"))
+                .andExpect(jsonPath("$.layers[10].aiCandidate.holdCode").value("AI_DISAGREE"))
+                .andExpect(jsonPath("$.layers[10].aiCandidate.disagreedRoles.length()").value(2))
+                .andExpect(jsonPath("$.layers[10].aiCandidate.disagreedRoles[0]").value("DRAIN_PIPE"))
+                .andExpect(jsonPath("$.layers[10].aiCandidate.disagreedRoles[1]").value("REFRIGERANT_PIPE"))
+                .andExpect(jsonPath("$.layers[11].aiCandidate.role").value("UNKNOWN"))
+                .andExpect(jsonPath("$.layers[11].aiCandidate.holdCode").value("AI_NO_RESPONSE"))
+                .andExpect(jsonPath("$.layers[11].aiCandidate.disagreedRoles").value(nullValue()));
 
         // 워커가 층 수 후보를 남긴 분석(D-060). sourceRefId와 공사 방식 제안은 아직 없다
         jdbc.update("""

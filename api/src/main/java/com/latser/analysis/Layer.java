@@ -28,7 +28,11 @@ public record Layer(
             @Schema(description = "AI가 쓴 판단 이유 한 문장(80자 이내)", example = "이름 PIPE와 선 개체 125개로 냉매배관으로 봄")
             @Nullable String reason,
             @Schema(description = "HELD일 때 보류 코드. 알려진 값: AI_NO_EVIDENCE(근거 글자가 글자 예시에 없음), "
-                    + "AI_OUT_OF_DOMAIN(12종 밖 역할이거나 그 역할에 필요한 개체가 없음)", example = "AI_OUT_OF_DOMAIN")
-            @Nullable String holdCode) {
+                    + "AI_OUT_OF_DOMAIN(12종 밖 역할이거나 그 역할에 필요한 개체가 없음), AI_DISAGREE(두 모델이 고른 역할이 다름), "
+                    + "AI_NO_RESPONSE(한 모델만 답함)", example = "AI_OUT_OF_DOMAIN")
+            @Nullable String holdCode,
+            @Schema(description = "holdCode가 AI_DISAGREE일 때 모델들이 고른 역할. 담당자가 이 중에서 고르거나 다른 역할을 정한다. 그 밖에는 null이다",
+                    example = "[\"REFRIGERANT_PIPE\", \"DRAIN_PIPE\"]")
+            @Nullable List<LayerRole> disagreedRoles) {
     }
 }
