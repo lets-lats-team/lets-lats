@@ -15,7 +15,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import cad_graph
+from . import cad_graph, model_match
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -24,13 +24,13 @@ from .gateway.context import WorkerContext
 from .gateway.routing import Routing
 from .gateway.run import run_role
 from .roles import registry
-from .roles.contract import LAYER_ROLES, DocumentRef
+from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 from .export.shd_archive import read_shd, write_shd
 from .export.shd_tree import build_tree
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s2-attrib1 floor1 s3s4-2 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
+PARSER_VERSION = f"s2-attrib1 floor1 s3s4-2 s9-1 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통, 모델 후보 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
 MODULE_VERSION = "skeleton-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -67,19 +67,19 @@ def suggest_inputs(analysis_id, doc) -> dict | None:
     return {"floorCount": floor} if floor else None
 
 
-def ai_plan(ai_enabled: bool):
-    """이 분석에서 L1을 돌릴 (모듈, 배정). 동의가 없거나 모듈, 배정, 주 모델 키가 없으면 None이고 모델 호출은 0회다."""
+def ai_plan(ai_enabled: bool, role: str):
+    """이 분석에서 role을 돌릴 (모듈, 배정). 동의가 없거나 모듈, 배정, 주 모델 키가 없으면 None이고 모델 호출은 0회다."""
     if not ai_enabled:
         return None
     try:
-        module, routing = registry.discover().get("L1"), Routing()
+        module, routing = registry.discover().get(role), Routing()
         # 재사용 키에 넣을 모델 이름까지 여기서 읽어 설정 오류가 이 try 안에서 나게 한다
-        ready = module is not None and routing.ready("L1") and bool(routing.model(routing.primary("L1")))
-    except Exception:  # noqa: BLE001 - 선택 기능인 L1의 설정 오류로 분석을 실패시키지 않는다
-        log.exception("L1 준비 실패, 레이어 역할 후보 없이 진행")
+        ready = module is not None and routing.ready(role) and bool(routing.model(routing.primary(role)))
+    except Exception:  # noqa: BLE001 - 선택 기능인 AI의 설정 오류로 분석을 실패시키지 않는다
+        log.exception("%s 준비 실패, AI 후보 없이 진행", role)
         return None
     if not ready:
-        log.warning("AI를 켠 프로젝트지만 L1 모듈이나 주 모델 키가 없어 레이어 역할 후보 없이 진행")
+        log.warning("AI를 켠 프로젝트지만 %s 모듈이나 주 모델 키가 없어 AI 후보 없이 진행", role)
         return None
     return module, routing
 
@@ -127,6 +127,51 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict 
     return out
 
 
+def suggest_types(job: dict, texts: list[str], module, routing) -> dict:
+    """L4: 도면의 실내기 형식 글자 → (카탈로그 형식 이름들, 두 모델이 같은지). 답이 다르면 둘 다 낸다(D-078).
+    모델 하나로 돌렸으면 같은지는 None이다. 실패해도 분석은 계속한다."""
+    try:
+        doc = DocumentRef(id=job["document_id"], role="DRAWING", file_name=job["file_name"],
+                          extension=Path(job["file_name"]).suffix.lstrip(".").lower())
+        budget, module = routing.budget(), type(module)(texts, model_match.indoor_types())
+        results = run_role(module, WorkerContext(job["id"], [], routing.limits("L4")), doc,
+                           routing.provider("L4"), budget, routing.verifier_provider("L4"))
+    except Exception:  # noqa: BLE001
+        log.exception("analysis %s L4 실패, 형식 후보 없이 진행", job["id"])
+        return {}
+    log.info("analysis %s L4 호출 %s, $%.5f, 결과 %s", job["id"], budget.log, budget.usd,
+             dict(Counter(r.hold_code or r.status for r in results)))
+    out = {}
+    for r in results:
+        if r.hold_code in (None, "AI_DISAGREE"):
+            names = dict.fromkeys(c.value["type"] for c in r.candidates.values() if c.value["type"] in module.types)
+            if names:
+                out[r.pair_key] = list(names), r.agreed
+    return out
+
+
+def fit_models(job: dict, graph: dict, plan) -> None:
+    """S9: 장비 검토 항목에 도면 용량과 LG 모델 후보를 넣는다. 모델은 담당자가 고르므로 model 값은 바꾸지 않는다."""
+    units = []
+    for item in (i for s in graph["systems"] for i in s["items"]):
+        v = item["original"]
+        if v["valueType"] == "EQUIPMENT":
+            fit = model_match.for_unit(v["elementKind"], v["model"], graph["schedule"])
+            # 같은 형식 글자를 쓰더라도 실외기와 모델이 정해진 실내기는 AI에 묻지 않는다
+            ask = fit["typeText"] and fit["candidates"] and all(c["reason"] == "TYPE_UNKNOWN" for c in fit["candidates"])
+            units.append((v, fit, ask))
+    unknown = sorted({fit["typeText"] for _, fit, ask in units if ask})
+    types = suggest_types(job, unknown, *plan) if plan and unknown else {}
+    for v, fit, ask in units:
+        models = fit["candidates"]
+        if ask and (found := types.get(normalize_text(fit["typeText"]))):
+            names, agreed = found
+            # 고른 형식에 맞는 용량이 없으면 다른 형식을 대신 내지 않고 비운다
+            models = [c | {"aiType": name, "aiAgreed": agreed} for name in names
+                      for c in model_match.candidates(v["elementKind"], name, fit["capacityKw"])]
+        v.update(capacityKw=fit["capacityKw"], typeText=fit["typeText"], modelCandidates=models)
+
+
 # 역할을 정하기 전 첫 분석은 고정 계통을 그대로 둔다. 출력 골격 경로가 아직 이것을 쓴다(PR 14, 15에서 바꿈)
 SKELETON_GRAPH = {"systems": [{"key": skeleton.SYSTEM_KEY, "graph": skeleton.SNAPSHOT, "items": []}], "items": []}
 
@@ -143,16 +188,17 @@ def handle_analysis(db, storage, job: dict) -> None:
                  (time.perf_counter() - started) * 1000)
         inp = job["input_json"] or {}
         roles = inp.get("layerRoles")       # 키가 있고 null이 아니면 역할 확정 분석이다(빈 객체 포함)
-        # 역할을 확정한 새 분석은 담당자가 이미 정했으니 L1 후보를 다시 만들지 않는다
-        plan = ai_plan(job["ai_enabled"] and roles is None)
+        # 첫 분석은 레이어 역할(L1), 담당자가 역할을 확정한 분석은 장비 형식(L4)만 AI에 묻는다
+        ai_role = "L1" if roles is None else "L4"
+        plan = ai_plan(job["ai_enabled"], ai_role)
         ai_config = {"aiEnabled": job["ai_enabled"]}
         if plan:                        # 실제로 돌릴 때만 모델과 프롬프트 판을 적어 재사용 키에 넣는다
             module, routing = plan
-            ai_config["L1"] = {"model": routing.model(routing.primary("L1")), "promptVersion": module.prompt_version,
-                               "effort": routing.config["roles"]["L1"].get("effort")}
-            if verifier := routing.verifier("L1"):
-                ai_config["L1"]["verifier"] = {"model": routing.model(verifier),
-                                               "effort": routing.config["roles"]["L1"].get("verifierEffort")}
+            ai_config[ai_role] = {"model": routing.model(routing.primary(ai_role)), "promptVersion": module.prompt_version,
+                                  "effort": routing.config["roles"][ai_role].get("effort")}
+            if verifier := routing.verifier(ai_role):
+                ai_config[ai_role]["verifier"] = {"model": routing.model(verifier),
+                                                  "effort": routing.config["roles"][ai_role].get("verifierEffort")}
         key = reuse_key(sha, PARSER_VERSION, job["input_json"], ai_config)
         if not db.record_source(job["id"], job["attempt"], job["document_id"], sha, PARSER_VERSION, ai_config, key):
             log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])
@@ -167,11 +213,17 @@ def handle_analysis(db, storage, job: dict) -> None:
             log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], (time.perf_counter() - started) * 1000)
     candidates = None
     if plan:
-        # AI 단계 상한 480초가 변환 뒤 남은 lease를 넘을 수 있어 L1 전에 lease를 다시 잡는다
+        # AI 단계 상한 480초가 변환 뒤 남은 lease를 넘을 수 있어 AI를 부르기 전에 lease를 다시 잡는다
         if not db.extend_lease(job["id"], job["attempt"]):
-            log.warning("analysis %s 실행 %d은 오래된 실행이라 L1 전에 멈춤", job["id"], job["attempt"])
+            log.warning("analysis %s 실행 %d은 오래된 실행이라 AI 전에 멈춤", job["id"], job["attempt"])
             return
-        candidates = suggest_layer_roles(job, layers, *plan)
+        if roles is None:
+            candidates = suggest_layer_roles(job, layers, *plan)
+    if roles is not None:
+        try:
+            fit_models(job, graph, plan)
+        except Exception:  # noqa: BLE001 - 모델 후보는 선택 기능이라 실패해도 계통은 저장한다
+            log.exception("analysis %s LG 모델 후보 실패, 후보 없이 진행", job["id"])
     if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, graph, candidates, roles):
         log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])
 

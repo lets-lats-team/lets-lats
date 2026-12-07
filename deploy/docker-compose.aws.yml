@@ -53,7 +53,10 @@ services:
 
   worker:
     <<: *always
-    build: ../worker
+    build:
+      context: ../worker
+      additional_contexts:
+        catalog: ../catalog
     environment:
       PGHOST: db
       PGPORT: "5432"

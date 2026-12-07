@@ -70,7 +70,10 @@ services:
         condition: service_healthy
 
   worker:
-    build: ../worker
+    build:
+      context: ../worker
+      additional_contexts:
+        catalog: ../catalog
     environment:
       # 값을 이어 붙이지 않고 libpq 환경 변수로 따로 넘긴다(비밀번호에 공백이 있어도 된다)
       PGHOST: db
