@@ -9,7 +9,7 @@ import { Icon } from './Sprite';
 import { AccountMenu } from '../features/auth/AccountMenu';
 import { GUIDES } from './guides';
 import { ThemeToggle } from './ThemeToggle';
-import { DeleteProjectData } from '../features/projects/DeleteProjectData';
+import { TrashButton } from '../features/projects/TrashBin';
 
 const RAIL: { v: View; icon: string; tag?: string }[] = [
   { v: 'projects', icon: 'i-list' }, { v: 'register', icon: 'i-up' }, { v: 'layers', icon: 'i-layers' }, { v: 'review', icon: 'i-branch' },
@@ -81,9 +81,8 @@ export function Shell({ view, children, loadProject = true }: { view: View; chil
         <ThemeToggle />
         <AccountMenu />
         {stateBadge(a?.state, a?.stage)}
-        {a && <span className="ver num hide-s">{a.analysisId}</span>}
-        {a && <span className="ver num">검토 v{a.reviewVersion}</span>}
-        {projectId && p && !isAccount && view !== 'projects' && <DeleteProjectData variant="icon" projectId={projectId} projectName={p.name} />}
+        {a && <span className="ver num" title={`분석 ${a.analysisId} · 검토 버전 ${a.reviewVersion}`}>검토 v{a.reviewVersion}</span>}
+        <TrashButton current={projectId && p && !isAccount && view !== 'projects' ? { projectId, name: p.name } : undefined} />
         <span className={`savest ${dirty ? 'dirty' : ''}`} title="저장 상태">
           <Icon name={dirty ? 'i-alert' : 'i-ok'} />
           {dirty ? '저장 안 됨' : '저장됨'}

@@ -175,7 +175,7 @@ export function Landing({ section }: { section: string }) {
                   <polyline className="flowline" points="86,365 820,365" fill="none" stroke="#fff" strokeWidth="2" />
                   {[150, 320, 510, 690, 820].map((x) => <polyline key={x} points={`${x},190 ${x},520`} fill="none" stroke="#0E7490" strokeWidth="5" />)}
                   <polyline points="320,365 510,365" fill="none" stroke="#7C3AED" strokeWidth="8" strokeDasharray="12 7" />
-                  {[150, 320, 510, 690, 820].map((x) => <rect key={'b' + x} x={x - 9} y={356} width="18" height="18" transform={`rotate(45 ${x} 365)`} fill="#C2410C" stroke="#fff" strokeWidth="2" />)}
+                  {[150, 320, 510, 690, 820].map((x) => <rect key={'b' + x} x={x - 9} y={356} width="18" height="18" transform={`rotate(45 ${x} 365)`} fill="#BE185D" stroke="#fff" strokeWidth="2" />)}
                   {[150, 320, 510, 690, 820].flatMap((x) => [190, 520].map((y) => <rect key={`${x}-${y}`} x={x - 26} y={y - 26} width="52" height="52" rx="6" fill="#fff" stroke="#1D4ED8" strokeWidth="4" />))}
                   <rect x="56" y="335" width="60" height="60" rx="6" fill="#1D4ED8" />
                 </svg>

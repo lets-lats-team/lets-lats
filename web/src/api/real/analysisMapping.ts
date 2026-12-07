@@ -12,9 +12,9 @@ type View = Schemas['AnalysisView'];
 
 /** 계약에는 색이 없어 역할로 미리보기 색을 정한다(Mock 레이어 색과 같다) */
 const ROLE_COLOR: Record<LayerRole, string> = {
-  REFRIGERANT_PIPE: '#0E7490', DRAIN_PIPE: '#0891B2', BRANCH_FITTING: '#C2410C', UNIT_LABEL: '#1D4ED8', PIPE_TAG: '#4b4650',
+  REFRIGERANT_PIPE: '#0E7490', DRAIN_PIPE: '#0891B2', BRANCH_FITTING: '#BE185D', UNIT_LABEL: '#1D4ED8', PIPE_TAG: '#4b4650',
   LEGEND_TABLE: '#7C3AED', DEMOLITION: '#B91C1C', ROOM_NAME: '#8b848a', ARCH_BACKGROUND: '#BDB6B0', ANNOTATION: '#9ca3af',
-  TITLE_BLOCK: '#9ca3af', UNKNOWN: '#d4a017',
+  TITLE_BLOCK: '#9ca3af', UNKNOWN: '#a8a29e',
 };
 
 const LENGTH_TYPE: Record<Schemas['LengthKind'], LengthType> = {

@@ -4,8 +4,8 @@
    PICTURE canvas skyline at dusk with a blueprint tower drawing itself, then live CAD review
    COLOUR Heritage Red #A50034 on white & warm grey, charcoal night for the hero only; status colours kept separate
    TYPE   Noto Sans KR + Inter (tabular numbers)  LAYOUT  cinematic hero → story bands → bright 3-panel workbench */
-:root{color-scheme:light;--bg:#fff;--card:#fff;--sub:#F8F5F6;--t1:#212121;--t2:#68636A;--brand:#A50034;--brand-h:#800028;--tint:#FCEEF2;--line:#E5DFE2;--ok:#16794D;--okt:#E7F3EC;--warn:#A16207;--warnt:#FBF3E1;--err:#B42318;--errt:#FBEAE8;--neu:#667085;--neut:#EEF0F3;--night:#120D14;
---cad-bg:#FBFAF7;--cad-arch:#BDB6B0;--cad-pipe:#0E7490;--cad-br:#C2410C;--cad-unit:#1D4ED8;--cad-sel:#7C3AED;--cad-other:#9CA3AF;
+:root{color-scheme:light;--bg:#fff;--card:#fff;--sub:#F8F5F6;--t1:#212121;--t2:#68636A;--brand:#A50034;--brand-h:#800028;--tint:#FCEEF2;--line:#E5DFE2;--ok:#16794D;--okt:#E7F3EC;--warn:#8E2A6B;--warnt:#F7EAF2;--err:#B42318;--errt:#FBEAE8;--neu:#667085;--neut:#EEF0F3;--night:#120D14;
+--cad-bg:#FBFAF7;--cad-arch:#BDB6B0;--cad-pipe:#0E7490;--cad-br:#BE185D;--cad-unit:#1D4ED8;--cad-sel:#7C3AED;--cad-other:#9CA3AF;
 --r:12px;--f:"Noto Sans KR","Pretendard",system-ui,sans-serif;--n:"Inter","Noto Sans KR",system-ui,sans-serif}
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}html{scroll-behavior:smooth;scroll-padding-top:72px}
 body{margin:0;background:var(--bg);color:var(--t1);font:16px/1.6 var(--f);overflow-x:clip;-webkit-font-smoothing:antialiased}
@@ -99,7 +99,7 @@ h2{font-size:clamp(30px,3.6vw,48px);line-height:1.12;letter-spacing:-.03em;margi
 #iso .g-plates polygon{fill:#A5003410;stroke:#A50034;stroke-width:1.2}
 #iso .uL{fill:#d8d2cd}#iso .uR{fill:#bdb5af}#iso .uT{fill:#fff;stroke:#8f857f66}#iso .fan{fill:#6d6468}
 #iso .g-pipes polyline{fill:none;stroke:#A50034;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:600;stroke-dashoffset:600;transition:stroke-dashoffset 1.6s cubic-bezier(.4,0,.2,1)}
-#iso .g-pipes polyline.main{stroke-width:3.4}#iso .g-pipes .br{fill:#C2410C;stroke:#fff;stroke-width:1;opacity:0;transition:opacity .4s 1s}
+#iso .g-pipes polyline.main{stroke-width:3.4}#iso .g-pipes .br{fill:#BE185D;stroke:#fff;stroke-width:1;opacity:0;transition:opacity .4s 1s}
 #iso .g-uin rect{fill:#1D4ED8}#iso .g-uin .halo{fill:#1D4ED822;animation:halo 2.4s infinite}
 @keyframes halo{50%{r:12;fill:#1D4ED800}}
 #iso .g-shell,#iso .g-plates,#iso .g-uout,#iso .g-uin,#iso .g-pipes{transition:opacity .8s}

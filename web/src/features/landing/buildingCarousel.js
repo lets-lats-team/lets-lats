@@ -56,7 +56,7 @@ function scene(st){const I=[];const fadeShell=st===3?0.04:0.07;
  IDU.forEach(([x,y,z])=>I.push(...box(x-0.65,y,z-0.65,x+0.65,y+0.32,z+0.65,'#6E9BFF',1,{e:0.6,s:'idu'})));
  PIPES.forEach(p=>{let col='#FF4D8A',w=3,dash=null,glow=1;
   if(st===1){col='#E3A37F';dash=[7,6];glow=0}
-  if(st===2){col='#34C38F';glow=0;if(p.kind==='riser'){col='#F5B13D';dash=[8,6]}if(p.id==='m2'){col='#B794FF';w=5;glow=1}if(p.k===0&&p.kind==='br'&&p.x===9){col='#F5B13D';dash=[6,5]}}
+  if(st===2){col='#34C38F';glow=0;if(p.kind==='riser'){col='#F9A8D4';dash=[8,6]}if(p.id==='m2'){col='#B794FF';w=5;glow=1}if(p.k===0&&p.kind==='br'&&p.x===9){col='#F9A8D4';dash=[6,5]}}
   if(st===3){w=2;glow=0}
   for(let i=1;i<p.pts.length;i++)I.push({k:'l',a:p.pts[i-1],b:p.pts[i],col,w:p.kind==='br'?w*0.75:w,dash,glow})});
  for(let k=0;k<NF;k++)for(const x of [3,9,15])I.push({k:'dia',c:[x,k*FH+FH-0.55,RZ],col:'#E07A3A'});

@@ -23,7 +23,7 @@ test('A04 레이어: entityCounts 합과 textSamples 첫 값으로 바꾼다', (
   expect(a.layers).toEqual([
     { name: 'DVM_PIPE', entityCount: 1325, textSample: 'ø9.52', role: 'REFRIGERANT_PIPE', previewColor: '#0E7490', aiCandidate: null },
     // 서버 role이 null이면 null 그대로 둔다("아직 정하지 않음"과 "미지정으로 확정"을 구분)
-    { name: '0', entityCount: 0, textSample: '', role: null, previewColor: '#d4a017', aiCandidate: null },
+    { name: '0', entityCount: 0, textSample: '', role: null, previewColor: '#a8a29e', aiCandidate: null },
     { name: 'DRAIN', entityCount: 3, textSample: 'D', role: 'DRAIN_PIPE', previewColor: '#0891B2', aiCandidate: null },
   ]);
   // 화면이 멈췄던 자리: 숫자여야 toLocaleString이 된다

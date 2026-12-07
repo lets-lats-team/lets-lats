@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { LAYER_ROLE_LABEL, SYSTEM_ROLES, type Layer, type LayerRole } from '../../api/contracts';
@@ -9,6 +9,7 @@ import { useCurrent } from '../../hooks/useCurrent';
 import { qk } from '../../hooks/queries';
 import { go } from '../../lib/router';
 import { newRequestId } from '../../lib/util';
+import { useHiddenLayers, useTrash } from '../../store/trashStore';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { floorBody, parseFloorCount, parseFloorHeight } from '../../lib/floorInputs';
 import { candidateLabel, candidateOf, groupOf, HOLD_LABEL, initialRoleOf, type LayerGroup } from '../../lib/layerRoles';
@@ -30,12 +31,29 @@ export function LayersPage() {
   const [floorHeight, setFloorHeight] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
+  /**
+   * 목록에서 지운 레이어(휴지통, 작업마다). 도면의 레이어를 서버에서 지우는 API는 없으므로
+   * 화면 목록에서만 빼고 역할은 해당 없음(UNKNOWN)으로 보낸다. 휴지통이나 [지운 레이어]에서 되돌릴 수 있다
+   */
+  const hiddenList = useHiddenLayers(projectId);
+  const hidden = useMemo(() => new Set(hiddenList), [hiddenList]);
+  const { hideLayers, restoreLayers } = useTrash();
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [showHidden, setShowHidden] = useState(false);
 
   useEffect(() => {
-    // 서버 역할이 없으면 AI 후보로 미리 채운다(담당자가 확인 · 확정해야 반영, G7). 후보도 없으면 해당 없음
-    if (a?.layers.length) setRoles(Object.fromEntries(a.layers.map((l) => [l.name, initialRoleOf(l)])));
+    setSelecting(false);
+    setPicked(new Set());
+  }, [projectId]);
+
+  useEffect(() => {
+    // 서버 역할이 없으면 AI 후보로 미리 채운다(담당자가 확인 · 확정해야 반영, G7). 후보도 없으면 해당 없음.
+    // 목록에서 지운 레이어는 해당 없음으로 둔다
+    const gone = new Set(projectId ? useTrash.getState().layers[projectId] ?? [] : []);
+    if (a?.layers.length) setRoles(Object.fromEntries(a.layers.map((l) => [l.name, gone.has(l.name) ? 'UNKNOWN' : initialRoleOf(l)])));
     setChanged(new Set());
-  }, [a?.analysisId, a?.layers]);
+  }, [a?.analysisId, a?.layers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const suggested = a?.suggestedInputs?.floorCount?.value;
@@ -43,15 +61,38 @@ export function LayersPage() {
     setFloorHeight(a?.input.floorHeightM != null ? String(a.input.floorHeightM) : '');
   }, [a?.analysisId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 휴지통에서 되돌리거나 여기서 지우면 역할을 맞춘다: 지운 레이어는 해당 없음, 되돌린 레이어는 처음 값
+  const prevHidden = useRef(hidden);
+  useEffect(() => {
+    const before = prevHidden.current;
+    prevHidden.current = hidden;
+    if (!a?.layers.length || before === hidden) return;
+    const back = [...before].filter((n) => !hidden.has(n));
+    const gone = [...hidden].filter((n) => !before.has(n));
+    if (!back.length && !gone.length) return;
+    setRoles((r) => {
+      const next = { ...r };
+      gone.forEach((n) => { next[n] = 'UNKNOWN'; });
+      back.forEach((n) => { const l = a.layers.find((x) => x.name === n); if (l) next[n] = initialRoleOf(l); });
+      return next;
+    });
+    setChanged((c) => {
+      const next = new Set(c);
+      gone.forEach((n) => next.add(n));
+      back.forEach((n) => next.delete(n));
+      return next;
+    });
+  }, [hidden]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const aiOn = !!project.data?.aiEnabled && a?.stage === 'LAYER_ROLES';
   /** 묶음은 화면을 열 때 값으로 정한다. 역할도 후보도 하나 없으면(AI를 끈 첫 분석) 묶지 않고 모두 위에 보인다 */
   const groups = useMemo(() => {
     const out: Record<LayerGroup, Layer[]> = { check: [], unsure: [], rest: [] };
     const layers = a?.layers ?? [];
     const grouped = layers.some((l) => l.role !== null || candidateOf(l));
-    layers.forEach((l) => out[grouped ? groupOf(l, aiOn) : 'check'].push(l));
+    layers.filter((l) => !hidden.has(l.name)).forEach((l) => out[grouped ? groupOf(l, aiOn) : 'check'].push(l));
     return { ...out, grouped };
-  }, [a?.layers, aiOn]);
+  }, [a?.layers, aiOn, hidden]);
 
   if (!projectId) return <section className="view"><Empty title="열린 작업이 없습니다." /></section>;
   if (project.isLoading || analysis.isLoading) return <section className="view"><Skeleton rows={6} /></section>;
@@ -102,7 +143,27 @@ export function LayersPage() {
     setRoles({ ...roles, [name]: v });
     setChanged(new Set(changed).add(name));
   };
-  const rows = (layers: Layer[]) => <LayerRows layers={layers} roles={roles} onChoose={choose} note={(l) => <LayerNote layer={l} kept={aiKept(l)} aiOn={aiOn} />} />;
+  const togglePick = (name: string) => {
+    const next = new Set(picked);
+    if (next.has(name)) next.delete(name); else next.add(name);
+    setPicked(next);
+  };
+  /** 고른 레이어를 목록에서 지운다(휴지통). 역할은 위의 맞춤에서 해당 없음으로 바뀐다 */
+  const removePicked = () => {
+    if (!picked.size) return;
+    hideLayers(projectId, [...picked]);
+    notify(`레이어 ${picked.size}개를 지웠습니다. 해당 없음으로 보내고, 휴지통이나 [지운 레이어]에서 되돌릴 수 있습니다.`);
+    setPicked(new Set());
+    setSelecting(false);
+  };
+  /** 지운 레이어를 목록에 되돌린다. 역할은 화면을 열 때 값(서버 역할 → AI 후보)으로 */
+  const restore = (names: string[]) => {
+    restoreLayers(projectId, names);
+    if (names.length >= hidden.size) setShowHidden(false);
+  };
+  const hiddenLayers = a.layers.filter((l) => hidden.has(l.name));
+  const rows = (layers: Layer[]) => <LayerRows layers={layers} roles={roles} onChoose={choose} note={(l) => <LayerNote layer={l} kept={aiKept(l)} aiOn={aiOn} />}
+    pick={selecting ? { picked, toggle: togglePick } : undefined} />;
 
   /** 확인 창 요약: AI 후보 그대로 n개, 담당자가 바꾼 n개, 계통 역할별 개수, 층 수, 층고 */
   const summary = [
@@ -112,6 +173,7 @@ export function LayersPage() {
       const n = Object.values(roles).filter((v) => v === r).length;
       return n > 0 && `${LAYER_ROLE_LABEL[r]} ${n}개`;
     }),
+    hiddenLayers.length > 0 && `목록에서 지운 ${hiddenLayers.length}개`,
     count.value != null && `층 수 ${count.value}`,
     height.value != null && `층고 ${height.value} m`,
   ].filter(Boolean).join(', ');
@@ -189,6 +251,41 @@ export function LayersPage() {
         {!floorError && count.value != null && height.value != null && <span className="mut12">층 수와 층고로 수직 구간을 계산합니다.</span>}
       </div>
 
+      <div className="lr-tools" role="toolbar" aria-label="레이어 선택">
+        {selecting ? <>
+          <span className="mut13" aria-live="polite"><b className="num">{picked.size}</b>개 선택됨</span>
+          <button type="button" className="btn b-danger sm" disabled={!picked.size} onClick={removePicked}>선택한 레이어 삭제</button>
+          <button type="button" className="btn b-ghost sm" onClick={() => { setSelecting(false); setPicked(new Set()); }}>취소</button>
+          <span className="mut12">지운 레이어는 목록에서 빠지고 해당 없음(계통 구성에 쓰지 않음)으로 보냅니다.</span>
+        </> : (
+          <button type="button" className="btn b-ghost sm" onClick={() => setSelecting(true)}>선택</button>
+        )}
+        {hiddenLayers.length > 0 && (
+          <button type="button" className="btn b-ghost sm" aria-expanded={showHidden} aria-label={`지운 레이어 ${hiddenLayers.length}개 ${showHidden ? '닫기' : '보기'}`}
+            onClick={() => setShowHidden(!showHidden)}>
+            지운 레이어 <span className="num">{hiddenLayers.length}</span>개 {showHidden ? '닫기' : '보기'}
+          </button>
+        )}
+      </div>
+      {showHidden && hiddenLayers.length > 0 && (
+        <div className="card pad16 lr-hidden" aria-label="지운 레이어">
+          <div className="row">
+            <b>지운 레이어 <span className="num">{hiddenLayers.length}</span>개</b>
+            <span className="mut12">해당 없음으로 보냅니다.</span>
+            <span className="sp" />
+            <button type="button" className="btn b-ghost sm" onClick={() => restore(hiddenLayers.map((l) => l.name))}>모두 되돌리기</button>
+          </div>
+          <ul>
+            {hiddenLayers.map((l) => (
+              <li key={l.name}>
+                <b className="num">{l.name}</b><span className="mut12 num">개체 {l.entityCount.toLocaleString()}개</span>
+                <button type="button" className="btn b-ghost sm" aria-label={`${l.name} 되돌리기`} onClick={() => restore([l.name])}>되돌리기</button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="lr-group">
         {groups.grouped && <div className="lr-h"><h2>확인할 레이어 <span className="num">{groups.check.length}</span>개</h2>
           <span className="mut12">계통에 쓰는 역할(냉매 배관 · 드레인 · 철거 · 기호표 · 장비 · 분기 · 배관 태그)과 확인이 필요한 레이어</span></div>}
@@ -229,16 +326,30 @@ export function LayersPage() {
 }
 
 /** 넓은 화면은 표, 좁은 화면은 카드로 같은 레이어들을 보인다 */
-function LayerRows({ layers, roles, onChoose, note }: {
+function LayerRows({ layers, roles, onChoose, note, pick }: {
   layers: Layer[]; roles: Record<string, LayerRole>; onChoose: (name: string, v: LayerRole) => void; note: (l: Layer) => ReactNode;
+  /** [선택] 중일 때만 있다. 줄마다 체크 칸을 보인다 */
+  pick?: { picked: Set<string>; toggle: (name: string) => void };
 }) {
+  /** [선택] 중에는 줄(카드) 어디를 눌러도 고른다. 역할 칸 · 체크 칸 · 펼치기는 제 동작만 한다 */
+  const rowClick = (l: Layer) => (e: MouseEvent) => {
+    if (!pick) return;
+    // 줄 안의 입력 칸 · 단추 · [이유] 펼치기를 누른 것이면 그 동작만 한다(줄을 감싼 접기 상자는 따지지 않는다)
+    const hit = (e.target as HTMLElement).closest('select, input, button, a, summary');
+    if (hit && (e.currentTarget as HTMLElement).contains(hit)) return;
+    pick.toggle(l.name);
+  };
+  const box = (l: Layer) => pick && (
+    <input type="checkbox" className="lr-pick" checked={pick.picked.has(l.name)} onChange={() => pick.toggle(l.name)} aria-label={`${l.name} 선택`} />
+  );
   return <>
     <div className="card hide-m" style={{ overflow: 'auto' }}>
       <table className="t">
-        <thead><tr><th>레이어</th><th className="r">개체 수</th><th>글자 예시</th><th>미리보기</th><th style={{ width: 280 }}>역할</th></tr></thead>
+        <thead><tr>{pick && <th style={{ width: 44 }}><span className="sr-only">선택</span></th>}<th>레이어</th><th className="r">개체 수</th><th>글자 예시</th><th>미리보기</th><th style={{ width: 280 }}>역할</th></tr></thead>
         <tbody>
           {layers.map((l) => (
-            <tr key={l.name}>
+            <tr key={l.name} className={pick ? `pickable ${pick.picked.has(l.name) ? 'picked' : ''}` : undefined} onClick={rowClick(l)}>
+              {pick && <td>{box(l)}</td>}
               <td><b className="num">{l.name}</b></td>
               <td className="r num">{l.entityCount.toLocaleString()}</td>
               <td className="mut13">{l.textSample ? `“${l.textSample}”` : '—'}</td>
@@ -251,8 +362,8 @@ function LayerRows({ layers, roles, onChoose, note }: {
     </div>
     <div className="mcards show-m">
       {layers.map((l) => (
-        <div key={l.name} className="mcard">
-          <span className="mcard-h"><b className="num">{l.name}</b><span className="mut12 num">{l.entityCount.toLocaleString()}개</span></span>
+        <div key={l.name} className={`mcard ${pick ? 'pickable' : ''} ${pick?.picked.has(l.name) ? 'picked' : ''}`} onClick={rowClick(l)}>
+          <span className="mcard-h">{box(l)}<b className="num">{l.name}</b><span className="mut12 num">{l.entityCount.toLocaleString()}개</span></span>
           <span className="mut12">{l.textSample ? `“${l.textSample}”` : '—'}</span>
           <RoleSelect name={l.name} value={roles[l.name]} onChange={(v) => onChoose(l.name, v)} />
           {note(l)}

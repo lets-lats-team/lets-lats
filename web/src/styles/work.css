@@ -22,7 +22,7 @@
 .ha-pipe { stroke: var(--brand); stroke-width: 2; fill: none; stroke-dasharray: 160; stroke-dashoffset: 160; animation: ha-draw 1.4s .2s ease-out forwards; }
 .ha-br { fill: var(--warn); }
 .ha-idu { fill: var(--card); stroke: var(--cad-unit); stroke-width: 1.6; }
-.ha-doc { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+.ha-doc { fill: var(--card); stroke: #E0245E; stroke-width: 2; }
 .ha-doc-t { font: 800 10px var(--n); fill: var(--brand); }
 .ha-doc-l { fill: var(--line); }
 .ha-ok { fill: none; stroke: var(--ok); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -239,8 +239,8 @@
 .apply-all { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
 .apply-all input { width: 20px; height: 20px; margin-top: 1px; accent-color: var(--brand); flex: none; }
 .focus-reason { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px; padding: 12px 14px; background: var(--sub); border-radius: 12px; }
-.focus-reason span { font-weight: 700; color: var(--t2); font-size: 13px; }
-.focus-reason input { border: 0; background: transparent; outline: 0; font-size: 15px; color: var(--t1); padding: 0; min-height: 28px; box-shadow: none; }
+.focus-reason span { font-weight: 700; color: var(--t2); font-size: 13px; line-height: 28px; margin: 0; align-self: center; }
+.focus-reason input { border: 0; background: transparent; outline: 0; font-size: 15px; line-height: 28px; color: var(--t1); padding: 0; margin: 0; height: 28px; min-height: 28px; align-self: center; box-shadow: none; }
 .focus-done { display: grid; justify-items: center; text-align: center; gap: 8px; padding: 30px 8px 6px; }
 .focus-done .sheet-act { width: 100%; }
 .done-ic { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; }
@@ -276,18 +276,18 @@
 
 /* 도면만 라이트 · 다크 (CadViewer 해 · 달 버튼). 화면 테마와 따로 고를 수 있다 */
 .viewer.cad-light {
-  --cad-bg: #fbfaf7; --cad-arch: #bdb6b0; --cad-pipe: #0e7490; --cad-br: #c2410c; --cad-unit: #1d4ed8; --cad-sel: #7c3aed; --cad-other: #9ca3af;
+  --cad-bg: #fbfaf7; --cad-arch: #bdb6b0; --cad-pipe: #0e7490; --cad-br: #BE185D; --cad-unit: #1d4ed8; --cad-sel: #7c3aed; --cad-other: #9ca3af;
   --cad-lbl: #4b4650; --cad-unit-fill: #fff;
 }
 .viewer.cad-dark {
-  --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f08a4b; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
+  --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f472b6; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
   --cad-lbl: #d8dce2; --cad-unit-fill: #161b22;
 }
 
 /* 도면 관련 데이터 삭제 (A16) — 산출물 화면 맨 아래 */
-.btn.b-danger { background: var(--err); color: #fff; }
+.btn.b-danger { background: var(--brand); color: #fff; }
 .btn.b-danger:hover:not(:disabled) { filter: brightness(.9); }
-[data-theme='dark'] .btn.b-danger { color: #1b0c0a; }
+[data-theme='dark'] .btn.b-danger { color: #fff; }
 .del-zone { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-top: 16px; border: 1px solid var(--err); }
 .del-zone-body { flex: 1 1 280px; display: grid; gap: 4px; }
 .del-zone-body b { color: var(--err); }
@@ -316,7 +316,13 @@
 .work-item .work-card { padding-right: 58px; }
 /* transform을 쓰면 안의 확인 창(position: fixed)이 이 칸에 갇히므로 위아래를 늘려 가운데 둔다 */
 .work-item > .del-inline { position: absolute; top: 0; bottom: 0; right: 12px; align-items: center; }
-@media (pointer: coarse) { .trashb { width: var(--tap); height: var(--tap); } }
+@media (pointer: coarse) { .work-item .trashb { width: var(--tap); height: var(--tap); } }
+/* 아주 좁은 화면: 상단 바에 휴지통이 더해져 넘치지 않게 로고 마크를 빼고(뒤로 버튼은 남김) 아이콘 버튼을 조금 줄인다 */
+@media (max-width: 420px) {
+  .top .logo { display: none; }
+  .top .trashb, .top .themeb { width: 32px; height: 32px; }
+  .top .backb, .top .helpb { padding: 0 5px; height: 32px; }
+}
 
 /* 레이어 역할: 위(확인할 레이어) · AI 판단 재료 없음 · 접어 둔 나머지 */
 .lr-group { display: grid; gap: 10px; margin-top: 18px; }
@@ -335,3 +341,32 @@
 .lr-reason[open] > summary { margin-right: 6px; }
 .ai-tag.hold { color: var(--warn); }
 .ai-tag.quiet { color: var(--t2); }
+
+/* 레이어 선택 · 삭제(목록에서 지우기) */
+.lr-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; }
+.lr-hidden { display: grid; gap: 10px; margin-top: 10px; }
+.lr-hidden .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lr-hidden .row .sp { flex: 1; }
+.lr-hidden ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.lr-hidden li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.lr-hidden li .btn { margin-left: auto; }
+.lr-pick { width: 18px; height: 18px; accent-color: var(--brand); cursor: pointer; }
+.mcard-h .lr-pick { margin-right: 8px; flex: none; }
+.t tr.picked td, .mcard.picked { background: var(--tint); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* 휴지통 */
+.trashb { position: relative; }
+.trash-n { position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--err); color: #fff; font: 700 10px/17px var(--n); font-style: normal; }
+[data-theme='dark'] .trash-n { color: #1b0c0a; }
+.trash-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.trash-h .del-title { margin: 0; }
+.trash-sec { display: grid; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.trash-sec ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.trash-sec p { margin: 0; }
+.trash-sec > .btn { justify-self: start; }
+.trash-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.trash-name { flex: 1 1 160px; display: grid; gap: 2px; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.mbox:has(.trash-h) { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; }
+.t tr.pickable, .mcard.pickable { cursor: pointer; }
+.t tbody tr.pickable:hover td { background: var(--sub); }

@@ -206,6 +206,26 @@ export class MockApiAdapter implements ApiAdapter {
     if (!p) throw new ApiError(404, 'NOT_FOUND', '작업을 찾을 수 없습니다.');
     return summarize(db, p);
   }
+  /** Mock 전용: 지운 예시 작업(처음 넣어 둔 작업) 목록. 실제 서버에는 없는 기능이다 */
+  missingSeedProjects(): { projectId: string; name: string }[] {
+    const db = load();
+    return Object.values(seedDb().projects).filter((p) => !db.projects[p.projectId]).map((p) => ({ projectId: p.projectId, name: p.name }));
+  }
+  /** Mock 전용: 지운 예시 작업을 처음 상태(분석 · 출력 포함)로 다시 넣는다 */
+  async restoreSeedProjects(ids: string[]) {
+    await latency();
+    const db = load();
+    const seed = seedDb();
+    for (const id of ids) {
+      if (db.projects[id] || !seed.projects[id]) continue;
+      db.projects[id] = seed.projects[id];
+      for (const an of Object.values(seed.analyses).filter((x) => x.projectId === id)) {
+        db.analyses[an.analysisId] = an;
+        for (const ex of Object.values(seed.exports).filter((x) => x.analysisId === an.analysisId)) db.exports[ex.exportId] = ex;
+      }
+    }
+    save(db);
+  }
   /** A16. 실제 API처럼 분석이나 출력이 진행 중이면 409, 없으면 404 */
   async deleteProject(projectId: string) {
     await latency();
