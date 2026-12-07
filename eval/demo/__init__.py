@@ -45,14 +45,29 @@ def documents(ans: dict, role: str) -> list[dict]:
 
 # ---------- 가짜 호출 ----------
 
+def for_task(task, response: dict) -> dict:
+    """정답 응답에서 이 묶음 몫만: L2는 묶음이 보낸 행, L3는 묶음이 맡은 조항(owned). 문서가 여러 묶음이면
+    다른 묶음 몫이 이 묶음에서 근거 없음으로 보류되므로 나눈다."""
+    r = json.loads(json.dumps(response))
+    if task is None:   # 게이트웨이 모델 자리(Provider.complete)는 묶음을 모른다. 묶음 1개 문서에서만 맞다
+        return r
+    p = task.private
+    if r["task"] == "BOQ_MAP":
+        r["rows"] = [x for x in r["rows"] if x["row"] in set(p["rows"])]
+    else:
+        owned = {"".join(no.split()) for no in p["owned"]}
+        r["rules"] = [x for x in r["rules"] if "".join(x["clause_no"].split()) in owned]
+    return r
+
+
 def gt_caller(response: dict):
-    return lambda task, model: json.loads(json.dumps(response))
+    return lambda task, model: for_task(task, response)
 
 
 def fake_wrong_caller(response: dict):
     """정답을 일부러 틀리게: L2는 6행 kind를 OTHER로 바꾸고 33행을 뺀다. L3는 첫 규칙 모델을 바꾸고 마지막 규칙을 뺀다."""
     def call(task, model):
-        r = json.loads(json.dumps(response))
+        r = for_task(task, response)
         if r["task"] == "BOQ_MAP":
             for x in r["rows"]:
                 if x["row"] == 6:
@@ -80,7 +95,7 @@ def _key_value(module, cand) -> tuple:
 def expected(module, task, response: dict) -> dict[str, tuple]:
     """정답 응답 → {pair_key: 비교 값}. 정답이 보류되면 정답 쪽 오류라 바로 알린다."""
     out = {}
-    for c in module.postprocess(task, json.loads(json.dumps(response))):
+    for c in module.postprocess(task, for_task(task, response)):
         if c.hold_code is not None:
             raise AssertionError(f"정답 응답이 보류됨: {module.pair_key(c)} {c.hold_code}")
         out[module.pair_key(c)] = _key_value(module, c)
@@ -98,7 +113,14 @@ def score(module, tasks, results, response: dict, model: str) -> dict:
     exp: dict[str, tuple] = {}
     for t in tasks:
         exp.update(expected(module, t, response))
+    # 정답 줄이 어느 묶음에도 안 걸리면 채점에서 조용히 빠지므로 막는다 (정답의 행 번호, 조항 번호 오류)
+    lines = lambda r: r.get("rows") or r.get("rules") or []  # noqa: E731
+    kept = {json.dumps(x, sort_keys=True) for t in tasks for x in lines(for_task(t, response))}
+    lost = [x for x in lines(response) if json.dumps(x, sort_keys=True) not in kept]
+    if lost:
+        raise AssertionError(f"정답 줄이 어느 묶음에도 없음: {lost}. 정답의 행 번호나 조항 번호를 확인")
     got = {}
+    conflict = set()   # 여러 묶음이 같은 키에 다른 값을 낸 키. 뒤 값이 앞 값을 덮지 않게 따로 센다
     held = {}   # pair_key → (보류 코드, 모델 응답 원문 또는 None)
     # 무응답, 읽기 실패처럼 후보 없이 작업 전체가 보류된 코드 (pair_key 없음)
     # shortcut: 작업이 여럿이면 어느 작업의 보류인지 가리지 않는다. 시연 문서는 작업 1개. 여러 작업 문서를 채점하면 target_key로 나눈다
@@ -109,7 +131,10 @@ def score(module, tasks, results, response: dict, model: str) -> dict:
             continue
         c = r.candidates.get(model)
         if r.status == "PENDING" and c is not None:
-            got[r.pair_key] = (_key_value(module, c), c)
+            v = _key_value(module, c)
+            if r.pair_key in got and got[r.pair_key][0] != v:
+                conflict.add(r.pair_key)
+            got.setdefault(r.pair_key, (v, c))
         else:
             held[r.pair_key] = (r.hold_code, c.raw if c else None)
     cnt = Counter()
@@ -118,7 +143,7 @@ def score(module, tasks, results, response: dict, model: str) -> dict:
         e = exp.get(k)
         g = got.get(k)
         code, raw = held.get(k, (None if g else chunk_code, None))
-        if e is not None and g is not None and g[0] == e:
+        if e is not None and g is not None and g[0] == e and k not in conflict:
             verdict = "맞음"
         elif e is not None and g is not None:
             verdict = "틀린 PENDING"
@@ -134,7 +159,7 @@ def score(module, tasks, results, response: dict, model: str) -> dict:
             raw = g[1].raw
         rows.append({"pair_key": k, "판정": verdict, "정답": "" if e is None else str(e),
                      "모델": "" if g is None else str(g[0]), "보류": code or "",
-                     "검사": HOLD_CHECK.get(code, code or ""),
+                     "검사": "묶음 간 값 다름" if k in conflict else HOLD_CHECK.get(code, code or ""),
                      "근거": "" if ev is None else json.dumps(ev.location, ensure_ascii=False),
                      "인용": "" if ev is None else (ev.quote or ""),
                      "응답 원문": "" if raw is None else json.dumps(raw, ensure_ascii=False)})

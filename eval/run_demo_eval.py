@@ -4,6 +4,7 @@
   python -X utf8 eval/run_demo_eval.py --role L3 --primary fake-wrong      # 틀림을 잡는지
   python -X utf8 eval/run_demo_eval.py --role L2 --primary gpt-6-luna      # 실제 (동의 후, 키는 환경 변수)
   python -X utf8 eval/run_demo_eval.py --role L3 --primary claude-haiku-5-5 --repeat 3   # 흔들림: 같은 입력 3회
+  python -X utf8 eval/run_demo_eval.py --role L2 --primary gpt-6-luna --via-gateway     # 워커 게이트웨이로 호출
 
 지표는 AI 설계 14.2: 틀린 PENDING, 숫자 칸 정확도, 반복 편차(--repeat), 호출 시간 p50/p95, 비용.
 기계가 읽는 요약은 결과 폴더의 summary.json (개선 기록 표를 채울 때 쓴다).
@@ -20,6 +21,7 @@ import math
 import os
 import re
 import sys
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +30,9 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import demo as D  # noqa: E402
+from worker.gateway import harness  # noqa: E402
+from worker.gateway.routing import ADAPTERS, CONFIG, Routing  # noqa: E402
+from worker.gateway.run import _over_budget  # noqa: E402
 from worker.roles.contract import RoleInputError, RoleLimits  # noqa: E402
 from worker.roles.testing import FakeContext, run_document  # noqa: E402
 
@@ -54,6 +59,17 @@ def real_caller(role: str, model: str, module):
         from l3_eval import callers as C
         call = C.openai_caller(module=module) if model.startswith("gpt-") else C.anthropic_caller(module=module)
     return call, C.CALL_LOG, C.FAILED_RAW
+
+
+def gateway_routing(role: str, model: str) -> Routing:
+    config = deepcopy(json.loads(CONFIG.read_text(encoding="utf-8")))
+    primary = next((name for name, p in config["providers"].items() if p["model"] == model), None)
+    if primary is None:
+        raise SystemExit(f"게이트웨이 설정에 없는 모델: {model}")
+    config["roles"].setdefault(role, {"primary": primary, "verifier": None, "timeout_s": 40, "max_tokens": 4096})
+    if config["roles"][role]["primary"] != primary:      # 설정 파일의 배정과 다른 모델을 재면 결과 이름이 실제 모델과 어긋난다
+        raise SystemExit(f"{role}은 설정 파일에서 {config['roles'][role]['primary']}에 배정되어 있음: {model}로 잴 수 없음")
+    return Routing(config)
 
 
 def percentile(xs: list[float], p: float) -> float:
@@ -85,6 +101,11 @@ def repeat_stats(runs: list[dict]) -> dict:
 
 
 def run(args, ans: dict | None = None) -> tuple[Path, dict]:
+    via_gateway = getattr(args, "via_gateway", False)
+    via = "gateway" if via_gateway else "eval"
+    model = args.primary
+    if via_gateway and model not in PRICE:
+        raise SystemExit("--via-gateway는 실제 모델(gpt-6-luna, claude-haiku-5-5)만 지원합니다")
     missing = [k for p, k in NEED_KEY.items() if args.primary.startswith(p) and not os.environ.get(k)]
     if missing:
         raise SystemExit(f"환경 변수 없음: {', '.join(missing)} (키는 코드, 저장소에 넣지 않고 실행 시 주입)")
@@ -92,8 +113,8 @@ def run(args, ans: dict | None = None) -> tuple[Path, dict]:
         raise SystemExit(f"알 수 없는 모델: {args.primary}")
     ans = ans or D.load(getattr(args, "answers", None) or D.ANSWERS)
     module = role_module(args.role)
-    run_dir = args.out / f"demo_{args.role}_{datetime.now():%Y%m%d-%H%M%S}_{re.sub(r'[^A-Za-z0-9.-]', '_', args.primary)}"
-    lines = [f"# 시연 시험 자료 평가 ({ans['id']}) — {args.role} {module.prompt_version}, {args.primary} 단독", "",
+    run_dir = args.out / f"demo_{args.role}_{datetime.now():%Y%m%d-%H%M%S}_{re.sub(r'[^A-Za-z0-9.-]', '_', args.primary)}{'_gateway' if via_gateway else ''}"
+    lines = ["",
              "| 문서 | 정답 | 맞음 | 틀린 PENDING | 놓침 | 정답에 없는 PENDING | 정답에 없는 보류 | 정확도 | 작업 | 호출 |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     repeat = max(1, getattr(args, "repeat", 1) or 1)
@@ -106,24 +127,48 @@ def run(args, ans: dict | None = None) -> tuple[Path, dict]:
         for d in D.documents(ans, args.role):
             if not d["path"].exists():
                 raise SystemExit(f"시험 파일 없음: {d['path']}")
-            if args.primary == "gt":
+            if via_gateway:
+                routing = gateway_routing(args.role, args.primary)
+                _, key = ADAPTERS[routing.primary(args.role)]
+                if not os.environ.get(key):
+                    raise SystemExit(f"환경 변수 없음: {key} (키는 코드, 저장소에 넣지 않고 실행 시 주입)")
+                budget = routing.budget()
+                provider = budget.wrap(routing.provider(args.role))
+                model = provider.name
+            elif args.primary == "gt":
                 call = D.gt_caller(d["response"])
             elif args.primary == "fake-wrong":
                 call = D.fake_wrong_caller(d["response"])
             else:
                 call, log, failed_raw = real_caller(args.role, args.primary, module)
-            ctx = FakeContext(paths={d["doc"].id: d["path"]}, role_limits=RoleLimits(max_tokens=4096, timeout_s=40))
+            limits = routing.limits(args.role) if via_gateway else RoleLimits(max_tokens=4096, timeout_s=40)
+            ctx = FakeContext(paths={d["doc"].id: d["path"]}, role_limits=limits)
             n0 = len(log)
             try:
-                tasks, results = run_document(module, ctx, d["doc"], call, args.primary)
+                if via_gateway:
+                    tasks = module.prepare(ctx, d["doc"])
+                    results = []
+                    for task in tasks:
+                        if budget.exhausted():
+                            results.append(_over_budget(module, task))
+                            continue
+                        task_results = harness.run_task(module, task, provider)
+                        if provider.blocked:
+                            task_results = [_over_budget(module, task).model_copy(update={"calls": task_results[0].calls[:-1]})]
+                        results.extend(task_results)
+                    # shortcut: budget.log는 호출 오류를 구분하지 않아 CSV의 AI_NO_RESPONSE 줄에서 확인한다.
+                    log.extend({"model": m, "sec": ms / 1000, "in_tok": ti, "out_tok": to, "error": ""}
+                               for m, ms, ti, to in budget.log)
+                else:
+                    tasks, results = run_document(module, ctx, d["doc"], call, model)
             except RoleInputError as e:
                 lines.append(f"| {d['file']}{tag} | 읽기 실패 {e.code} | | | | | | | | |")
                 continue
-            sc = D.score(module, tasks, results, d["response"], args.primary)
+            sc = D.score(module, tasks, results, d["response"], model)
             if args.role == "L2":
                 from worker.roles.l2_boq.module import equipment_count
-                vals = [r.candidates[args.primary].value for r in results
-                        if r.status == "PENDING" and args.primary in r.candidates]
+                vals = [r.candidates[model].value for r in results
+                        if r.status == "PENDING" and model in r.candidates]
                 sc["equipment_count"] = equipment_count(vals)
             summary[d["file"]] = sc
             c = sc["counter"]
@@ -176,8 +221,9 @@ def run(args, ans: dict | None = None) -> tuple[Path, dict]:
         (run_dir / "failed_raw.json").write_text(json.dumps(failed_raw, ensure_ascii=False, indent=2), encoding="utf-8")
         lines += ["", f"실패 호출 {len(failed_raw)}건의 원래 응답: `failed_raw.json`"]
     (run_dir / "summary.json").write_text(json.dumps(
-        {"answers": ans["id"], "role": args.role, "prompt_version": module.prompt_version, "model": args.primary,
-         "repeat": repeat, **st, "calls": calls}, ensure_ascii=False, indent=2), encoding="utf-8")
+        {"answers": ans["id"], "role": args.role, "prompt_version": module.prompt_version, "model": model,
+         "repeat": repeat, **st, "calls": calls, "via": via}, ensure_ascii=False, indent=2), encoding="utf-8")
+    lines.insert(0, f"# 시연 시험 자료 평가 ({ans['id']}) — {args.role} {module.prompt_version}, {model} 단독 ({via})")
     (run_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print(f"\n결과 폴더: {run_dir}")
@@ -188,6 +234,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--role", required=True, choices=["L2", "L3"])
     ap.add_argument("--primary", required=True, help="gt, fake-wrong, gpt-6-luna, claude-haiku-5-5")
+    ap.add_argument("--via-gateway", action="store_true", help="워커 게이트웨이로 실제 모델 호출")
     ap.add_argument("--answers", type=Path, default=D.ANSWERS)
     ap.add_argument("--out", type=Path, default=HERE / "results")
     ap.add_argument("--repeat", type=int, default=1, help="같은 입력을 몇 번 돌릴지 (반복 편차, 기본 1)")
