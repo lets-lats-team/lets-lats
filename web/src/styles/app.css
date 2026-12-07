@@ -507,7 +507,8 @@ button.mcard:active {
 }
 [data-theme='dark'] .skel { background: linear-gradient(90deg, var(--sub), #2a2f36, var(--sub)); background-size: 200% 100%; }
 [data-theme='dark'] .drop { border-color: #3a4048; }
-[data-theme='dark'] .switch { background: #3a4048; }
+/* 꺼진 스위치만 어둡게. 켜진 스위치(.switch[aria-checked=true], legacy.css)와 우선순위가 같아 뒤에 오는 이 줄이 이기므로 켜짐은 빼고 고른다 */
+[data-theme='dark'] .switch:not([aria-checked=true]) { background: #3a4048; }
 [data-theme='dark'] .t03, [data-theme='dark'] .lyr, [data-theme='dark'] .legend, [data-theme='dark'] .vt { color: var(--t1); }
 [data-theme='dark'] img { filter: brightness(.92); }
 /* 칸 안의 입력창 · 끌어 놓기 · 파일 줄은 칸보다 한 단계 어둡게 눌러 넣어 칸과 구분한다 */
