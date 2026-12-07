@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
+import { signupAndLogin } from './account';
 
 test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
+
+const dxf = ['0', 'SECTION', '2', 'ENTITIES', '0', 'LINE', '8', 'REFRIGERANT', '10', '0', '20', '0', '11', '1', '21', '1', '0', 'ENDSEC', '0', 'EOF', ''].join('\n');
 
 /** 다크 모드에서 버튼(.btn)이 바탕에 묻히지 않는지: 테두리나 바탕이 1.6:1, 글자가 3:1 이상 */
 const views = ['projects', 'register?p=p_inha', 'layers?p=p_inha', 'review?p=p_inha', 'table?p=p_inha', 'summary?p=p_inha', 'compare?p=p_inha', 'exports?p=p_inha', 'account'];
@@ -33,4 +36,35 @@ test('다크 모드에서 버튼이 바탕에 묻히지 않는다', async ({ pag
     });
     expect(bad, v).toEqual([]);
   }
+});
+
+/** 다크 모드에서도 켜진 스위치는 브랜드 색, 꺼진 스위치와 색이 달라야 한다. 작업을 만든 뒤 잠긴 스위치도 같다 */
+test('다크 모드에서 AI 동의 스위치를 켜면 브랜드 색으로 바뀐다', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/#projects');
+  await signupAndLogin(page);
+  await page.goto('/#register');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const consent = page.getByRole('switch', { name: 'AI 외부 전송 동의' });
+  const bg = () => consent.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const brand = await page.evaluate(() => {
+    const probe = document.createElement('i'); probe.style.color = 'var(--brand)'; document.body.append(probe);
+    const c = getComputedStyle(probe).color; probe.remove(); return c;
+  });
+  await expect(consent).toHaveAttribute('aria-checked', 'false');
+  const off = await bg();
+  expect(off).not.toBe(brand);
+  await consent.click();
+  await expect(consent).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(bg).toBe(brand);
+  await consent.click();
+  await expect.poll(bg).toBe(off);
+
+  await consent.click();
+  await page.getByLabel('작업명', { exact: true }).fill('다크 스위치 시험');
+  await page.getByLabel('설비 도면').setInputFiles({ name: '배관.dxf', mimeType: 'application/octet-stream', buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await expect(consent).toBeDisabled();
+  await expect(consent).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(bg).toBe(brand);
 });

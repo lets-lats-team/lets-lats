@@ -22,12 +22,14 @@ test.describe('레이어 역할 화면의 층 수 · 층고', () => {
     await page.goto('/#layers?p=p_inha');
     const count = page.getByLabel('층 수', { exact: true });
     const height = page.getByLabel('층고 (m)');
-    await expect(count).toHaveValue('');
-    await expect(page.getByText('도면에서 찾은 층 수:')).toContainText('(근거: 1층, 2층, 3층, 지붕층)');
+    // 이전 분석 입력값이 없으면 도면에서 찾은 층 수를 미리 채운다
+    await expect(count).toHaveValue('3');
+    await expect(page.getByText('도면에서 찾은 층 수입니다. 근거: 1층, 2층, 3층, 지붕층')).toBeVisible();
 
     await count.fill('0');
     await expect(page.getByText('층 수는 1 이상 정수로 입력해 주세요.')).toBeVisible();
     await count.fill('');
+    await expect(page.getByText('도면에서 찾은 층 수:')).toContainText('(근거: 1층, 2층, 3층, 지붕층)');
     await height.fill('3.6');
     await expect(page.getByText('수직 구간은 층 수와 층고가 모두 있어야 계산됩니다')).toBeVisible();
 
