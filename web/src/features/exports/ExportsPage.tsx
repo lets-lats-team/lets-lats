@@ -13,8 +13,11 @@ import { useUi } from '../../store/uiStore';
 import { useSession } from '../../api/session';
 import { useReviewReady } from '../review/ReviewPage';
 import { DeleteProjectData } from '../projects/DeleteProjectData';
+import { SystemSelect } from '../review/SystemSelect';
+import { currentSystem, shdBlockers } from '../../lib/system';
 
-const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['SHDX', 'P0 · 실물 확인 전', true], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
+/** 실제 서버에는 SHD만 보낸다(시연). SHDX는 Mock에서만 고를 수 있다 */
+const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['SHDX', api.mode === 'mock' ? 'P0 · 실물 확인 전' : '준비 중', api.mode === 'mock'], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
 /** 작업별 마지막 exportId (새로고침 후 출력 상태 복원) */
 const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {});
 
@@ -23,7 +26,7 @@ export function ExportsPage() {
   const { select, notify } = useUi();
   const role = useSession((s) => s.account?.role ?? 'USER');
   const [fmt, setFmt] = useState<ExportFormat>('SHD');
-  const [tv, setTv] = useState('1.9.13.23');
+  const [tv, setTv] = useState('1.9.14.0');
   const [exportId, setExportId] = useState<string | null>(() => (projectId ? lastExport.get()[projectId] ?? null : null));
   const [missing422, setMissing422] = useState<MissingRequiredItem[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -40,17 +43,24 @@ export function ExportsPage() {
 
   if (block || !a) return <section className="view"><Guide view="exports" />{block}{deleteZone}</section>;
 
-  const sys = a.systems[0];
-  const missing = a.reviewItems.filter((i) => i.systemId === sys?.systemId && i.shdRequired && i.status !== 'CONFIRMED');
+  // 고른 계통(계통 · 도면에서 고른 것과 같다). 확정하지 않은 SHD 필수는 구간 행과 값 항목(장비 · 고저차 · 단위 …) 모두
+  const sys = currentSystem(a);
+  const valueIds = new Set((a.valueItems ?? []).map((v) => v.itemId));
+  const missing = [
+    ...a.reviewItems.filter((i) => i.systemId === sys?.systemId && i.shdRequired && i.status !== 'CONFIRMED'),
+    ...(a.valueItems ?? []).filter((v) => v.shdRequired && v.status !== 'CONFIRMED'),
+  ];
+  const blockers = shdBlockers(a);
   const e = job.data;
   const running = !!e && ['QUEUED', 'RUNNING'].includes(e.state);
 
   const gen = async () => {
     if (!tv.trim()) return notify('targetVersion이 필요합니다 (400)');
+    if (!sys) return notify('출력할 계통이 없습니다.');
     setBusy(true);
     setMissing422(null);
     try {
-      const r = await api.createExport(a.analysisId, { systemId: sys.systemId, reviewVersion: a.reviewVersion, format: fmt, targetVersion: tv.trim(), requestId: newRequestId() });
+      const r = await api.createExport(a.analysisId, { systemKey: sys.systemId, reviewVersion: a.reviewVersion, format: fmt, targetVersion: tv.trim(), requestId: newRequestId() });
       setExportId(r.exportId);
       lastExport.set({ ...lastExport.get(), [projectId!]: r.exportId });
       void api.sendEvent({ name: 'export_requested', projectId: projectId!, analysisId: a.analysisId, at: new Date().toISOString(), props: { format: fmt } });
@@ -62,6 +72,7 @@ export function ExportsPage() {
     }
   };
   const goItem = (id: string) => {
+    if (valueIds.has(id)) return go('values', projectId);
     select(id);
     go('review', projectId);
   };
@@ -81,7 +92,7 @@ export function ExportsPage() {
       </div>
       <div className="grid2">
         <div className="card pad20 stack16">
-          <label className="f">계통<select>{a.systems.map((s) => <option key={s.systemId}>{s.name}</option>)}</select></label>
+          <label className="f">계통<SystemSelect a={a} compact /></label>
           <div>
             <div className="fs13 b700" style={{ marginBottom: 6 }}>출력 형식</div>
             <div className="fmt">
@@ -94,12 +105,12 @@ export function ExportsPage() {
           </div>
           {list.length ? (
             <div className="info err" style={{ margin: 0, display: 'block' }}>
-              <div className="row" style={{ marginBottom: 8 }}><Icon name="i-alert" /><b>422 · 미확정 필수 항목 {list.length}개 — SHD/SHDX를 만들 수 없어요</b></div>
+              <div className="row" style={{ marginBottom: 8 }}><Icon name="i-alert" /><b>미확정 필수 항목 {Math.max(list.length, blockers)}개 — SHD를 만들 수 없어요</b></div>
               <div className="stack4">
                 {list.map((m) => (
                   <div key={m.itemId} className="row fs13">
                     <b className="num">{m.itemId}</b><Badge s={m.status} /><span className="mut13" style={{ flex: 1 }}>{m.reason}</span>
-                    <button className="btn b-ghost sm" style={{ minHeight: 30 }} onClick={() => goItem(m.itemId)}>구간으로 이동</button>
+                    <button className="btn b-ghost sm" style={{ minHeight: 30 }} onClick={() => goItem(m.itemId)}>{valueIds.has(m.itemId) ? 'SHD 값 확인으로' : '구간으로 이동'}</button>
                   </div>
                 ))}
               </div>
@@ -132,7 +143,7 @@ export function ExportsPage() {
           </div>
           <div className="card pad20">
             <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={e?.latsCheck.status ?? 'UNVERIFIED'} /></div>
-            <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.13.23 · SHDX 지원과 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
+            <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · SHDX 지원과 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
             <div className="vstep">
               <div><b>Import CAD</b>{fmtStep(e?.latsCheck.steps?.importCad)}</div>
               <div><b>LATS HVAC 저장 · 재열기</b>{fmtStep(e?.latsCheck.steps?.saveReopen)}</div>
@@ -159,7 +170,7 @@ const fmtStep = (v: boolean | null | undefined) => (v == null ? '미실행' : v 
 
 function VerifyModal({ exportId, sha, onClose }: { exportId: string | null; sha: string; onClose: () => void }) {
   const notify = useUi((s) => s.notify);
-  const [app, setApp] = useState('1.9.13.23');
+  const [app, setApp] = useState('1.9.14.0');
   const [file, setFile] = useState<File | null>(null);
   const [steps, setSteps] = useState({ importCad: true, saveReopen: true, systemCheck: true });
   const [err, setErr] = useState<string | null>(null);

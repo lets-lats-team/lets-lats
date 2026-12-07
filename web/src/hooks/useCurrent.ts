@@ -16,6 +16,8 @@ export function useCurrent(enabled = true) {
     if (route.projectId && route.projectId !== stored) setProject(route.projectId);
   }, [route.projectId, stored, setProject]);
   const project = useProject(projectId);
-  const analysis = useAnalysis(project.data?.latestAnalysisId ?? null);
+  const latest = project.data?.latestAnalysisId ?? null;
+  const systemKey = useUi((s) => (latest ? s.systemOf[latest] ?? null : null));
+  const analysis = useAnalysis(latest, systemKey);
   return { projectId, project, analysis };
 }

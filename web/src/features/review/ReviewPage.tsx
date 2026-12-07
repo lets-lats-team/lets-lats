@@ -16,6 +16,8 @@ import { useSession } from '../../api/session';
 import { useUi } from '../../store/uiStore';
 import { CadViewer } from './CadViewer';
 import { LinkBanner } from '../link/LinkBanner';
+import { SystemSelect } from './SystemSelect';
+import { currentSystem, shdBlockers } from '../../lib/system';
 
 type Filter = 'ALL' | ReviewStatus;
 const FILTERS: [Filter, string][] = [['ALL', '전체'], ['PENDING', '미확인'], ['HELD', '보류'], ['CONFIRMED', '확정']];
@@ -52,7 +54,7 @@ export function ReviewPage() {
   const { projectId, project, a, block } = useReviewReady();
   const { selectedItemId, select, notify } = useUi();
   const actorName = useSession((s) => s.account?.displayName ?? '담당자');
-  const save = useSaveReviews(a?.analysisId ?? null);
+  const save = useSaveReviews(a?.analysisId ?? null, a ?? undefined);
   const [filter, setFilter] = useState<Filter>('ALL');
   const [q, setQ] = useState('');
   const [focusKey, setFocusKey] = useState(0);
@@ -91,13 +93,15 @@ export function ReviewPage() {
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.details?.latest) setConflict({ ops, label, latest: e.details.latest });
+      // 실제 서버의 409는 최신 값을 주지 않는다: 다시 불러왔으니 확인하고 다시 저장하게 한다(자동 재시도 없음)
+      else if (e instanceof ApiError && e.status === 409) notify('다른 곳에서 먼저 고쳤습니다. 최신 값을 다시 불러왔으니 확인하고 다시 저장해 주세요.');
       else notify(e instanceof Error ? e.message : '저장 실패');
       return false;
     }
   };
 
   const ref = a.reference;
-  const sysName = a.systems[0]?.name ?? '';
+  const sysName = currentSystem(a)?.name ?? '';
   const sample = project.data?.drawing?.fileName === SAMPLE_DRAWING;
 
   return (
@@ -106,9 +110,7 @@ export function ReviewPage() {
       <div className="rv3" data-m={mtab}>
         <div className="rbar">
           <label className="row mut12">계통
-            <select style={{ width: 'auto', padding: '6px 10px', fontWeight: 700 }} aria-label="계통 선택">
-              {a.systems.map((s) => <option key={s.systemId}>{s.name} · {s.segmentCount}구간 · 실내기 {s.indoorCount}</option>)}
-            </select>
+            <SystemSelect a={a} />
           </label>
           <div className="prog">
             <div className="pbar">{(['CONFIRMED', 'PENDING', 'HELD'] as ReviewStatus[]).map((k) => <i key={k} style={{ flex: c[k] || 0.0001, background: DOT[k] }} />)}</div>
@@ -124,6 +126,7 @@ export function ReviewPage() {
           )}
           <span style={{ flex: 1 }} />
           <button className="btn b-ghost sm" onClick={() => setBulk(true)}>계통 일괄 확정</button>
+          {(a.valueItems?.length ?? 0) > 0 && <button className="btn b-ghost sm" onClick={() => go('values', projectId)}>SHD 값 확인 {shdBlockers(a) ? `(남은 필수 ${shdBlockers(a)})` : ''}</button>}
           <button className="btn b-ghost sm" onClick={() => go('table', projectId)}><Icon name="i-table" />배관 상세표</button>
           <button className="btn b-sec sm" onClick={() => go('exports', projectId)}>산출물 →</button>
         </div>
@@ -218,7 +221,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
           <b className="num" style={{ fontSize: 18, flex: 1 }}>{it.itemId} · {nodes[it.from]?.label} → {nodes[it.to]?.label}</b>
           <Badge s={it.status} />
         </div>
-        <div className="mut12">계통 {a.systems[0]?.name} · review_version v{a.reviewVersion} · shd_required {String(it.shdRequired)}</div>
+        <div className="mut12">계통 {currentSystem(a)?.name} · review_version v{a.reviewVersion} · shd_required {String(it.shdRequired)}</div>
       </div>
       {it.status === 'HELD' && (
         <div className="sec" style={{ background: 'var(--warnt)' }}>
@@ -295,7 +298,7 @@ function BulkModal({ open, onClose, a, nodes, onConfirm }: { open: boolean; onCl
   const held = a.reviewItems.filter((i) => i.status === 'HELD');
   return (
     <Modal open={open} onClose={onClose} label="일괄 확정">
-      <h2>{a.systems[0]?.name} 계통 일괄 확정</h2>
+      <h2>{currentSystem(a)?.name} 계통 일괄 확정</h2>
       <p>미확인 항목을 확정합니다. 보류 항목은 제외되며, 확정 전 대상과 제외 목록을 확인하세요.</p>
       <div className="grid3" style={{ marginBottom: 12 }}>
         <div className="kpi ok"><small>확정 대상</small><b className="num">{tgt.length}</b></div>

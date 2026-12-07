@@ -31,7 +31,20 @@ export const TIER_LABEL: Record<Tier, string> = { missing: '필수 누락', revi
 export const TIER_ICON: Record<Tier, string> = { missing: 'i-xc', review: 'i-alert', candidate: 'i-ok', confirmed: 'i-check' };
 
 /** 보류 코드별: 목록 한 줄 문구 · 상세 안내 · 입력할 값 종류 */
-const HOLD: Partial<Record<HoldCode, { short: string; guide: string; input: InputKind }>> = {
+const HOLD: Partial<Record<HoldCode | string, { short: string; guide: string; input: InputKind }>> = {
+  // 서버(PR 13) 보류 코드
+  NEEDS_FLOOR_HEIGHT: { short: '층고가 없어 수직 길이를 계산하지 못했습니다', guide: '층고가 없어 수직 길이를 계산하지 못했습니다. 층고 × 층 수나 현장 실측값을 넣어 주세요.', input: 'VERTICAL' },
+  NEEDS_UNIT: { short: '도면의 단위를 알 수 없습니다', guide: '도면의 단위를 알 수 없습니다. 레이어 역할에서 단위(mm · m)를 정해 다시 분석하거나 값을 직접 넣어 주세요.', input: 'LENGTH' },
+  CAD_UNREADABLE: { short: '도면에서 값을 찾지 못했습니다', guide: '도면에서 값을 찾지 못했습니다. 원본 위치를 보고 직접 입력하세요.', input: 'LENGTH' },
+  CAD_CONFLICT: { short: '도면의 값이 서로 다릅니다', guide: '도면의 값이 서로 다릅니다. 원본 위치를 보고 맞는 값을 고르세요.', input: 'LENGTH' },
+  CAD_DISCONNECTED: { short: '배관이 중간에 끊겨 있습니다', guide: '배관이 중간에 끊겨 있습니다. 배관 잇기로 이어 주거나 값을 직접 넣어 주세요.', input: 'LENGTH' },
+  CAD_NO_OUTDOOR: { short: '실외기에 이어지지 않은 배관입니다', guide: '실외기에 이어지지 않은 배관입니다. 배관 잇기로 실외기와 이어 주세요.', input: 'LENGTH' },
+  CAD_UNKNOWN_UNIT_KIND: { short: '실내기인지 실외기인지 알 수 없습니다', guide: '실내기인지 실외기인지 알 수 없습니다. 배관 잇기에서 장비 종류를 정해 주세요.', input: 'LENGTH' },
+  CAD_MULTIPLE_OUTDOOR: { short: '실외기가 여러 대 이어져 있습니다', guide: '실외기가 여러 대 이어져 있습니다. 원본을 보고 계통을 확인해 주세요.', input: 'LENGTH' },
+  CAD_NOT_BINARY: { short: '두 갈래로 나뉘지 않는 배관이 있습니다', guide: '두 갈래로 나뉘지 않는 배관이 있습니다. 원본을 보고 확인해 주세요.', input: 'LENGTH' },
+  CAD_CYCLE: { short: '배관이 고리 모양으로 이어져 있습니다', guide: '배관이 고리 모양으로 이어져 있습니다. 원본을 보고 확인해 주세요.', input: 'LENGTH' },
+  CAD_TOO_DEEP: { short: '분기 단계가 너무 많습니다', guide: '분기 단계가 너무 많습니다. 원본을 보고 확인해 주세요.', input: 'LENGTH' },
+  USER_HELD: { short: '담당자가 보류했습니다', guide: '담당자가 보류했습니다.', input: 'LENGTH' },
   NO_VERTICAL_EVIDENCE: { short: '수직 길이 근거 없음', guide: '수직 길이 근거가 없어 SHD를 만들 수 없어요. 층고 × 층 수나 현장 실측값을 넣어 주세요.', input: 'VERTICAL' },
   NO_SCALE_EVIDENCE: { short: '축척 근거 없음', guide: '도면 축척 표기를 찾지 못해 길이를 확정할 수 없어요. 도면의 치수 표기나 현장 실측값으로 길이를 넣어 주세요.', input: 'LENGTH' },
   DIAMETER_UNCLEAR: { short: '관경 표기 불명확', guide: '관경 지시선이 어느 배관을 가리키는지 확실하지 않아요. 원본 위치를 보고 관경을 골라 주세요.', input: 'DIAMETER' },
@@ -42,6 +55,13 @@ const HOLD: Partial<Record<HoldCode, { short: string; guide: string; input: Inpu
 };
 export type InputKind = 'VERTICAL' | 'LENGTH' | 'DIAMETER';
 
+/** 보류 이유 한 줄. 담당자 보류(USER_HELD)는 담당자가 쓴 이유를 함께, 모르는 코드는 "확인이 필요합니다" */
+export function holdText(code: string | null | undefined, reason?: string | null): string {
+  const base = (code && HOLD[code]?.short) || (code ? '확인이 필요합니다' : '');
+  if (code === 'USER_HELD') return reason ? `${base} · ${reason}` : base;
+  return base || reason || '확인이 필요합니다';
+}
+
 export function inputKindOf(it: ReviewItem): InputKind {
   return (it.holdCode && HOLD[it.holdCode]?.input) || 'LENGTH';
 }
@@ -49,8 +69,8 @@ export function inputKindOf(it: ReviewItem): InputKind {
 /** 목록 한 줄: 왜 봐야 하는지 */
 export function whyShort(it: ReviewItem): string {
   const t = tierOf(it);
-  if (t === 'missing') return `${(it.holdCode && HOLD[it.holdCode]?.short) || it.holdReason || '근거 없음'} · SHD 필수`;
-  if (it.status === 'HELD') return it.holdReason || '보류';
+  if (t === 'missing') return `${holdText(it.holdCode, it.holdReason)} · SHD 필수`;
+  if (it.status === 'HELD') return it.holdCode ? holdText(it.holdCode, it.holdReason) : it.holdReason || '보류';
   if (it.check) return it.check;
   if (it.source === 'AI') return `AI 추천 관경 Ø${it.diameterMm.split('/')[0]} · 확인 필요`;
   if (t === 'candidate') return '도면 선에서 바로 읽음';
@@ -59,7 +79,11 @@ export function whyShort(it: ReviewItem): string {
 
 /** 상세 안내 문단 */
 export function whyLong(it: ReviewItem): string {
-  if (it.status === 'HELD') return (it.holdCode && HOLD[it.holdCode]?.guide) || it.holdNote || it.holdReason;
+  if (it.status === 'HELD') {
+    const g = it.holdCode && HOLD[it.holdCode]?.guide;
+    if (it.holdCode === 'USER_HELD') return `${g}${it.holdReason ? ` 이유: ${it.holdReason}` : ''}`;
+    return g || it.holdNote || it.holdReason || '확인이 필요합니다.';
+  }
   if (it.check) return `${it.check}. 원본 위치를 보고 값이 맞으면 확정, 다르면 수정하세요.`;
   if (it.source === 'AI') return `AI 추천 값이에요${it.aiModel ? ` (주담당 ${it.aiModel})` : ''}. 확정값이 아니며, 원본 표기와 같을 때만 확정하세요.`;
   return '도면 선 · 글자에서 바로 읽은 값이고 보류 · AI 추천 · 오차 검사에 걸린 게 없어요.';

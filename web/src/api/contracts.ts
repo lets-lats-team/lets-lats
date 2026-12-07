@@ -41,7 +41,10 @@ export type HoldCode =
   | 'AI_DISABLED' | 'AI_BUDGET' | 'AI_NO_RESPONSE' | 'AI_UNREADABLE' | 'AI_NO_EVIDENCE'
   | 'AI_OUT_OF_DOMAIN' | 'AI_NOT_ATTACHED' | 'AI_DISAGREE' | 'AI_CONFLICT'
   /** Assumption: 벡터 판독 단계의 보류 사유 코드(설계서 문구 기반) */
-  | 'NO_VERTICAL_EVIDENCE' | 'NO_SCALE_EVIDENCE' | 'DIAMETER_UNCLEAR';
+  | 'NO_VERTICAL_EVIDENCE' | 'NO_SCALE_EVIDENCE' | 'DIAMETER_UNCLEAR'
+  /** 서버(PR 13) 보류 코드. 새 값이 더해질 수 있다 */
+  | 'NEEDS_FLOOR_HEIGHT' | 'NEEDS_UNIT' | 'CAD_UNREADABLE' | 'CAD_CONFLICT' | 'CAD_DISCONNECTED' | 'CAD_NO_OUTDOOR'
+  | 'CAD_UNKNOWN_UNIT_KIND' | 'CAD_MULTIPLE_OUTDOOR' | 'CAD_NOT_BINARY' | 'CAD_CYCLE' | 'CAD_TOO_DEEP' | 'USER_HELD' | (string & {});
 
 /* ---------- 원본 근거 ---------- */
 /** source_ref (DB 설계 v0.4). Assumption: 내부 구조는 미정 → 핸들 · 레이어 · 좌표만 사용 */
@@ -119,7 +122,41 @@ export interface Layer {
   aiCandidate: LayerAiCandidate | null;
 }
 export interface PlanNode { id: string; label: string; kind: 'OU' | 'BRANCH' | 'IDU'; x: number; y: number; model?: string }
-export interface SystemSummary { systemId: string; name: string; segmentCount: number; indoorCount: number }
+export interface SystemSummary {
+  systemId: string;
+  name: string;
+  segmentCount: number;
+  indoorCount: number;
+  /** 확정하지 않은 SHD 필수 항목 수(A04). 0이어야 SHD를 요청할 수 있다. 모르면 undefined */
+  shdRequiredUnconfirmedCount?: number;
+}
+
+/* ---------- 검토 값 항목(A04 reviewItems 전부) ----------
+   계약은 값 종류마다 항목이 따로 있다. 화면의 구간 행(ReviewItem)은 길이(SEGMENT_LENGTH)이고,
+   그 밖의 값(고저차 · 관경 · 장비 · 도면 단위)은 ValueItem으로 따로 둔다. 같은 구간은 elementId가 같다 */
+export type ReviewValue = components['schemas']['ReviewValue'];
+export type ValueType = ReviewValue['valueType'];
+/** 장비 모델 후보(초안 계약, PR 13). reason 예: SAME_CAPACITY */
+export interface ModelCandidate { model: string; name?: string | null; coolingKw?: number | null; reason?: string | null }
+/** 전체 모델 목록(GET /api/catalog/models, 초안) */
+export interface CatalogModel { model: string; name?: string | null; coolingKw?: number | null; kind?: string | null }
+export interface ValueItem {
+  itemId: string;
+  systemKey: string | null;
+  elementId: string | null;
+  valueType: ValueType;
+  original: ReviewValue;
+  adopted: ReviewValue | null;
+  status: ReviewStatus;
+  holdCode: string | null;
+  holdReason: string;
+  shdRequired: boolean;
+  modelCandidates: ModelCandidate[];
+  /** 마지막으로 고친 사람 · 시각 · 이유 */
+  lastBy?: string;
+  lastAt?: string;
+  lastReason?: string;
+}
 
 export type LengthType = '평면 계산값' | '수직 보정값' | '설계 실장' | '상당장' | '현장 입력값';
 export interface ReviewHistory { who: string; what: string; at: string }
@@ -144,6 +181,10 @@ export interface ReviewItem {
   sourceRef: SourceRef;
   /** 꺾인 배관일 때 좌표 목록(도면 좌표) */
   points?: [number, number][];
+  /** 계약 미리보기 요소 ID(같은 구간의 고저차 · 관경 항목과 같다). Mock은 없을 수 있다 */
+  elementId?: string;
+  /** 원본 엘보 수(길이를 고쳐 보낼 때 그대로 싣는다) */
+  elbowCount?: number | null;
   history: ReviewHistory[];
   updatedBy?: string;
   updatedAt?: string;
@@ -185,6 +226,10 @@ export interface Analysis {
   layers: Layer[];
   layerRolesApplied: boolean;
   systems: SystemSummary[];
+  /** 이 응답을 불러온 계통(A04 ?systemKey=). 계통이 없거나 아직 고르지 않았으면 null */
+  systemKey?: string | null;
+  /** 길이 말고 다른 검토 값 항목(고저차 · 관경 · 장비 · 도면 단위). 불러온 계통과 계통에 속하지 않은 항목 */
+  valueItems?: ValueItem[];
   nodes: PlanNode[];
   reviewItems: ReviewItem[];
   reviewVersion: number;
@@ -286,12 +331,17 @@ export interface ReviewAction {
   valueKind?: 'VERTICAL' | 'ADOPTED';
   /** 관경을 고칠 때 (예: '12.70/6.35'). 계약의 SEGMENT_DIAMETER 값 */
   diameter?: string;
+  /** 값 항목(장비 · 고저차 · 단위 …)을 고칠 때 값 전체. valueType은 원래 항목과 같아야 한다 */
+  full?: ReviewValue;
   evidence?: string;
   reason?: string;
 }
 export interface ReviewPatchBody { reviewVersion: number; items: ReviewAction[]; actor: string } // A05
+/** A05 응답. 저장 뒤 A04를 다시 불러온다 */
+export interface ReviewSaved { reviewVersion: number }
 
-export interface CreateExportBody { systemId: string; reviewVersion: number; format: ExportFormat; targetVersion: string; requestId: string } // A06
+/** A06. 계약은 systemKey(화면의 SystemSummary.systemId와 같은 값)와 SHD만 받는다 */
+export interface CreateExportBody { systemKey: string; reviewVersion: number; format: ExportFormat; targetVersion: string; requestId: string } // A06
 
 export interface LatsCheckRecord {
   status: LatsCheckStatus;

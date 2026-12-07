@@ -10,6 +10,9 @@ export interface LastWork { view: string; projectId: string; at: string }
 
 interface UiState {
   currentProjectId: string | null;
+  /** 분석마다 고른 계통(systemKey). 도면 · 요약 · 배관 상세표 · 산출물이 함께 쓴다 */
+  systemOf: Record<string, string>;
+  setSystem: (analysisId: string, systemKey: string) => void;
   selectedItemId: string | null;
   railCollapsed: boolean;
   guideClosed: Record<string, boolean>;
@@ -41,6 +44,8 @@ export const useUi = create<UiState>()(
       toast: null,
       lastWork: {},
       setProject: (id) => set({ currentProjectId: id, selectedItemId: null, dirty: false }),
+      systemOf: {},
+      setSystem: (analysisId, systemKey) => set((s) => ({ systemOf: { ...s.systemOf, [analysisId]: systemKey }, selectedItemId: null })),
       select: (itemId) => set({ selectedItemId: itemId }),
       toggleRail: () => set((s) => ({ railCollapsed: !s.railCollapsed })),
       setGuide: (view, closed) => set((s) => ({ guideClosed: { ...s.guideClosed, [view]: closed } })),
@@ -55,7 +60,7 @@ export const useUi = create<UiState>()(
     }),
     {
       name: 'letslats-ui',
-      partialize: (s) => ({ currentProjectId: s.currentProjectId, railCollapsed: s.railCollapsed, guideClosed: s.guideClosed, lastWork: s.lastWork }),
+      partialize: (s) => ({ currentProjectId: s.currentProjectId, railCollapsed: s.railCollapsed, guideClosed: s.guideClosed, lastWork: s.lastWork, systemOf: s.systemOf }),
     },
   ),
 );

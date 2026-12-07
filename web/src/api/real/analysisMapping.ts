@@ -1,6 +1,6 @@
 import type { components } from '../generated/openapi';
 import type {
-  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlanNode, ReviewItem, SourceRef, SystemSummary, TopologyHints,
+  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlanNode, ReviewItem, SourceRef, SystemSummary, TopologyHints, ValueItem, ModelCandidate,
 } from '../contracts';
 
 /**
@@ -52,7 +52,26 @@ export function toLayer(l: Schemas['Layer']): Layer {
 }
 
 function toSystem(s: Schemas['SystemSummary']): SystemSummary {
-  return { systemId: s.systemKey, name: s.outdoorUnitTag || s.systemKey, segmentCount: s.segmentCount, indoorCount: s.indoorUnitCount };
+  return {
+    systemId: s.systemKey, name: s.outdoorUnitTag || s.systemKey, segmentCount: s.segmentCount, indoorCount: s.indoorUnitCount,
+    shdRequiredUnconfirmedCount: s.shdRequiredUnconfirmedCount,
+  };
+}
+
+/** 길이 말고 다른 값 항목(고저차 · 관경 · 장비 · 도면 단위). 문서 대조 · 기호표는 아직 화면이 없어 뺀다 */
+const VALUE_TYPES = ['SEGMENT_HEIGHT', 'SEGMENT_DIAMETER', 'EQUIPMENT', 'DRAWING_UNIT'];
+function toValueItems(v: View): ValueItem[] {
+  return v.reviewItems.filter((it) => VALUE_TYPES.includes(it.original.valueType)).map((it) => {
+    // modelCandidates는 PR 13과 함께 오는 초안 필드라 생성 타입에 아직 없다
+    const candidates = ((it as { modelCandidates?: ModelCandidate[] | null }).modelCandidates ?? []).filter((c) => c && c.model);
+    const rev = it.lastRevision;
+    return {
+      itemId: it.itemId, systemKey: it.systemKey ?? null, elementId: it.elementId ?? null, valueType: it.original.valueType,
+      original: it.original, adopted: it.adopted ?? null, status: it.status, holdCode: it.holdCode ?? null, holdReason: it.holdReason ?? '',
+      shdRequired: it.shdRequired, modelCandidates: candidates,
+      lastBy: rev?.changedBy?.displayName, lastAt: rev?.changedAt, lastReason: rev?.reason,
+    };
+  });
 }
 
 /** 미리보기의 장비 요소(중심 1점)를 도면 노드로 쓴다. 배관 구간은 노드가 아니다 */
@@ -112,6 +131,8 @@ function toReviewItems(v: View): ReviewItem[] {
       shdRequired: it.shdRequired,
       sourceRef: toSourceRef(it.sourceRefs),
       points: points?.length ? points : undefined,
+      elementId: it.elementId ?? undefined,
+      elbowCount: (adopted ?? original).elbowCount ?? null,
       history: revision ? [{ who: revision.changedBy?.displayName ?? '', what: revision.reason, at: revision.changedAt }] : [],
       updatedBy: revision?.changedBy?.displayName,
       updatedAt: revision?.changedAt,
@@ -121,7 +142,7 @@ function toReviewItems(v: View): ReviewItem[] {
 }
 
 /** A04 응답 → 화면 Analysis */
-export function fromAnalysisView(v: View): Analysis {
+export function fromAnalysisView(v: View, systemKey: string | null = null): Analysis {
   // stage는 LAYER_ROLES일 때만 온다. 그 뒤의 검토 단계는 화면 값 SYSTEM_REVIEW로 둔다
   const stage = (v.stage ?? (v.state === 'REVIEW' ? 'SYSTEM_REVIEW' : '')) as AnalysisStage;
   return {
@@ -136,8 +157,9 @@ export function fromAnalysisView(v: View): Analysis {
     layers: (v.layers ?? []).map(toLayer),
     layerRolesApplied: v.state === 'REVIEW' && stage !== 'LAYER_ROLES',
     systems: (v.systems ?? []).map(toSystem),
-    nodes: toNodes(v.preview),
-    reviewItems: toReviewItems(v),
+    systemKey,
+    valueItems: toValueItems(v),
+    ...fitToViewer(toNodes(v.preview), toReviewItems(v)),
     reviewVersion: v.reviewVersion,
     compareVersion: v.compareVersion,
     reference: null,
@@ -162,5 +184,29 @@ function toInput(i: View['input'] | undefined): Analysis['input'] {
     pipingMode: i?.pipingMode ?? null,
     layerRoles: (i?.layerRoles ?? null) as Record<string, LayerRole> | null,
     topologyHints: hints,
+  };
+}
+
+/**
+ * 실제 미리보기 좌표(mm, y 위쪽, -518560 같은 큰 값)를 도면 뷰어 좌표(1000 × 700, y 아래쪽)에 맞춘다.
+ * 비율을 지키고 여백 30을 두며, 큰 값을 그대로 SVG에 넣으면 확대할 때 선이 떨리므로 옮겨서 넣는다.
+ * 원본 위치(sourceRef)는 바꾸지 않는다
+ */
+export function fitToViewer(nodes: PlanNode[], items: ReviewItem[]): { nodes: PlanNode[]; reviewItems: ReviewItem[] } {
+  const pts: [number, number][] = [...nodes.map((n) => [n.x, n.y] as [number, number]), ...items.flatMap((i) => i.points ?? [])];
+  if (!pts.length) return { nodes, reviewItems: items };
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  const minX = Math.min(...xs);
+  const maxY = Math.max(...ys);
+  const w = Math.max(Math.max(...xs) - minX, 1);
+  const h = Math.max(maxY - Math.min(...ys), 1);
+  const k = Math.min(940 / w, 640 / h);
+  const ox = 30 + (940 - w * k) / 2;
+  const oy = 30 + (640 - h * k) / 2;
+  const f = ([x, y]: [number, number]): [number, number] => [+(ox + (x - minX) * k).toFixed(2), +(oy + (maxY - y) * k).toFixed(2)];
+  return {
+    nodes: nodes.map((n) => { const [x, y] = f([n.x, n.y]); return { ...n, x, y }; }),
+    reviewItems: items.map((i) => (i.points ? { ...i, points: i.points.map(f) } : i)),
   };
 }

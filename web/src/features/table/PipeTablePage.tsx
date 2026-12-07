@@ -6,6 +6,7 @@ import { Icon } from '../../components/Sprite';
 import { go } from '../../lib/router';
 import { useUi } from '../../store/uiStore';
 import { counts, useReviewReady } from '../review/ReviewPage';
+import { currentSystem } from '../../lib/system';
 
 type Tab = 'seg' | 'eq' | 'log';
 
@@ -31,7 +32,7 @@ export function PipeTablePage() {
       <div className="vh">
         <div>
           <h1>배관 상세표</h1>
-          <p>계통 {a.systems[0]?.name} · 행을 누르면 계통 · 도면에서 해당 구간으로 이동합니다{a.isDemo ? ' · T03 기준값 외 구간 상세는 가상 상세 데이터' : ''}</p>
+          <p>계통 {currentSystem(a)?.name} · 행을 누르면 계통 · 도면에서 해당 구간으로 이동합니다{a.isDemo ? ' · T03 기준값 외 구간 상세는 가상 상세 데이터' : ''}</p>
         </div>
         <span className="sp" />
         <button className="btn b-sec sm" onClick={() => go('review', projectId)}><Icon name="i-branch" />도면으로 돌아가기</button>

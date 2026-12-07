@@ -7,7 +7,8 @@ const POLL = Number(import.meta.env.VITE_POLL_MS ?? 1500);
 export const qk = {
   projects: ['projects'] as const,
   project: (id: string) => ['project', id] as const,
-  analysis: (id: string) => ['analysis', id] as const,
+  /** 분석 하나(계통마다 따로 둔다). ['analysis', id]로 무효화하면 모든 계통이 다시 불린다 */
+  analysis: (id: string, systemKey?: string | null) => (systemKey === undefined ? ['analysis', id] as const : ['analysis', id, systemKey ?? '-'] as const),
   export: (id: string) => ['export', id] as const,
   topology: (id: string) => ['topology', id] as const,
 };
@@ -37,11 +38,13 @@ export const useProject = (id: string | null) =>
  * A04 폴링. 종료 상태(REVIEW · FAILED)에서 멈추고, 대상이 바뀌면 TanStack Query가 이전 요청을 취소합니다.
  * queryKey에 analysisId가 들어가므로 이전 분석의 늦은 응답이 최신 화면을 덮어쓰지 않습니다 (T16).
  */
-export const useAnalysis = (analysisId: string | null) =>
+export const useAnalysis = (analysisId: string | null, systemKey: string | null = null) =>
   useQuery({
-    queryKey: qk.analysis(analysisId ?? '-'),
-    queryFn: ({ signal }) => api.getAnalysis(analysisId!, signal),
+    queryKey: qk.analysis(analysisId ?? '-', systemKey),
+    queryFn: ({ signal }) => api.getAnalysis(analysisId!, signal, systemKey),
     enabled: !!analysisId,
+    // 계통을 바꾸는 동안에는 이전 계통 화면을 그대로 두어 깜빡이지 않게 한다
+    placeholderData: (prev) => (prev && (prev as Analysis).analysisId === analysisId ? prev : undefined),
     refetchInterval: (q) => {
       const d = q.state.data as Analysis | undefined;
       return d && (d.state === 'REVIEW' || d.state === 'FAILED') ? false : POLL;
@@ -60,17 +63,25 @@ export const useExportJob = (exportId: string | null) =>
     },
   });
 
-/** A05 저장. 성공하면 캐시를 새 버전으로 바꾸고, 409면 최신값을 캐시에 넣은 뒤 오류를 그대로 던집니다. */
-export function useSaveReviews(analysisId: string | null) {
+/**
+ * A05 저장. 응답은 새 reviewVersion뿐이라 저장 뒤 A04를 다시 불러온다(모든 계통).
+ * 409면 다른 곳에서 먼저 고친 것이다: 다시 불러오기만 하고 자동으로 재시도하지 않는다.
+ * current는 화면 동작을 계약 모양(값 전체)으로 바꿀 때 쓰는 지금 분석
+ */
+export function useSaveReviews(analysisId: string | null, current?: Analysis) {
   const qc = useQueryClient();
+  const reload = () => {
+    void qc.invalidateQueries({ queryKey: ['analysis', analysisId] });
+    void qc.invalidateQueries({ queryKey: qk.projects });
+  };
   return useMutation({
-    mutationFn: (body: Parameters<typeof api.saveReviews>[1]) => api.saveReviews(analysisId!, body),
-    onSuccess: (a) => {
-      qc.setQueryData(qk.analysis(a.analysisId), a);
-      qc.invalidateQueries({ queryKey: qk.projects });
+    mutationFn: (body: Parameters<typeof api.saveReviews>[1]) => api.saveReviews(analysisId!, body, current),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['analysis', analysisId] });
+      void qc.invalidateQueries({ queryKey: qk.projects });
     },
     onError: (e) => {
-      if (e instanceof ApiError && e.status === 409 && e.details?.latest) qc.setQueryData(qk.analysis(analysisId!), e.details.latest);
+      if (e instanceof ApiError && e.status === 409) reload();
     },
   });
 }
