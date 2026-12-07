@@ -2,8 +2,8 @@ import { readCookie, setAccount, useSession } from '../session';
 import { mockSessionCookie } from './config';
 import type { ApiAdapter } from '../adapter';
 import {
-  ApiError, type Analysis, type AnalysisErrorCode, type AppEvent, type CreateExportBody, type CreateProjectBody,
-  type DocumentCreated, type DocumentMeta, type ExportJob, type LatsCheckBody, type LayerRole, type MissingRequiredItem, type Project,
+  ApiError, LAYER_ROLE_LABEL, type Analysis, type AnalysisErrorCode, type AppEvent, type CreateExportBody, type CreateProjectBody,
+  type DocumentCreated, type DocumentMeta, type ExportJob, type LatsCheckBody, type LayerAiCandidate, type LayerRole, type MissingRequiredItem, type Project,
   type RegisterDocumentBody, type ReviewItem, type ReviewPatchBody, type StartAnalysisBody, type UploadRequestBody,
   type UploadTicket,
 } from '../contracts';
@@ -134,6 +134,10 @@ function materialize(sa: StoredAnalysis): Analysis {
   if (sa.fail) return { ...base, state: 'FAILED', stage: 'CONVERTING', errorCode: sa.fail };
   if (el < T.extract) return { ...base, state: 'RUNNING', stage: 'EXTRACTING' };
   if (!sa.layerRoles) return { ...base, state: 'REVIEW', stage: 'LAYER_ROLES', layers: sa.aiEnabled ? withAiCandidates(plan.layers) : plan.layers };
+  // 표기 방식이 다른 도면처럼: 계통이 그려진 레이어(M-REF-PIPE)를 냉매 배관으로 두지 않으면 계통을 찾지 못한다
+  if (!plan.layers.some((l) => l.name === 'M-REF-PIPE' && l.role === 'REFRIGERANT_PIPE')) {
+    return { ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers };
+  }
   const items = sa.items ?? plan.items;
   return {
     ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers, nodes: plan.nodes, reviewItems: items, reference: plan.reference,
@@ -141,17 +145,30 @@ function materialize(sa: StoredAnalysis): Analysis {
   };
 }
 
+/** AI 후보가 샘플 레이어의 기본 역할과 다른 경우: 검사에 걸린 후보(HELD), 판단 재료가 없던 레이어(UNSURE) */
+const MOCK_AI_OVERRIDE: Record<string, Pick<LayerAiCandidate, 'role' | 'status' | 'reason' | 'holdCode'>> = {
+  'M-PIPE-TXT': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_NO_EVIDENCE', reason: '근거로 든 글자 "L=4.2m 배관"이 글자 예시에 없음' },
+  '0': { role: 'UNKNOWN', status: 'UNSURE', holdCode: null, reason: '이름이 숫자이고 뜻을 알 만한 글자가 없음' },
+};
+
 /**
- * 실제 서버처럼 AI를 켠 작업의 첫 분석은 role이 null이고 L1 후보(aiCandidate)가 붙는다.
- * Mock 후보는 샘플 레이어의 기본 역할이고, 미지정(UNKNOWN)과 개체가 없는 레이어는 후보가 없다
+ * 실제 서버처럼 AI를 켠 작업의 첫 분석은 role이 null이고, 개체가 있는 레이어에는 모두 L1 후보(aiCandidate)가 붙는다.
+ * 해당 없음(UNKNOWN) 후보와 개체가 없는 레이어(후보 없음)도 하나씩 더한다
  */
 function withAiCandidates(layers: Analysis['layers']): Analysis['layers'] {
-  return layers.map((l) => ({
-    ...l, role: null,
-    aiCandidate: l.role && l.role !== 'UNKNOWN' && l.entityCount > 0
-      ? { role: l.role, evidenceSamples: l.textSample && l.textSample !== '—' ? [l.textSample] : [] }
-      : null,
-  }));
+  const extra: Analysis['layers'] = [
+    { name: 'X-OLD-REF', entityCount: 12, textSample: '', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
+    { name: 'DEFPOINTS', entityCount: 0, textSample: '', role: null, previewColor: '#9ca3af', aiCandidate: null },
+  ];
+  return [...layers, ...extra].map((l) => {
+    if (l.entityCount === 0) return { ...l, role: null, aiCandidate: null };
+    const role = l.role ?? 'UNKNOWN';
+    const evidence = l.textSample && l.textSample !== '—' ? [l.textSample] : [];
+    const reason = role === 'UNKNOWN' ? '계통과 관계없는 외부 참조 흔적으로 봄' : `이름 ${l.name}와 개체 ${l.entityCount}개로 ${LAYER_ROLE_LABEL[role]}(으)로 봄`;
+    const ai: LayerAiCandidate = { evidenceSamples: evidence, ...(MOCK_AI_OVERRIDE[l.name] ?? { role, status: 'SURE', reason, holdCode: null }) };
+    if (ai.status === 'HELD') ai.evidenceSamples = [];
+    return { ...l, role: null, aiCandidate: ai };
+  });
 }
 
 function summarize(db: DB, p: Project): Project {

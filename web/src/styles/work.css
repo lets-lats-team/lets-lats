@@ -317,3 +317,21 @@
 /* transform을 쓰면 안의 확인 창(position: fixed)이 이 칸에 갇히므로 위아래를 늘려 가운데 둔다 */
 .work-item > .del-inline { position: absolute; top: 0; bottom: 0; right: 12px; align-items: center; }
 @media (pointer: coarse) { .trashb { width: var(--tap); height: var(--tap); } }
+
+/* 레이어 역할: 위(확인할 레이어) · AI 판단 재료 없음 · 접어 둔 나머지 */
+.lr-group { display: grid; gap: 10px; margin-top: 18px; }
+.lr-h { display: grid; gap: 2px; }
+.lr-h h2 { font-size: 16px; margin: 0; }
+.lr-fold > summary { display: grid; gap: 2px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); cursor: pointer; list-style: none; }
+.lr-fold > summary::-webkit-details-marker { display: none; }
+.lr-fold > summary b::before { content: '▸'; display: inline-block; width: 1.2em; color: var(--t2); transition: transform .15s; }
+.lr-fold[open] > summary b::before { transform: rotate(90deg); }
+.lr-fold > summary:hover { border-color: var(--brand); }
+.lr-note { margin-top: 4px; }
+.lr-why { margin-top: 2px; white-space: normal; }
+.lr-reason { display: inline; margin-left: 6px; }
+.lr-reason > summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.lr-reason[open] { display: block; margin: 2px 0 0; }
+.lr-reason[open] > summary { margin-right: 6px; }
+.ai-tag.hold { color: var(--warn); }
+.ai-tag.quiet { color: var(--t2); }

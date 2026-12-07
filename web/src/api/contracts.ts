@@ -34,7 +34,7 @@ export type LayerRole =
 
 export const LAYER_ROLE_LABEL: Record<LayerRole, string> = {
   REFRIGERANT_PIPE: '냉매 배관', DRAIN_PIPE: '드레인 배관', BRANCH_FITTING: '분기 이음', UNIT_LABEL: '장비 라벨', PIPE_TAG: '배관 태그',
-  LEGEND_TABLE: '기호표', DEMOLITION: '철거', ROOM_NAME: '실명', ARCH_BACKGROUND: '건축 배경', ANNOTATION: '주석', TITLE_BLOCK: '도곽', UNKNOWN: '미지정',
+  LEGEND_TABLE: '기호표', DEMOLITION: '철거', ROOM_NAME: '실명', ARCH_BACKGROUND: '건축 배경', ANNOTATION: '주석', TITLE_BLOCK: '도곽', UNKNOWN: '해당 없음',
 };
 
 export type HoldCode =
@@ -84,8 +84,25 @@ export interface Project {
 }
 
 /* ---------- 분석 결과 (A04) ---------- */
-/** L1 레이어 역할 후보. 담당자가 고르기 전까지는 확정이 아니다(G7) */
-export interface LayerAiCandidate { role: LayerRole; evidenceSamples: string[] }
+/**
+ * L1 레이어 역할 후보. 담당자가 고르기 전까지는 확정이 아니다(G7).
+ * SURE: 근거가 역할을 뒷받침함. UNSURE: AI가 판단할 재료가 없던 레이어(대부분 실제로 해당 없음).
+ * HELD: 검사에 걸린 후보라 role은 항상 UNKNOWN이고 holdCode가 있다
+ */
+export type AiCandidateStatus = 'SURE' | 'UNSURE' | 'HELD';
+export interface LayerAiCandidate {
+  role: LayerRole;
+  evidenceSamples: string[];
+  /** 서버가 null로 주면(이 필드가 생기기 전 분석) SURE로 둔다 */
+  status: AiCandidateStatus;
+  /** AI가 쓴 판단 이유 한 문장. 없으면 null */
+  reason: string | null;
+  /** HELD일 때 보류 코드(AI_NO_EVIDENCE, AI_OUT_OF_DOMAIN). 그 밖에는 null */
+  holdCode: string | null;
+}
+
+/** 계통 구성에 쓰는 역할. 레이어 역할 화면에서 위쪽에 모아 담당자가 확인한다 */
+export const SYSTEM_ROLES: readonly LayerRole[] = ['REFRIGERANT_PIPE', 'DRAIN_PIPE', 'DEMOLITION', 'LEGEND_TABLE', 'UNIT_LABEL', 'BRANCH_FITTING', 'PIPE_TAG'];
 export interface Layer {
   name: string;
   entityCount: number;
@@ -93,7 +110,7 @@ export interface Layer {
   /** 담당자가 정한 역할. 첫 분석처럼 아직 정하지 않았으면 null(선택 칸 기본값은 UNKNOWN) */
   role: LayerRole | null;
   previewColor: string;
-  /** AI를 켠 작업에서 검사를 통과한 후보만 값이 있다 */
+  /** AI를 켠 작업의 L1 후보. AI를 껐거나 개체가 없거나 작업 전체가 막히면 null */
   aiCandidate: LayerAiCandidate | null;
 }
 export interface PlanNode { id: string; label: string; kind: 'OU' | 'BRANCH' | 'IDU'; x: number; y: number; model?: string }

@@ -38,8 +38,14 @@ export function toLayer(l: Schemas['Layer']): Layer {
     textSample: l.textSamples?.[0] ?? '',
     role,
     previewColor: ROLE_COLOR[role ?? 'UNKNOWN'] ?? ROLE_COLOR.UNKNOWN,
-    aiCandidate: candidate?.role
-      ? { role: candidate.role as LayerRole, evidenceSamples: (candidate.evidenceSamples ?? []).filter(Boolean) }
+    aiCandidate: candidate
+      ? {
+        role: (candidate.role ?? 'UNKNOWN') as LayerRole,
+        evidenceSamples: (candidate.evidenceSamples ?? []).filter(Boolean),
+        status: candidate.status ?? 'SURE',
+        reason: candidate.reason?.trim() || null,
+        holdCode: candidate.holdCode ?? null,
+      }
       : null,
   };
 }

@@ -1,0 +1,38 @@
+import { LAYER_ROLE_LABEL, SYSTEM_ROLES, type Layer, type LayerAiCandidate, type LayerRole } from '../api/contracts';
+
+/**
+ * 레이어 역할 화면이 쓰는 규칙. 레이어 이름으로 나누지 않고 서버가 준 role과 aiCandidate만 본다
+ * (도면마다 레이어 이름 · 개수 · 표기 방식이 다르다).
+ */
+
+/** 보일 AI 후보. 서버 role이 아직 null인 레이어만(역할을 정한 새 분석에 다시 온 후보는 보이지 않는다). UNKNOWN 후보도 후보다 */
+export const candidateOf = (l: Layer): LayerAiCandidate | null => (l.role === null ? l.aiCandidate : null);
+
+/** 화면을 열 때 선택 칸에 채우는 값: 서버 역할 → AI 후보 → 해당 없음 */
+export const initialRoleOf = (l: Layer): LayerRole => l.role ?? candidateOf(l)?.role ?? 'UNKNOWN';
+
+export const HOLD_LABEL: Record<string, string> = {
+  AI_NO_EVIDENCE: '근거 글자가 글자 예시에 없음',
+  AI_OUT_OF_DOMAIN: '역할에 맞는 개체가 없음',
+};
+
+/** 레이어를 어느 묶음에 보일지. check: 위(계통에 쓰는 역할과 확인 필요), unsure: AI 판단 재료 없음, rest: 접어 두는 나머지 */
+export type LayerGroup = 'check' | 'unsure' | 'rest';
+
+/**
+ * 묶음은 화면을 열 때 값으로 정한다(담당자가 바꿔도 줄이 다른 묶음으로 옮겨 가지 않게).
+ * aiOn: AI를 켠 작업의 첫 분석. 이때 개체가 있는데 후보가 없으면 담당자가 직접 봐야 한다
+ */
+export function groupOf(l: Layer, aiOn: boolean): LayerGroup {
+  const c = candidateOf(l);
+  if (SYSTEM_ROLES.includes(initialRoleOf(l))) return 'check';
+  if (c?.status === 'HELD') return 'check';
+  if (!c && aiOn && l.role === null && l.entityCount > 0) return 'check';
+  if (c?.status === 'UNSURE') return 'unsure';
+  return 'rest';
+}
+
+/** 후보 표시 글자. 해당 없음은 "해당 없음 · AI 후보", 그 밖은 "AI 후보: 냉매 배관" */
+export function candidateLabel(c: Pick<LayerAiCandidate, 'role'>): string {
+  return c.role === 'UNKNOWN' ? `${LAYER_ROLE_LABEL.UNKNOWN} · AI 후보` : `AI 후보: ${LAYER_ROLE_LABEL[c.role] ?? c.role}`;
+}

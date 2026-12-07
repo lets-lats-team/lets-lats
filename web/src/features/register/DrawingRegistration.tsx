@@ -11,7 +11,8 @@ import { BusyLabel, Loading, STAGE_LABEL } from '../../components/Loading';
 import { newRequestId } from '../../lib/util';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { AiConsent } from './AiConsent';
-import { LAYER_ROLE_LABEL, type LayerRole } from '../../api/contracts';
+import { type LayerRole } from '../../api/contracts';
+import { candidateLabel } from '../../lib/layerRoles';
 
 const pollMs = Number(import.meta.env.VITE_POLL_MS ?? 2000);
 
@@ -227,10 +228,10 @@ export function DrawingRegistration() {
           {review && <>
             <h3>레이어 목록</h3>
             {review.layers.length ? <ul>{review.layers.map((layer) => {
-              // 서버 역할이 아직 없을 때만 L1 후보를 보인다(확정값 아님). UNKNOWN 후보는 기본값과 같아 생략
-              const candidate = !layer.role && layer.aiCandidate && layer.aiCandidate.role !== 'UNKNOWN' ? layer.aiCandidate.role as LayerRole : null;
+              // 서버 역할이 아직 없을 때만 L1 후보를 보인다(확정값 아님). 해당 없음(UNKNOWN) 후보도 후보다
+              const candidate = !layer.role && layer.aiCandidate ? layer.aiCandidate.role as LayerRole : null;
               return <li key={layer.name}>{layer.name} · 개체 {Object.values(layer.entityCounts).reduce((sum, count) => sum + count, 0)}개
-                {candidate && <> · <span className="ai-tag">AI 후보: {LAYER_ROLE_LABEL[candidate] ?? candidate}</span></>}</li>;
+                {candidate && <> · <span className="ai-tag">{candidateLabel({ role: candidate })}</span></>}</li>;
             })}</ul> : <p>도면에서 찾은 레이어가 없습니다.</p>}
             {api.mode === 'real' && <button className="btn b-sec sm" type="button" onClick={() => go('layers', projectId)}>
               레이어 역할 지정으로 →</button>}
