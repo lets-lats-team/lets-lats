@@ -449,3 +449,8 @@
 /* 누르는 범위(44px)는 코드에서 가장 가까운 점으로 고른다. 큰 원끼리 서로 가리지 않게 눌림은 받지 않는다 */
 .tv-hit { pointer-events: none; }
 @media (max-width: 600px) { .tv-legend { display: none; } }
+
+/* 두 AI의 답이 다를 때 고르는 단추 */
+.lr-pick-roles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; white-space: normal; }
+.lr-pick-roles > span { color: var(--t1); font-weight: 600; }
+.lr-pick-roles .chip { min-height: 30px; padding: 4px 12px; font-size: 12px; }

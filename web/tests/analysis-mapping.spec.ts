@@ -81,9 +81,9 @@ test('A04 레이어: aiCandidate(L1 후보)와 시도 번호를 넘긴다', () =
   expect(a.maxAttempts).toBe(3);
   expect(a.layers[0].role).toBeNull();
   // status가 없는(이 필드가 생기기 전) 분석은 SURE로 다룬다
-  expect(a.layers[0].aiCandidate).toEqual({ role: 'REFRIGERANT_PIPE', evidenceSamples: ['ø9.52'], status: 'SURE', reason: null, holdCode: null });
+  expect(a.layers[0].aiCandidate).toEqual({ role: 'REFRIGERANT_PIPE', evidenceSamples: ['ø9.52'], status: 'SURE', reason: null, holdCode: null, disagreedRoles: null });
   expect(a.layers[1].aiCandidate).toBeNull();
-  expect(a.layers[2].aiCandidate).toEqual({ role: 'UNKNOWN', evidenceSamples: [], status: 'UNSURE', reason: '이름이 숫자이고 글자가 없음', holdCode: null });
+  expect(a.layers[2].aiCandidate).toEqual({ role: 'UNKNOWN', evidenceSamples: [], status: 'UNSURE', reason: '이름이 숫자이고 글자가 없음', holdCode: null, disagreedRoles: null });
   expect(a.layers[3].aiCandidate).toMatchObject({ role: 'UNKNOWN', status: 'HELD', reason: null, holdCode: 'AI_NO_EVIDENCE' });
 });
 
@@ -103,4 +103,20 @@ test('A04 입력과 제안: input 전부(다시 분석할 때 그대로 보낸�
   });
   expect(full.input).toMatchObject({ unit: 'MM', scale: 100, layerRoles: { P: 'REFRIGERANT_PIPE' }, topologyHints: { links: [{ from: [1, 2], to: [3, 4], floors: 3 }], units: [] } });
   expect(a.suggestedInputs?.floorCount?.value).toBe(3);
+});
+
+test('A04 레이어: 두 AI의 답(disagreedRoles)을 넘기고, 둘 · 하나 · 없음 · 모르는 값에도 깨지지 않는다', async () => {
+  const { disagreedOf, holdText } = await import('../src/lib/layerRoles');
+  const held = (disagreedRoles: unknown, holdCode = 'AI_DISAGREE') => ({
+    name: 'L', entityCounts: { TEXT: 2 }, textSamples: ['2'], role: null,
+    aiCandidate: { role: 'UNKNOWN', evidenceSamples: ['2'], status: 'HELD', reason: '관경을 가리키는 번호로 봄', holdCode, disagreedRoles },
+  });
+  const a = fromAnalysisView({
+    ...base,
+    layers: [held(['PIPE_TAG', 'ANNOTATION']), held(['UNIT_LABEL']), held(null, 'AI_NO_RESPONSE'), held(['PIPE_TAG', 'NEW_ROLE']), held(undefined, 'AI_WHATEVER')] as never,
+  });
+  expect(a.layers.map((l) => l.aiCandidate?.disagreedRoles)).toEqual([['PIPE_TAG', 'ANNOTATION'], ['UNIT_LABEL'], null, ['PIPE_TAG', 'NEW_ROLE'], null]);
+  expect(a.layers.map(disagreedOf)).toEqual([['PIPE_TAG', 'ANNOTATION'], ['UNIT_LABEL'], [], ['PIPE_TAG'], []]);
+  expect(a.layers.every((l) => l.aiCandidate?.role === 'UNKNOWN')).toBe(true);
+  expect([holdText('AI_DISAGREE'), holdText('AI_NO_RESPONSE'), holdText('AI_WHATEVER'), holdText(null)]).toEqual(['두 AI의 답이 다름', 'AI 하나가 답하지 못함', '확인 필요', '확인 필요']);
 });

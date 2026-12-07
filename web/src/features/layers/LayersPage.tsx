@@ -12,7 +12,7 @@ import { reanalysisBody } from '../../lib/reanalysis';
 import { useHiddenLayers, useTrash } from '../../store/trashStore';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { parseFloorCount, parseFloorHeight } from '../../lib/floorInputs';
-import { candidateLabel, candidateOf, groupOf, HOLD_LABEL, initialRoleOf, type LayerGroup } from '../../lib/layerRoles';
+import { candidateLabel, candidateOf, disagreedOf, groupOf, holdText, initialRoleOf, needsCheck, type LayerGroup } from '../../lib/layerRoles';
 import { useUi } from '../../store/uiStore';
 
 const ROLES = Object.keys(LAYER_ROLE_LABEL) as LayerRole[];
@@ -91,6 +91,8 @@ export function LayersPage() {
     const layers = a?.layers ?? [];
     const grouped = layers.some((l) => l.role !== null || candidateOf(l));
     layers.filter((l) => !hidden.has(l.name)).forEach((l) => out[grouped ? groupOf(l, aiOn) : 'check'].push(l));
+    // 확인이 필요한 레이어(두 AI가 갈림 등)는 맨 위로. 나머지 순서는 그대로
+    out.check = [...out.check.filter(needsCheck), ...out.check.filter((l) => !needsCheck(l))];
     return { ...out, grouped };
   }, [a?.layers, aiOn, hidden]);
 
@@ -118,6 +120,8 @@ export function LayersPage() {
   }
 
   const unknown = Object.values(roles).filter((r) => r === 'UNKNOWN').length;
+  /** 확인이 필요한데 담당자가 역할을 한 번도 건드리지 않은 레이어(목록에서 지운 것은 뺀다). 확정을 막지는 않는다 */
+  const unchecked = a.layers.filter((l) => needsCheck(l) && !changed.has(l.name) && !hidden.has(l.name)).length;
   const hasPipe = Object.values(roles).includes('REFRIGERANT_PIPE');
   const candidates = a.layers.filter((l) => candidateOf(l)).length;
   const withEntities = a.layers.filter((l) => l.entityCount > 0).length;
@@ -162,7 +166,7 @@ export function LayersPage() {
     if (names.length >= hidden.size) setShowHidden(false);
   };
   const hiddenLayers = a.layers.filter((l) => hidden.has(l.name));
-  const rows = (layers: Layer[]) => <LayerRows layers={layers} roles={roles} onChoose={choose} note={(l) => <LayerNote layer={l} kept={aiKept(l)} aiOn={aiOn} />}
+  const rows = (layers: Layer[]) => <LayerRows layers={layers} roles={roles} onChoose={choose} note={(l) => <LayerNote layer={l} kept={aiKept(l)} aiOn={aiOn} role={roles[l.name]} onChoose={(v) => choose(l.name, v)} />}
     pick={selecting ? { picked, toggle: togglePick } : undefined} />;
 
   /** 확인 창 요약: AI 후보 그대로 n개, 담당자가 바꾼 n개, 계통 역할별 개수, 층 수, 층고 */
@@ -312,6 +316,7 @@ export function LayersPage() {
       <Modal open={confirm} onClose={() => setConfirm(false)} label="역할 확정">
         <h2>역할 확정 · 새 분석 만들기</h2>
         <p><b>{summary}</b></p>
+        {unchecked > 0 && <p className="info warn" role="alert">확인하지 않은 레이어가 {unchecked}개 있습니다. 이대로 확정하면 이 레이어는 계통 구성에 쓰지 않습니다.</p>}
         <p>{unknown ? `해당 없음 ${unknown}개는 계통 구성에 쓰지 않습니다. ` : ''}
           {count.value != null && height.value != null
             ? `층 수 ${count.value} · 층고 ${height.value} m로 수직 구간을 계산합니다.`
@@ -378,22 +383,35 @@ function LayerRows({ layers, roles, onChoose, note, pick }: {
  * 역할 칸 아래 한 줄. 후보를 담당자가 바꾸면 후보 표시는 지운다.
  * SURE: AI 후보와 근거, 이유는 마우스를 올리거나 펼쳐서. HELD: 확인 필요와 이유. UNSURE: 판단 재료 없음과 이유(강조하지 않음)
  */
-function LayerNote({ layer, kept, aiOn }: { layer: Layer; kept: boolean; aiOn: boolean }) {
+function LayerNote({ layer, kept, aiOn, role, onChoose }: { layer: Layer; kept: boolean; aiOn: boolean; role?: LayerRole; onChoose: (v: LayerRole) => void }) {
   const c = candidateOf(layer);
   if (!c) {
     if (layer.role !== null) return null;
     if (layer.entityCount === 0) return <div className="mut12 lr-note">개체 없음</div>;
     return aiOn ? <div className="mut12 lr-note"><span className="ai-tag hold">AI 후보 없음</span> · 직접 지정해 주세요</div> : null;
   }
-  if (!kept) return null;
+  // 확인 필요(HELD)는 담당자가 골라도 계속 보인다(두 AI의 답 중 무엇을 골랐는지 보이게)
   if (c.status === 'HELD') {
+    const roles = disagreedOf(layer);
     return (
-      <div className="mut12 lr-note">
-        <span className="ai-tag hold">AI 후보 보류 · {HOLD_LABEL[c.holdCode ?? ''] ?? c.holdCode ?? '확인 필요'}</span>
+      <div className="mut12 lr-note lr-held">
+        <span className="ai-tag hold">{holdText(c.holdCode) === '확인 필요' ? '확인 필요' : `확인 필요 · ${holdText(c.holdCode)}`}</span>
+        {c.holdCode === 'AI_DISAGREE' && roles.length > 0 && (
+          <div className="lr-pick-roles" role="group" aria-label={`${layer.name} 두 AI의 답`}>
+            <span>두 AI의 답이 다릅니다</span>
+            {roles.map((r, i) => (
+              <button key={r + i} type="button" className="chip" aria-pressed={role === r} onClick={() => onChoose(r)}
+                title={i === 0 ? '주 AI의 답' : '다른 AI의 답'}>{LAYER_ROLE_LABEL[r]}</button>
+            ))}
+          </div>
+        )}
+        {c.holdCode === 'AI_NO_RESPONSE' && <div className="lr-why">AI 하나가 답하지 못했습니다. 직접 골라 주세요.</div>}
+        {c.holdCode === 'AI_DISAGREE' && !roles.length && <div className="lr-why">두 AI의 답이 다릅니다. 직접 골라 주세요.</div>}
         {c.reason && <div className="lr-why">{c.reason}</div>}
       </div>
     );
   }
+  if (!kept) return null;
   if (c.status === 'UNSURE') {
     return (
       <div className="mut12 lr-note">

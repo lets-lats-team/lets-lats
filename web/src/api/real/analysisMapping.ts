@@ -45,6 +45,7 @@ export function toLayer(l: Schemas['Layer']): Layer {
         status: candidate.status ?? 'SURE',
         reason: candidate.reason?.trim() || null,
         holdCode: candidate.holdCode ?? null,
+        disagreedRoles: ((candidate as { disagreedRoles?: string[] | null }).disagreedRoles ?? null)?.filter(Boolean) ?? null,
       }
       : null,
   };

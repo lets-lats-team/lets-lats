@@ -99,6 +99,11 @@ export interface LayerAiCandidate {
   reason: string | null;
   /** HELD일 때 보류 코드(AI_NO_EVIDENCE, AI_OUT_OF_DOMAIN). 그 밖에는 null */
   holdCode: string | null;
+  /**
+   * AI_DISAGREE일 때 두 AI가 각각 낸 역할(앞이 주 AI). 보통 둘, 하나일 수도 있다. 그 밖에는 null.
+   * 아직 서버 main에 없는 초안 필드(2026-12-07 요청)라 없을 수도 있다
+   */
+  disagreedRoles?: string[] | null;
 }
 
 /** 계통 구성에 쓰는 역할. 레이어 역할 화면에서 위쪽에 모아 담당자가 확인한다 */

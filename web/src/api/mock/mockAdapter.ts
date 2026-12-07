@@ -163,8 +163,13 @@ function materialize(sa: StoredAnalysis): Analysis {
 }
 
 /** AI 후보가 샘플 레이어의 기본 역할과 다른 경우: 검사에 걸린 후보(HELD), 판단 재료가 없던 레이어(UNSURE) */
-const MOCK_AI_OVERRIDE: Record<string, Pick<LayerAiCandidate, 'role' | 'status' | 'reason' | 'holdCode'>> = {
-  'M-PIPE-TXT': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_NO_EVIDENCE', reason: '근거로 든 글자 "L=4.2m 배관"이 글자 예시에 없음' },
+const MOCK_AI_OVERRIDE: Record<string, Pick<LayerAiCandidate, 'role' | 'status' | 'reason' | 'holdCode' | 'disagreedRoles'>> = {
+  // 두 AI가 서로 확인한다(2026-12-07 요청 초안): 답이 다르면 HELD · AI_DISAGREE와 두 답, 한 AI만 답하면 AI_NO_RESPONSE
+  'M-PIPE-TXT': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_DISAGREE', disagreedRoles: ['PIPE_TAG', 'ANNOTATION'], reason: '관경을 가리키는 번호로 봄' },
+  'E-TAG2': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_DISAGREE', disagreedRoles: ['UNIT_LABEL'], reason: '장비 태그 모양의 글자' },
+  'C-NOTE': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_NO_RESPONSE', disagreedRoles: null, reason: null },
+  // 화면이 모르는 새 보류 코드도 "확인 필요"로 보여야 한다
+  'Q-NEW': { role: 'UNKNOWN', status: 'HELD', holdCode: 'AI_SOMETHING_NEW', disagreedRoles: null, reason: '검사 기준이 새로 생김' },
   '0': { role: 'UNKNOWN', status: 'UNSURE', holdCode: null, reason: '이름이 숫자이고 뜻을 알 만한 글자가 없음' },
 };
 
@@ -175,6 +180,9 @@ const MOCK_AI_OVERRIDE: Record<string, Pick<LayerAiCandidate, 'role' | 'status' 
 function withAiCandidates(layers: Analysis['layers']): Analysis['layers'] {
   const extra: Analysis['layers'] = [
     { name: 'X-OLD-REF', entityCount: 12, textSample: '', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
+    { name: 'E-TAG2', entityCount: 9, textSample: 'OAC', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
+    { name: 'C-NOTE', entityCount: 5, textSample: '', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
+    { name: 'Q-NEW', entityCount: 4, textSample: '', role: 'UNKNOWN', previewColor: '#9ca3af', aiCandidate: null },
     { name: 'DEFPOINTS', entityCount: 0, textSample: '', role: null, previewColor: '#9ca3af', aiCandidate: null },
   ];
   return [...layers, ...extra].map((l) => {
