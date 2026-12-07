@@ -5,8 +5,9 @@ import uuid
 import ezdxf
 import pytest
 
-from worker import jobs
+from worker import jobs, model_match
 from worker.cad import layer_summary, read_dxf, to_dxf
+from worker.cad_text import ScheduleRow
 from worker.export import skeleton
 from worker.export.shd_archive import read_shd, write_shd
 from worker.export.shd_tree import build_tree
@@ -345,8 +346,8 @@ def test_ai_disabled_makes_no_model_call(dxf, monkeypatch):
 def test_roles_reanalysis_makes_no_model_call(dxf, fake_model):
     db = FakeDb(analysis={**AI_JOB, "input_json": {"layerRoles": {"DVM_PIPE": "REFRIGERANT_PIPE"}}})
     jobs.run_once(db, FakeStorage(dxf))
-    assert (db.ai_config, db.candidates, fake_model.requests) == ({"aiEnabled": True}, None, [])
-    assert [c[0] for c in db.calls] == ["record_source", "finish_analysis"]
+    assert (set(db.ai_config), db.candidates, fake_model.requests) == ({"aiEnabled", "L4"}, None, [])   # 물을 형식 글자가 없다
+    assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     _, _, _, graph, roles = db.calls[-1]
     assert roles == {"DVM_PIPE": "REFRIGERANT_PIPE"}
     assert graph["systems"] == [] and graph["stats"]["pipes"] == 2      # 실외기가 없어 계통은 없고 고정 계통도 쓰지 않는다
@@ -431,6 +432,84 @@ def test_two_models_save_agreed_or_held_candidate(dxf, two_models, second, expec
     jobs.run_once(db, FakeStorage(dxf))
     assert db.candidates == expected
     assert db.ai_config["L1"]["verifier"] == {"model": "claude-haiku-5-5", "effort": None}
+
+
+# ---------- S9 LG 모델 후보와 L4 형식 (D-077, D-078) ----------
+
+def fit(two_models=None, *answers, model="XQ72", type_text="처음 보는 형식"):
+    """도면 모델 XQ72의 일람표 한 줄로 실내기 항목을 채운다. answers는 두 모델이 고른 형식 이름"""
+    item = {"original": {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "tag": None, "model": model, "capacityKw": None}}
+    graph = {"systems": [{"items": [item, {"original": {"valueType": "SEGMENT_HEIGHT", "heightDiffM": None}}]}],
+             "schedule": [ScheduleRow("INDOOR_UNIT", None, "XQ72", type_text, 7.2, 1)]}
+    plan = None
+    if two_models:
+        for provider, name in zip(two_models, answers):
+            provider.responses = [{"task": "UNIT_TYPE", "units": [{"no": 1, "type": name}]}]
+        plan = jobs.ai_plan(True, "L4")
+    jobs.fit_models({**AI_JOB, "file_name": "u.dxf"}, graph, plan)
+    assert "modelCandidates" not in graph["systems"][0]["items"][1]["original"]
+    return item["original"]
+
+
+def test_models_from_schedule_keep_drawing_model(two_models):
+    value = fit(two_models, type_text="4WAY 카세트")           # 코드가 형식을 정했으니 AI에 묻지 않는다
+    assert (value["model"], value["capacityKw"], value["typeText"]) == ("XQ72", 7.2, "4WAY 카세트")
+    assert value["modelCandidates"][0]["model"] == "RNW072QT2S" and two_models[0].requests == []
+
+
+def test_optional_reading_failure_still_saves_systems(dxf, monkeypatch):
+    """일람표 판독, 글자 복구, 모델 후보가 실패해도 계통을 저장한다"""
+    def broken(*args):
+        raise RuntimeError("처음 보는 도면")
+    monkeypatch.setattr("worker.cad_text.equipment_schedule", broken)
+    monkeypatch.setattr("worker.cad._recover_doc", broken)
+    monkeypatch.setattr(jobs, "fit_models", broken)
+    db = FakeDb(analysis={**AI_JOB, "ai_enabled": False, "input_json": {"layerRoles": {"DVM_PIPE": "REFRIGERANT_PIPE"}}})
+    jobs.run_once(db, FakeStorage(dxf))
+    assert db.calls[-1][0] == "finish_analysis" and db.calls[-1][3]["stats"]["pipes"] == 2
+
+
+def test_unit_missing_from_schedule_has_no_candidates():
+    value = fit(model="없는 모델")
+    assert (value["capacityKw"], value["modelCandidates"]) == (None, [])
+
+
+def test_unknown_type_without_ai_lists_one_per_type():
+    assert {c["reason"] for c in fit()["modelCandidates"]} == {"TYPE_UNKNOWN"}
+
+
+def test_ai_type_applies_only_to_indoor_units_of_unknown_type(monkeypatch):
+    """같은 형식 글자를 쓰는 실외기와 LG 모델이 정해진 실내기의 후보는 그대로 둔다"""
+    kinds = {"XQ72": "INDOOR_UNIT", "XO28": "OUTDOOR_UNIT", "RNW072QT2S": "INDOOR_UNIT"}
+    items = [{"original": {"valueType": "EQUIPMENT", "elementKind": k, "tag": None, "model": m, "capacityKw": None}} for m, k in kinds.items()]
+    rows = [ScheduleRow(k, None, m, "시스템에어컨", 28.0 if k == "OUTDOOR_UNIT" else 7.2, 1) for m, k in kinds.items()]
+    chosen = next(t for t in model_match.indoor_types() if model_match.candidates("INDOOR_UNIT", t, 7.2))
+    empty = next(t for t in model_match.indoor_types() if not model_match.candidates("INDOOR_UNIT", t, 7.2))
+    for name in (chosen, empty):
+        monkeypatch.setattr(jobs, "suggest_types", lambda job, texts, *plan: {t: ([name], True) for t in texts})
+        jobs.fit_models({}, {"systems": [{"items": items}], "schedule": rows}, (None, None))
+        unknown, outdoor, exact = [i["original"]["modelCandidates"] for i in items]
+        assert {c["aiType"] for c in unknown} == ({chosen} if name == chosen else set())   # 맞는 용량이 없으면 비운다
+        assert outdoor and all("aiType" not in c for c in outdoor)
+        assert [c["reason"] for c in exact] == ["EXACT_MODEL"]
+
+
+def test_two_models_pick_type_and_both_show_when_they_differ(two_models):
+    a, b = [t for t in model_match.indoor_types() if model_match.candidates("INDOOR_UNIT", t, 7.2)][:2]
+    same = fit(two_models, a, a)["modelCandidates"]
+    assert same and {(c["aiType"], c["aiAgreed"]) for c in same} == {(a, True)} and all(c["reason"] != "TYPE_UNKNOWN" for c in same)
+    two_models[0].requests.clear()
+    assert {(c["aiType"], c["aiAgreed"]) for c in fit(two_models, a, b)["modelCandidates"]} == {(a, False), (b, False)}
+    # 한 모델만 형식을 골랐을 때도 엇갈렸다고 표시한다
+    assert {(c["aiType"], c["aiAgreed"]) for c in fit(two_models, a, "UNKNOWN")["modelCandidates"]} == {(a, False)}
+    assert "처음 보는 형식" in two_models[0].requests[0]["parts"][0].text
+
+
+def test_unusable_type_answer_keeps_candidates_without_type(two_models):
+    for answers in (("UNKNOWN", "UNKNOWN"), ("없는 형식", "없는 형식")):
+        assert {c["reason"] for c in fit(two_models, *answers)["modelCandidates"]} == {"TYPE_UNKNOWN"}
+    two_models[0].responses = two_models[1].responses = [RuntimeError("연결 오류")]
+    assert jobs.suggest_types({**AI_JOB, "file_name": "u.dxf"}, ["가"], *jobs.ai_plan(True, "L4")) == {}
 
 
 def test_same_layer_twice_is_held_without_picking_one(dxf, fake_model):

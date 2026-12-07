@@ -7,6 +7,7 @@ from ezdxf.entities.acad_table import AcadTableBlockContent
 from ezdxf.enums import TextEntityAlignment
 
 from worker.cad_text import Label, ScheduleRow, equipment_schedule, labels
+from worker.model_match import for_unit
 
 
 def _add_row(msp, xs: list[float], y: float, values: list[str], height: float = 20.0, layer: str = "0"):
@@ -291,7 +292,7 @@ def test_schedule_multiline_headers_separate_units_and_cool_heat_cells():
     ]
 
 
-def test_schedule_with_completely_invented_names():
+def test_schedule_and_model_match_with_completely_invented_names():
     # 개발 도면에 없는 머리글, 형식 이름, 모델명으로 만든 합성 도면
     doc1 = ezdxf.new("R2018")
     msp1 = doc1.modelspace()
@@ -316,6 +317,14 @@ def test_schedule_with_completely_invented_names():
     ]
     assert rows1 == expected
     assert rows2 == expected
+
+    # 지어낸 형식 이름이어도 용량 기준으로 형식별 TYPE_UNKNOWN 후보를 제시한다
+    matched = for_unit("INDOOR_UNIT", "XQ7200K", rows1)
+    assert matched["capacityKw"] == 7.2
+    assert matched["typeText"] == "신규 천장유닛 알파"
+    assert len(matched["candidates"]) >= 5
+    assert all(c["reason"] == "TYPE_UNKNOWN" for c in matched["candidates"])
+    assert all(7.2 * 0.99 <= c["coolingKw"] <= 7.2 * 1.25 for c in matched["candidates"])
 
 
 def test_equipment_schedule_accepts_direct_label_objects():

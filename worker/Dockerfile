@@ -29,6 +29,8 @@ COPY pyproject.toml uv.lock ./
 RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-dev --no-install-project
 ENV PATH=/opt/venv/bin:/opt/libredwg/bin:$PATH
 COPY . .
+# 모델 카탈로그는 저장소 루트에 있어 이름 붙인 빌드 컨텍스트로 받는다
+COPY --from=catalog . /app/catalog
 # python -m worker는 /app을 기준으로 worker 패키지를 찾는다
 WORKDIR /app
 # 폴링이 성공할 때만 갱신하는 파일을 본다. 분석 1건이 변환 한도 300초와 AI 상한 480초를 다 써도 되게 840초를 허용한다

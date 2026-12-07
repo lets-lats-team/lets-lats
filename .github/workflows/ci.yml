@@ -95,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # LibreDWG를 원본으로 빌드한다. 단계별 로그를 그대로 남긴다
-      - run: docker build --progress=plain -t latser-worker:ci worker
+      - run: docker build --progress=plain -t latser-worker:ci --build-context catalog=catalog worker
       - name: dwg2dxf 실행 확인
         run: |
           out=$(docker run --rm latser-worker:ci dwg2dxf --version)
