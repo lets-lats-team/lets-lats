@@ -34,6 +34,12 @@ public sealed interface ReviewChange {
 
     UUID itemId();
 
+    String reason();
+
+    List<UUID> sourceRefIds();
+
+    ManualEvidence manualEvidence();
+
     @Schema(name = "EditReviewChange", description = "값 수정. status는 PENDING으로 남고 확정은 따로 한다")
     record Edit(
             @Schema(example = Examples.REVIEW_ITEM_ID) @NotNull UUID itemId,

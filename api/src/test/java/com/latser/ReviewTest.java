@@ -1,7 +1,11 @@
 package com.latser;
 
+import com.latser.auth.LoginUser;
+import com.latser.auth.Role;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -18,17 +22,22 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** 검토 항목 조회(A04). 분석 결과는 워커 대신 SQL로 만든다 */
+/** 검토 항목 조회(A04)와 저장(A05). 분석 결과는 워커 대신 SQL로 만든다 */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
@@ -124,6 +133,24 @@ class ReviewTest {
         return mvc.perform(get("/api/analyses/" + analysis + query)).andExpect(status().isOk());
     }
 
+    private ResultActions save(int version, String... changes) throws Exception {
+        return mvc.perform(patch("/api/analyses/" + analysis + "/reviews").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reviewVersion\": %d, \"items\": [%s]}".formatted(version, String.join(",", changes))));
+    }
+
+    private String change(String action, String target, String more) {
+        return "{\"action\": \"%s\", \"itemId\": \"%s\", \"reason\": \"시험 %s\"%s}".formatted(action, item.get(target), action, more);
+    }
+
+    private String value(String json) {
+        return ", \"value\": " + json;
+    }
+
+    private JsonNode found(String target) throws Exception {
+        JsonNode items = JSON.readTree(view("?systemKey=ODU-1&limit=200").andReturn().getResponse().getContentAsString()).get("reviewItems");
+        return items.valueStream().filter(i -> i.get("targetKey").asString().equals(target)).findFirst().orElseThrow();
+    }
+
     @Test
     void systemKeyGivesItsItemsAndPreview() throws Exception {
         view("?systemKey=ODU-1")
@@ -178,6 +205,7 @@ class ReviewTest {
         mvc.perform(get("/api/analyses/" + analysis + "?systemKey=ODU-9")).andExpect(status().isNotFound());
     }
 
+    /** 실외기까지 이어지지 않은 계통은 배관과 종류를 아는 장비를 낸다 */
     @Test
     void heldSystemPreviewsItsPipesAndKnownUnits() throws Exception {
         system("ODU-3", """
@@ -193,6 +221,20 @@ class ReviewTest {
                 .andExpect(jsonPath("$.systems[2].indoorUnitCount").value(1));
     }
 
+    /** 모델을 골라도 SHD로 낼 연결이 없어 확정하지 않는다. 값은 고쳐 둘 수 있다 */
+    @Test
+    void untracedSystemIsNotConfirmed() throws Exception {
+        item(system("ODU-3", "{}"), "ODU-3:odu", "CAD_VALUE", "HELD", OUTDOOR, "CAD_DISCONNECTED", true);
+        String model = value("{\"valueType\": \"EQUIPMENT\", \"elementKind\": \"OUTDOOR_UNIT\", \"model\": \"RPUW082X9V\"}");
+        save(0, change("CONFIRM", "ODU-3:odu", model)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("items[0].itemId"));
+        unchanged();
+        save(0, change("EDIT", "ODU-3:odu", model)).andExpect(status().isOk());
+        save(1, change("CONFIRM", "ODU-3:odu", "")).andExpect(status().isBadRequest());
+        view("").andExpect(jsonPath("$.systems[2].shdRequiredUnconfirmedCount").value(1));
+    }
+
+    /** 모듈형 실외기는 합류부까지의 배관도 그린다 */
     @Test
     void previewsPipesBetweenOutdoorModules() throws Exception {
         system("ODU-4", """
@@ -231,5 +273,155 @@ class ReviewTest {
             mvc.perform(get("/api/analyses/" + analysis).param("cursor", broken)).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.errors[0].field").value("cursor"));
         }
+    }
+
+    @Test
+    void savesEditConfirmAndHoldAsOneVersion() throws Exception {
+        save(0, change("EDIT", "ODU-1:seg-1:height", value(HEIGHT.formatted("-3.5"))),
+                change("CONFIRM", "ODU-1:seg-1:length", ""),
+                change("CONFIRM", "ODU-1:idu-1", value("""
+                        {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "model": "RNW072PA2S", "capacityKw": 7.2}""")),
+                change("HOLD", "ODU-1:seg-2:length", ", \"manualEvidence\": {\"note\": \"현장 확인 예정\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reviewVersion").value(1));
+
+        JsonNode edited = found("ODU-1:seg-1:height");
+        assertThat(edited.get("status").asString()).isEqualTo("PENDING");
+        assertThat(edited.get("adopted").get("heightDiffM").asDouble()).isEqualTo(-3.5);
+        assertThat(edited.get("original").get("heightDiffM").isNull()).isTrue();
+        assertThat(edited.get("holdCode").isNull()).isTrue();
+
+        JsonNode confirmed = found("ODU-1:seg-1:length");
+        assertThat(confirmed.get("status").asString()).isEqualTo("CONFIRMED");
+        assertThat(confirmed.get("adopted")).isEqualTo(confirmed.get("original"));
+        assertThat(confirmed.get("lastRevision").get("revisionNo").asInt()).isEqualTo(1);
+        assertThat(confirmed.get("lastRevision").get("reason").asString()).isEqualTo("시험 CONFIRM");
+        assertThat(found("ODU-1:idu-1").get("adopted").get("model").asString()).isEqualTo("RNW072PA2S");
+        assertThat(found("ODU-1:idu-1").get("original").get("model").asString()).isEqualTo("AM072");
+
+        JsonNode held = found("ODU-1:seg-2:length");
+        assertThat(held.get("status").asString()).isEqualTo("HELD");
+        assertThat(held.get("holdCode").asString()).isEqualTo("USER_HELD");
+        assertThat(held.get("holdReason").asString()).isEqualTo("시험 HOLD");
+        assertThat(held.get("sourceRefs").get(0).get("kind").asString()).isEqualTo("MANUAL");
+        assertThat(held.get("sourceRefs").get(0).get("note").asString()).isEqualTo("현장 확인 예정");
+        assertThat(jdbc.queryForObject("SELECT compare_attempt_no FROM analysis WHERE id = ?", Integer.class, analysis)).isZero();
+
+        // 보류를 풀고 확정하면 보류 사유가 사라지고 이력은 남는다. 수정한 값은 값 없이 확정해도 쓰인다
+        save(1, change("CONFIRM", "ODU-1:seg-2:length", ""), change("CONFIRM", "ODU-1:seg-1:height", "")).andExpect(status().isOk());
+        JsonNode released = found("ODU-1:seg-2:length");
+        assertThat(released.get("holdCode").isNull() && released.get("holdReason").isNull()).isTrue();
+        assertThat(found("ODU-1:seg-1:height").get("adopted").get("heightDiffM").asDouble()).isEqualTo(-3.5);
+        JsonNode before = JSON.readTree(jdbc.queryForObject("SELECT before_json FROM review_revision WHERE item_id = ? AND revision_no = 2",
+                String.class, item.get("ODU-1:seg-2:length")));
+        assertThat(before.get("status").asString()).isEqualTo("HELD");
+        assertThat(before.get("holdCode").asString()).isEqualTo("USER_HELD");
+        view("").andExpect(jsonPath("$.systems[0].shdRequiredUnconfirmedCount").value(3));
+    }
+
+    @Test
+    void addsEvidenceOfThisProjectOnly() throws Exception {
+        save(0, change("HOLD", "ODU-1:unit", ", \"manualEvidence\": {\"note\": \"실측\"}"),
+                change("HOLD", "ODU-1:seg-1:length", ", \"sourceRefIds\": [\"%s\"]".formatted(cadRef))).andExpect(status().isOk());
+        String manual = found("ODU-1:unit").get("sourceRefs").get(0).get("sourceRefId").asString();
+        // 이미 있는 근거는 지우지 않고 더한다
+        save(1, change("HOLD", "ODU-1:odu", ", \"sourceRefIds\": [\"%s\", \"%s\"]".formatted(manual, manual))).andExpect(status().isOk());
+        assertThat(found("ODU-1:odu").get("sourceRefs").size()).isEqualTo(2);
+
+        // 다른 프로젝트의 근거와 어느 항목에도 없는 MANUAL 근거
+        UUID otherProject = project();
+        UUID otherDocument = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO document (id, project_id, role, object_key, file_name, file_size, request_id, request_hash)
+                VALUES (?, ?, 'DRAWING', ?, 'b.dxf', 10, ?, 'seed')""", otherDocument, otherProject, "k/" + otherDocument, UUID.randomUUID());
+        UUID foreign = UUID.randomUUID();
+        UUID loose = UUID.randomUUID();
+        jdbc.update("INSERT INTO source_ref (id, document_id, kind, location_json) VALUES (?, ?, 'CAD', '{}')", foreign, otherDocument);
+        jdbc.update("INSERT INTO source_ref (id, kind, location_json) VALUES (?, 'MANUAL', '{\"note\": \"남의 메모\"}')", loose);
+        for (UUID ref : List.of(foreign, loose)) {
+            save(2, change("HOLD", "ODU-1:odu", ", \"sourceRefIds\": [\"%s\"]".formatted(ref))).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0].field").value("items[0].sourceRefIds"));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            // 확정할 값이 비었다
+            "CONFIRM | ODU-1:odu            |",
+            "CONFIRM | ODU-1:unit           |",
+            "CONFIRM | ODU-1:seg-1:height   |",
+            "CONFIRM | ODU-1:idu-1          | {\"valueType\": \"EQUIPMENT\", \"elementKind\": \"INDOOR_UNIT\", \"model\": \" \"}",
+            "CONFIRM | ODU-1:seg-1:length   | {\"valueType\": \"SEGMENT_LENGTH\", \"lengthKind\": \"PLANAR\", \"lengthM\": 1}",
+            // 종류가 원본과 다르다
+            "EDIT    | ODU-1:seg-1:height   | {\"valueType\": \"SEGMENT_LENGTH\", \"lengthKind\": \"PLANAR\", \"lengthM\": 1, \"elbowCount\": 0}",
+            "CONFIRM | ODU-1:idu-1          | {\"valueType\": \"EQUIPMENT\", \"elementKind\": \"OUTDOOR_UNIT\", \"model\": \"RPUW082X9V\"}",
+            // 범위 밖이다
+            "EDIT    | ODU-1:seg-1:length   | {\"valueType\": \"SEGMENT_LENGTH\", \"lengthKind\": \"PLANAR\", \"lengthM\": 0.004, \"elbowCount\": 0}",
+            "EDIT    | ODU-1:seg-1:length   | {\"valueType\": \"SEGMENT_LENGTH\", \"lengthKind\": \"PLANAR\", \"lengthM\": \"Infinity\", \"elbowCount\": 0}",
+            "EDIT    | ODU-1:seg-1:length   | {\"valueType\": \"SEGMENT_LENGTH\", \"lengthKind\": \"PLANAR\", \"lengthM\": 1, \"elbowCount\": -1}",
+            "EDIT    | ODU-1:seg-1:height   | {\"valueType\": \"SEGMENT_HEIGHT\", \"heightDiffM\": \"NaN\"}",
+            "EDIT    | ODU-1:seg-1:diameter | {\"valueType\": \"SEGMENT_DIAMETER\", \"liquidMm\": -1, \"gasMm\": 15.88}",
+            "EDIT    | ODU-1:seg-1:diameter | {\"valueType\": \"SEGMENT_DIAMETER\", \"liquidMm\": 0.004, \"gasMm\": 15.88}"})
+    void unusableValueChangesNothing(String action, String target, String json) throws Exception {
+        // 앞 항목이 맞아도 뒤 항목이 틀리면 둘 다 저장하지 않는다
+        save(0, change("CONFIRM", "legend:B", ""), change(action, target, json == null ? "" : value(json)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        unchanged();
+    }
+
+    @Test
+    void wrongItemsChangeNothing() throws Exception {
+        save(0, change("CONFIRM", "legend:B", ""), change("HOLD", "legend:B", "")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("items[1].itemId"));
+        save(0, change("CONFIRM", "legend:B", ""),
+                "{\"action\": \"HOLD\", \"itemId\": \"%s\", \"reason\": \"없는 항목\"}".formatted(UUID.randomUUID()))
+                .andExpect(status().isNotFound());
+        unchanged();
+    }
+
+    private void unchanged() throws Exception {
+        assertThat(jdbc.queryForObject("SELECT review_version FROM analysis WHERE id = ?", Integer.class, analysis)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM review_revision WHERE analysis_id = ?", Integer.class, analysis)).isZero();
+        assertThat(found("legend:B").get("status").asString()).isEqualTo("PENDING");
+    }
+
+    @Test
+    void staleVersionAndUnfinishedAnalysisAre409() throws Exception {
+        save(0, change("CONFIRM", "legend:B", "")).andExpect(status().isOk());
+        save(0, change("HOLD", "legend:B", "")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REVIEW_VERSION_CONFLICT"))
+                .andExpect(jsonPath("$.currentReviewVersion").value(1));
+        assertThat(found("legend:B").get("status").asString()).isEqualTo("CONFIRMED");
+        jdbc.update("UPDATE analysis SET state = 'RUNNING' WHERE id = ?", analysis);
+        save(1, change("HOLD", "legend:B", "")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("ANALYSIS_NOT_READY"))
+                .andExpect(jsonPath("$.currentState").value("RUNNING"));
+    }
+
+    @Test
+    void onlyOneOfConcurrentSavesWins() throws Exception {
+        LoginUser owner = jdbc.queryForObject("SELECT p.owner_id FROM project p WHERE p.id = ?",
+                (rs, n) -> new LoginUser(rs.getObject(1, UUID.class), "seed", "", Role.USER), projectId);
+        String body = "{\"reviewVersion\": 0, \"items\": [%s]}".formatted(change("CONFIRM", "legend:B", ""));
+        Callable<Integer> one = () -> mvc.perform(patch("/api/analyses/" + analysis + "/reviews").contentType(MediaType.APPLICATION_JSON)
+                .with(authentication(owner.authentication())).content(body)).andReturn().getResponse().getStatus();
+        List<Integer> statuses = new ArrayList<>();
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            for (var result : pool.invokeAll(IntStream.range(0, 4).mapToObj(i -> one).toList())) {
+                statuses.add(result.get());
+            }
+        }
+        assertThat(statuses).containsExactlyInAnyOrder(200, 409, 409, 409);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM review_revision WHERE analysis_id = ?", Integer.class, analysis)).isEqualTo(1);
+    }
+
+    @Test
+    void otherUserCannotSave() throws Exception {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO app_user (id, auth_subject, role) VALUES (?, ?, 'VERIFIER')", id, "t" + id);
+        mvc.perform(patch("/api/analyses/" + analysis + "/reviews").contentType(MediaType.APPLICATION_JSON)
+                        .with(authentication(new LoginUser(id, "t" + id, "", Role.VERIFIER).authentication()))
+                        .content("{\"reviewVersion\": 0, \"items\": [%s]}".formatted(change("CONFIRM", "legend:B", ""))))
+                .andExpect(status().isForbidden());
+        unchanged();
     }
 }
