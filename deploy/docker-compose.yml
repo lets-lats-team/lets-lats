@@ -50,7 +50,10 @@ services:
 
   # 아래 셋은 MS 골격(개발 계획 v1.0). 웹 http://localhost:8080 하나로 화면과 /api/를 같이 쓴다
   api:
-    build: ../api
+    build:
+      context: ../api
+      additional_contexts:
+        catalog: ../catalog
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}

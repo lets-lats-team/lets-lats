@@ -42,6 +42,13 @@ dependencies {
 	testAnnotationProcessor 'org.projectlombok:lombok'
 }
 
+// 모델 카탈로그는 워커와 함께 쓰는 저장소 루트 파일이다
+tasks.named('processResources') {
+	from('../catalog') {
+		into 'catalog'
+	}
+}
+
 tasks.named('test') {
 	useJUnitPlatform()
 	// 계약 시험이 openapi.json을 다시 쓴다. 출력으로 선언해야 파일만 지웠을 때 test가 건너뛰지 않는다
