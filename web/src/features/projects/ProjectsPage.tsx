@@ -13,6 +13,8 @@ import { go, VIEW_LABEL, type View } from '../../lib/router';
 import { ago } from '../../lib/util';
 import { failureShort } from '../../lib/analysisFailure';
 import { useUi } from '../../store/uiStore';
+import { useTrash, useTrashedProjects } from '../../store/trashStore';
+import { useUserKey } from '../../hooks/useResume';
 
 /** 목록 탭. 담당자가 먼저 알아야 하는 것(확인할 곳이 남은 작업)을 앞에 둔다 */
 type Tab = 'all' | 'todo' | 'running' | 'done' | 'error';
@@ -55,7 +57,15 @@ export function ProjectsPage() {
     go(nextView(p), p.projectId);
   };
 
-  const all = q.data ?? [];
+  // 휴지통에 넣은 작업은 목록에서 뺀다(서버에는 남아 있고 휴지통에서 되돌릴 수 있다)
+  const userKey = useUserKey();
+  const trashed = useTrashedProjects(userKey);
+  const trashProject = useTrash((s) => s.trashProject);
+  const toTrash = (p: Project) => {
+    trashProject(userKey, { projectId: p.projectId, name: p.name });
+    notify('휴지통으로 옮겼습니다. 위쪽 휴지통 아이콘에서 되돌릴 수 있습니다.');
+  };
+  const all = (q.data ?? []).filter((p) => !trashed.some((t) => t.projectId === p.projectId));
   const count = (t: Tab) => (t === 'all' ? all.length : all.filter((p) => tabOf(p) === t).length);
   const rows = all.filter((p) => (tab === 'all' || tabOf(p) === tab)
     && (!text || `${p.name} ${p.siteKey} ${p.drawing?.fileName ?? ''}`.toLowerCase().includes(text.toLowerCase())));
@@ -117,7 +127,7 @@ export function ProjectsPage() {
       ) : (
         <ul className="work-list">
           {rows.map((p) => (
-            <li key={p.projectId}>
+            <li key={p.projectId} className="work-item">
               <button className={`work-card ${p.projectId === currentProjectId ? 'sel' : ''}`} onClick={() => open(p)}>
                 <span className="wc-body">
                   <span className="wc-top"><b>{p.name || '새 작업'}</b><time className="mut12">{ago(p.updatedAt)}</time></span>
@@ -130,6 +140,11 @@ export function ProjectsPage() {
                   )}
                 </span>
               </button>
+              <span className="del-inline">
+                <button type="button" className="trashb" aria-label={`휴지통으로 옮기기: ${p.name || '새 작업'}`} title="휴지통으로 옮기기" onClick={() => toTrash(p)}>
+                  <Icon name="i-trash" />
+                </button>
+              </span>
             </li>
           ))}
         </ul>

@@ -68,3 +68,29 @@ test('다크 모드에서 AI 동의 스위치를 켜면 브랜드 색으로 바�
   await expect(consent).toHaveAttribute('aria-checked', 'true');
   await expect.poll(bg).toBe(brand);
 });
+
+/** 다크 모드 표: 머리글과 마우스를 올린 줄의 글자가 바탕에 묻히지 않는다(4.5:1 이상) */
+test('다크 모드에서 표 머리글과 마우스를 올린 줄의 글자가 보인다', async ({ page }) => {
+  test.skip(test.info().project.name === 'phone', '마우스를 올리는 시험이라 데스크톱에서만 본다');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto('/#projects');
+  await page.getByLabel('아이디').fill('123'); await page.getByLabel('비밀번호').fill('123456');
+  await page.getByRole('button', { name: '로그인하기' }).click(); await page.waitForURL(/#top$/);
+  for (const v of ['table?p=p_done', 'compare?p=p_done', 'layers?p=p_done']) {
+    await page.goto('/#' + v);
+    const row = page.locator('table.t tbody tr').first();
+    await row.hover();
+    const ratios = await page.evaluate(() => {
+      const rgb = (s: string) => (s.match(/[\d.]+/g) ?? []).map(Number);
+      const lum = ([r, g, b]: number[]) => { const f = (c: number) => { c /= 255; return c <= .03928 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }; return .2126 * f(r) + .7152 * f(g) + .0722 * f(b); };
+      const cr = (a: number[], b: number[]) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+      const bg = (el: Element | null): number[] => { while (el) { const c = rgb(getComputedStyle(el).backgroundColor); if (c.length >= 3 && (c[3] ?? 1) > 0.5) return c.slice(0, 3); el = el.parentElement; } return [18, 20, 23]; };
+      const th = document.querySelector('table.t th')!;
+      const td = document.querySelector('table.t tbody tr:hover td b, table.t tbody tr:hover td')!;
+      return { th: cr(rgb(getComputedStyle(th).color), bg(th)), td: cr(rgb(getComputedStyle(td).color), bg(td)) };
+    });
+    expect(ratios.th, `${v} 머리글`).toBeGreaterThanOrEqual(4.5);
+    expect(ratios.td, `${v} 마우스를 올린 줄`).toBeGreaterThanOrEqual(4.5);
+  }
+});

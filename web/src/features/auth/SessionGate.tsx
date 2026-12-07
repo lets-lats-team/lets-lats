@@ -4,6 +4,8 @@ import { ApiError } from '../../api/contracts';
 import { sessionEnabled, setAccount, useSession } from '../../api/session';
 import { useRoute } from '../../lib/router';
 import { LoginPage } from './LoginPage';
+import { useUi } from '../../store/uiStore';
+import { useTrash } from '../../store/trashStore';
 import { Loading } from '../../components/Loading';
 
 export function SessionGate({ children }: { children: ReactNode }) {
@@ -42,8 +44,8 @@ export function SessionGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!sessionEnabled || !checked) return;
     if (!account && needsLogin) location.replace('#login');
-    // 로그인을 마치면 언제나 처음 화면(랜딩)으로 간다
-    if (account && onLoginPage) location.replace('#top');
+    // 로그인을 마치면 그 계정이 마지막으로 보던 작업 화면으로 이어서 간다. 없거나 휴지통에 넣은 작업이면 처음 화면(랜딩)
+    if (account && onLoginPage) location.replace(resumeHash(account.userId));
   }, [account, checked, needsLogin, onLoginPage, route]);
 
   if (!sessionEnabled) return <>{children}</>;
@@ -53,4 +55,12 @@ export function SessionGate({ children }: { children: ReactNode }) {
   </main>;
   if (onLoginPage || (!account && needsLogin)) return <LoginPage />;
   return <Fragment key={account?.userId ?? 'guest'}>{children}</Fragment>;
+}
+
+/** 로그인 뒤 갈 곳: 이 계정의 마지막 작업 화면(로그아웃해도 브라우저에 남는다). 없으면 #top */
+function resumeHash(userId: string) {
+  const last = useUi.getState().lastWork[userId];
+  const trashed = useTrash.getState().projects[userId] ?? [];
+  if (!last || trashed.some((t) => t.projectId === last.projectId)) return '#top';
+  return `#${last.view}?p=${encodeURIComponent(last.projectId)}`;
 }

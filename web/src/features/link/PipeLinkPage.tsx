@@ -1,0 +1,319 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { api, TOPOLOGY_HINTS_READY } from '../../api/adapter';
+import type { Point, TopologyFragment, TopologyHints } from '../../api/contracts';
+import { Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
+import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
+import { Icon } from '../../components/Sprite';
+import { useCurrent } from '../../hooks/useCurrent';
+import { qk, useTopology } from '../../hooks/queries';
+import { failureMessage, retryNote } from '../../lib/analysisFailure';
+import { go } from '../../lib/router';
+import { reanalysisBody } from '../../lib/reanalysis';
+import { holdLabel, linkSummary } from '../../lib/topology';
+import { useUi } from '../../store/uiStore';
+import { ptKey, TopologyViewer, type PickRef } from './TopologyViewer';
+
+const EMPTY: TopologyHints = { links: [], units: [] };
+
+/**
+ * 배관 잇기: 자동으로 못 이은 배관 묶음의 열린 끝을 담당자가 실외기나 다른 열린 끝과 잇는다.
+ * 지정은 모아 두었다가 [적용]으로 한 번에 보낸다(A03 topologyHints, 지금까지 지정한 것 전부).
+ * 역할이 이미 확정된 분석이라 AI는 다시 부르지 않는다.
+ */
+export function PipeLinkPage() {
+  const { projectId, project, analysis } = useCurrent();
+  const a = analysis.data;
+  const ready = !!a && a.state === 'REVIEW' && a.stage !== 'LAYER_ROLES';
+  const topo = useTopology(a?.analysisId ?? null, ready);
+  const qc = useQueryClient();
+  const notify = useUi((s) => s.notify);
+
+  const [hints, setHints] = useState<TopologyHints>(EMPTY);
+  const [pick, setPick] = useState<PickRef | null>(null);
+  const [focus, setFocus] = useState<{ f: number; key: number } | null>(null);
+  /** 층 수를 물어볼 잇기 */
+  const [ask, setAsk] = useState<{ from: Point; to: Point; toOutdoor: boolean; label: string } | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const [mtab, setMtab] = useState<'list' | 'draw' | 'hints'>('draw');
+
+  // 이전에 적용한 지정(A04 input.topologyHints)부터 시작한다. 분석은 매번 처음부터 하므로 전부 다시 보낸다
+  const applied = a?.input.topologyHints ?? null;
+  useEffect(() => {
+    setHints({ links: [...(applied?.links ?? [])], units: [...(applied?.units ?? [])] });
+    setPick(null);
+  }, [a?.analysisId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !ask && !confirm) setPick(null); };
+    addEventListener('keydown', k);
+    return () => removeEventListener('keydown', k);
+  }, [ask, confirm]);
+
+  const t = topo.data;
+  /** 이미 이은 열린 끝. 한 끝은 한 번만 잇는다 */
+  const used = useMemo(() => {
+    const s = new Set<string>();
+    hints.links.forEach((l) => { s.add(ptKey(...l.from)); s.add(ptKey(...l.to)); });
+    hints.units.forEach((u) => s.add(ptKey(u.x, u.y)));
+    return s;
+  }, [hints]);
+
+  if (!projectId) return <section className="view"><Empty title="열린 작업이 없습니다." /></section>;
+  if (project.isLoading || analysis.isLoading) return <section className="view"><Skeleton rows={6} /></section>;
+  if (!a) return <section className="view"><Empty title="아직 분석이 없습니다." /></section>;
+  if (a.state === 'FAILED') return <section className="view"><Info kind="err">{failureMessage(a.errorCode)}</Info></section>;
+  if (a.state !== 'REVIEW') {
+    return (
+      <section className="view">
+        <LoadingPanel label={retryNote(a) ?? `${STAGE_LABEL[a.stage] ?? '분석'} 중`} hint="배관 잇기를 적용하면 DWG 변환부터 다시 분석합니다. 끝나면 결과가 이 화면에 나옵니다." />
+      </section>
+    );
+  }
+  if (a.stage === 'LAYER_ROLES') {
+    return (
+      <section className="view">
+        <Info kind="warn">레이어 역할을 확정한 분석이 끝난 뒤에 배관을 이을 수 있습니다.
+          <div><button className="btn b-sec sm" style={{ marginTop: 8 }} onClick={() => go('layers', projectId)}>레이어 역할 지정으로 →</button></div></Info>
+      </section>
+    );
+  }
+  if (topo.isLoading) return <section className="view"><Skeleton rows={6} /></section>;
+  if (topo.error) return <section className="view"><ErrorBox error={topo.error} onRetry={() => void topo.refetch()} /></section>;
+  if (!t) {
+    return (
+      <section className="view">
+        <Info kind="warn">서버가 아직 배관 잇기 정보를 주지 않습니다. 서버에 올라가면 이 화면을 쓸 수 있습니다.</Info>
+        <button className="btn b-sec sm" onClick={() => go('review', projectId)}>계통 · 도면으로</button>
+      </section>
+    );
+  }
+
+  const frags = t.fragments;
+  const list = frags.map((fr, f) => ({ fr, f }));
+  const open = list.filter(({ fr }) => fr.holdReason !== null && fr.indoorUnitCount > 0).sort((x, y) => y.fr.indoorUnitCount - x.fr.indoorUnitCount);
+  const outdoorOnly = list.filter(({ fr }) => fr.holdReason !== null && fr.indoorUnitCount === 0);
+  const done = list.filter(({ fr }) => fr.holdReason === null);
+  const sum = linkSummary(t);
+  const changed = JSON.stringify(hints) !== JSON.stringify({ links: applied?.links ?? [], units: applied?.units ?? [] });
+  const total = hints.links.length + hints.units.length;
+
+  const nameOf = (p: Point, kind: 'end' | 'outdoor') => {
+    const k = ptKey(...p);
+    for (const fr of frags) {
+      if (kind === 'end' && fr.terminals.some((x) => x.kind === 'OPEN' && ptKey(x.x, x.y) === k)) return `${fr.systemKey} 끝`;
+      if (kind === 'end' && fr.units.some((x) => ptKey(x.x, x.y) === k)) return `${fr.systemKey} 장비`;
+      if (kind === 'outdoor' && fr.units.some((x) => ptKey(x.x, x.y) === k)) return `${fr.systemKey} 실외기`;
+    }
+    return kind === 'end' ? '열린 끝' : '실외기';
+  };
+  const isOutdoorAt = (p: Point) => frags.some((fr) => fr.units.some((x) => x.kind === 'OUTDOOR' && ptKey(x.x, x.y) === ptKey(...p)));
+
+  const onPick = (p: PickRef) => {
+    const fr = frags[p.f];
+    if (!fr) return;
+    if (p.kind === 'unit') {
+      const un = fr.units[p.i];
+      if (un.kind === 'UNIT') { setPick(p); return; }
+      // 실외기는 두 번째로만 고른다(이어질 상대)
+      if (!pick || pick.kind !== 'terminal') return notify('먼저 이을 열린 끝을 누르세요.');
+      const from = frags[pick.f].terminals[pick.i];
+      setAsk({ from: [from.x, from.y], to: [un.x, un.y], toOutdoor: true, label: `${frags[pick.f].systemKey} 끝 → ${fr.systemKey} 실외기` });
+      return;
+    }
+    const term = fr.terminals[p.i];
+    if (term.kind !== 'OPEN' || used.has(ptKey(term.x, term.y))) return;
+    if (!pick || pick.kind !== 'terminal') { setPick(p); return; }
+    if (pick.f === p.f && pick.i === p.i) { setPick(null); return; } // 같은 끝을 다시 누르면 취소
+    const from = frags[pick.f].terminals[pick.i];
+    setAsk({ from: [from.x, from.y], to: [term.x, term.y], toOutdoor: false, label: `${frags[pick.f].systemKey} 끝 → ${fr.systemKey} 끝` });
+  };
+  const addLink = (floors: number) => {
+    if (!ask) return;
+    setHints({ ...hints, links: [...hints.links, { from: ask.from, to: ask.to, floors }] });
+    setAsk(null);
+    setPick(null);
+  };
+  const outdoorHere = () => {
+    if (!pick || pick.kind !== 'terminal') return;
+    const term = frags[pick.f].terminals[pick.i];
+    setHints({ ...hints, units: [...hints.units, { x: term.x, y: term.y, kind: 'OUTDOOR' }] });
+    setPick(null);
+  };
+  const unitKind = (kind: 'OUTDOOR' | 'INDOOR') => {
+    if (!pick || pick.kind !== 'unit') return;
+    const un = frags[pick.f].units[pick.i];
+    setHints({ ...hints, units: [...hints.units.filter((h) => ptKey(h.x, h.y) !== ptKey(un.x, un.y)), { x: un.x, y: un.y, kind }] });
+    setPick(null);
+  };
+  const focusOn = (f: number) => { setFocus({ f, key: Date.now() }); setMtab('draw'); };
+
+  const submit = async () => {
+    const p = project.data;
+    if (!p?.drawing) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      // A04 input 전부와 지금까지 지정한 것 전부를 한 번에 보낸다
+      await api.startAnalysis(projectId, reanalysisBody(a, p, { topologyHints: hints }));
+      setConfirm(false);
+      await qc.invalidateQueries({ queryKey: qk.project(projectId) });
+      await qc.invalidateQueries({ queryKey: qk.projects });
+      notify('새 분석을 시작했습니다. 끝나면 결과가 이 화면에 나옵니다.');
+    } catch (e) {
+      setErr(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const picked = pick && (pick.kind === 'terminal' ? { fr: frags[pick.f], what: '끝' } : { fr: frags[pick.f], what: '장비' });
+
+  return (
+    <section className="view lk-view">
+      <div className="vh">
+        <div>
+          <h1>배관 잇기</h1>
+          <p>자동으로 잇지 못한 배관의 열린 끝을 실외기나 다른 끝과 이어 주세요. 모아서 [적용]을 한 번 누르면 새 분석으로 계통을 다시 찾습니다. AI는 다시 부르지 않습니다.</p>
+        </div>
+        <span className="sp" />
+        <button className="btn b-ghost sm" onClick={() => go('review', projectId)}>계통 · 도면으로</button>
+        <button className="btn b-pri sm" disabled={!changed || !TOPOLOGY_HINTS_READY} onClick={() => setConfirm(true)}>적용 · 새 분석 ({total})</button>
+      </div>
+
+      {applied && (applied.links.length > 0 || applied.units.length > 0) && (
+        <Info kind={sum.unlinked ? 'warn' : 'ok'}>
+          <b>완성된 계통 {sum.systems}개, 아직 못 이은 배관 {sum.unlinked}묶음</b>
+          {sum.unmatched > 0 && <> · 지정 {sum.unmatched}개는 맞는 배관을 찾지 못했습니다. 아래 목록에서 지우고 다시 지정해 주세요.</>}
+        </Info>
+      )}
+      {!TOPOLOGY_HINTS_READY && <Info kind="warn">서버가 배관 잇기 지정을 받을 준비가 되기 전이라 [적용]을 할 수 없습니다. 지정은 미리 해 둘 수 있습니다.</Info>}
+      {err != null && <ErrorBox error={err} />}
+
+      <div className="mtabs lk-tabs">
+        {(['list', 'draw', 'hints'] as const).map((m) => (
+          <button key={m} className="chip" aria-pressed={mtab === m} onClick={() => setMtab(m)}>{{ list: `못 이은 배관 ${open.length}`, draw: '도면', hints: `지정 ${total}` }[m]}</button>
+        ))}
+      </div>
+
+      <div className="lk" data-m={mtab}>
+        <aside className="lk-list card" aria-label="못 이은 배관 묶음">
+          <b className="lk-h">못 이은 배관 <span className="num">{open.length}</span>묶음 <span className="mut12">실내기 많은 순</span></b>
+          <ul>
+            {open.map(({ fr, f }) => <FragmentItem key={f} fr={fr} on={focus?.f === f} used={used} onClick={() => focusOn(f)} />)}
+          </ul>
+          {outdoorOnly.length > 0 && <>
+            <b className="lk-h">실외기만 있는 묶음 <span className="num">{outdoorOnly.length}</span></b>
+            <ul>{outdoorOnly.map(({ fr, f }) => <FragmentItem key={f} fr={fr} on={focus?.f === f} used={used} onClick={() => focusOn(f)} />)}</ul>
+          </>}
+          {done.length > 0 && <p className="mut12">완성된 계통 {new Set(done.map(({ fr }) => fr.systemKey)).size}개는 도면에 흐리게 보입니다.</p>}
+        </aside>
+
+        <div className="lk-draw">
+          <div className="lk-step" role="status">
+            {!picked ? <span><b>1.</b> 이을 <b>열린 끝</b>(큰 점)을 누르세요. 종류를 모르는 장비(마름모)를 누르면 종류를 정할 수 있습니다.</span>
+              : pick!.kind === 'terminal' ? <>
+                <span><b>2.</b> <b>{picked.fr.systemKey}</b>의 끝을 골랐습니다. 이어질 <b>열린 끝</b>이나 <b>실외기</b>를 누르세요.</span>
+                <button type="button" className="btn b-sec sm" onClick={outdoorHere}>여기에 실외기</button>
+                <button type="button" className="btn b-ghost sm" onClick={() => setPick(null)}>취소 (Esc)</button>
+              </> : <>
+                <span><b>{picked.fr.systemKey}</b>의 종류를 모르는 장비입니다. 무엇인가요?</span>
+                <button type="button" className="btn b-sec sm" onClick={() => unitKind('OUTDOOR')}>실외기</button>
+                <button type="button" className="btn b-sec sm" onClick={() => unitKind('INDOOR')}>실내기</button>
+                <button type="button" className="btn b-ghost sm" onClick={() => setPick(null)}>취소 (Esc)</button>
+              </>}
+          </div>
+          <TopologyViewer topology={t} hints={hints} used={used} pick={pick} focus={focus} onPick={onPick} onSelectFragment={(f) => setFocus({ f, key: Date.now() })} />
+        </div>
+
+        <aside className="lk-hints card" aria-label="지정한 목록">
+          <b className="lk-h">지정 <span className="num">{total}</span>개 {changed && <span className="mut12">적용 전</span>}</b>
+          {total === 0 && <p className="mut12">아직 지정한 것이 없습니다.</p>}
+          <ul>
+            {hints.links.map((l, i) => (
+              <li key={'l' + i}>
+                <span><b>{nameOf(l.from, 'end')}</b> → {isOutdoorAt(l.to) ? nameOf(l.to, 'outdoor') : nameOf(l.to, 'end')}<small className="mut12">{floorsText(l.floors, isOutdoorAt(l.to))}</small></span>
+                <button type="button" className="btn b-ghost sm" aria-label={`잇기 ${i + 1} 지우기`} onClick={() => setHints({ ...hints, links: hints.links.filter((_, j) => j !== i) })}><Icon name="i-x" /></button>
+              </li>
+            ))}
+            {hints.units.map((u, i) => (
+              <li key={'u' + i}>
+                <span><b>{nameOf([u.x, u.y], 'end')}</b> → {u.kind === 'OUTDOOR' ? '실외기로 지정' : '실내기로 지정'}</span>
+                <button type="button" className="btn b-ghost sm" aria-label={`지정 ${i + 1} 지우기`} onClick={() => setHints({ ...hints, units: hints.units.filter((_, j) => j !== i) })}><Icon name="i-x" /></button>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      </div>
+
+      <FloorsDialog ask={ask} onCancel={() => setAsk(null)} onDone={addLink} />
+
+      <Modal open={confirm} onClose={() => !busy && setConfirm(false)} label="배관 잇기 적용">
+        <h2>배관 잇기를 적용할까요?</h2>
+        <p><b>이은 곳 {hints.links.length}개, 실외기 · 장비 지정 {hints.units.length}개</b>를 모두 보내 새 분석을 시작합니다.</p>
+        <p className="mut13">DWG 변환부터 다시 하므로 시간이 걸립니다. 이전 분석은 그대로 남고, 레이어 역할이 확정된 분석이라 AI는 다시 부르지 않습니다.</p>
+        <div className="mact">
+          <button className="btn b-ghost sm" onClick={() => setConfirm(false)} disabled={busy}>취소</button>
+          <button className="btn b-pri sm" onClick={submit} disabled={busy}>{busy ? <BusyLabel>요청 중</BusyLabel> : '적용'}</button>
+        </div>
+      </Modal>
+    </section>
+  );
+}
+
+function FragmentItem({ fr, on, used, onClick }: { fr: TopologyFragment; on: boolean; used: Set<string>; onClick: () => void }) {
+  const ends = fr.terminals.filter((x) => x.kind === 'OPEN');
+  const linked = ends.filter((x) => used.has(ptKey(x.x, x.y))).length;
+  return (
+    <li>
+      <button type="button" className={`lk-item ${on ? 'on' : ''}`} onClick={onClick} aria-label={`${fr.systemKey} 묶음 보기`}>
+        <span className="lk-name"><b>{fr.systemKey}</b><span className="mut12">실내기 {fr.indoorUnitCount}대</span></span>
+        <span className="lk-why">{holdLabel(fr.holdReason)}{ends.length > 0 && <> · 열린 끝 {ends.length}{linked ? ` (이음 ${linked})` : ''}</>}</span>
+      </button>
+    </li>
+  );
+}
+
+/** 실외기가 위면 양수, 같은 층 0, 아래면 음수. 기본값 없이 꼭 받는다(빈 값을 0으로 보내면 배관 길이가 조용히 짧아진다) */
+function FloorsDialog({ ask, onCancel, onDone }: { ask: { toOutdoor: boolean; label: string } | null; onCancel: () => void; onDone: (n: number) => void }) {
+  const [v, setV] = useState('');
+  const [error, setError] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setV(''); setError('');
+    // 확인 창은 첫 단추에 초점을 두므로, 그 뒤에 입력 칸으로 옮긴다
+    const t = setTimeout(() => input.current?.focus(), 60);
+    return () => clearTimeout(t);
+  }, [ask]);
+  if (!ask) return null;
+  const q = ask.toOutdoor ? '실외기가 몇 층 위에 있나요?' : '이어질 끝이 몇 층 위에 있나요?';
+  const ok = () => {
+    const s = v.trim();
+    if (!/^-?\d+$/.test(s)) return setError('층 수를 정수로 입력해 주세요. 같은 층이면 0, 아래면 음수입니다.');
+    onDone(Number(s));
+  };
+  return (
+    <Modal open onClose={onCancel} label="층 차이">
+      <h2>{q}</h2>
+      <p className="mut13">{ask.label}</p>
+      <label className="f">층 차이
+        <input ref={input} type="text" inputMode="numeric" value={v} placeholder="예: 3" aria-invalid={!!error || undefined}
+          onChange={(e) => { setV(e.target.value); setError(''); }} onKeyDown={(e) => { if (e.key === 'Enter') ok(); }} />
+      </label>
+      <p className="mut12">{ask.toOutdoor ? '실외기' : '이어질 끝'}이 위면 양수, 같은 층이면 0, 아래면 음수입니다.</p>
+      {error && <p className="info err del-error" role="alert">{error}</p>}
+      <div className="mact">
+        <button className="btn b-ghost sm" onClick={onCancel}>취소</button>
+        <button className="btn b-pri sm" onClick={ok}>잇기</button>
+      </div>
+    </Modal>
+  );
+}
+
+const floorsText = (n: number, outdoor: boolean) => {
+  const who = outdoor ? '실외기' : '끝';
+  return n > 0 ? `${who}가 ${n}층 위` : n < 0 ? `${who}가 ${-n}층 아래` : '같은 층';
+};
+

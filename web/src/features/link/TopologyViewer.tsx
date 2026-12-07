@@ -1,0 +1,273 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
+import type { Point, Topology, TopologyHints } from '../../api/contracts';
+import { Icon } from '../../components/Sprite';
+
+/**
+ * 배관 잇기 도면. 실제 도면 좌표(mm, y 위쪽, -518560 같은 큰 값)를 bounds 기준으로 옮겨 그린다:
+ * x' = x - minX, y' = maxY - y. 큰 좌표를 SVG에 그대로 넣으면 확대할 때 선이 떨리기 때문이다.
+ * 확대 한도는 bounds 크기로 정하고, 점과 선 굵기는 확대와 상관없이 화면에서 같은 크기다(누르는 범위 44px).
+ * 예시 건물 벽(검토 화면 뷰어의 Arch)은 그리지 않는다. 실무자가 자기 도면으로 오해하지 않게 배관만 보인다.
+ */
+
+export interface PickRef { kind: 'terminal' | 'unit'; f: number; i: number }
+export const ptKey = (x: number, y: number) => `${x}:${y}`;
+
+interface VB { x: number; y: number; w: number; h: number }
+
+export function TopologyViewer({ topology, hints, used, pick, focus, onPick, onSelectFragment }: {
+  topology: Topology;
+  hints: TopologyHints;
+  /** 이미 이은 열린 끝(좌표 키). 다시 고르지 못한다 */
+  used: Set<string>;
+  pick: PickRef | null;
+  /** 이 묶음 자리로 확대(key가 바뀔 때마다) */
+  focus: { f: number; key: number } | null;
+  onPick: (p: PickRef) => void;
+  onSelectFragment: (f: number) => void;
+}) {
+  const { minX, maxY } = topology.bounds;
+  const bw = Math.max(1, topology.bounds.maxX - minX);
+  const bh = Math.max(1, maxY - topology.bounds.minY);
+  const L = useCallback((x: number, y: number): Point => [x - minX, maxY - y], [minX, maxY]);
+  const span = Math.max(bw, bh);
+  const minW = span / 400;
+  const maxW = span * 4;
+
+  const svg = useRef<SVGSVGElement>(null);
+  const [px, setPx] = useState({ w: 800, h: 560 });
+  const [vb, setVb] = useState<VB>({ x: 0, y: 0, w: bw, h: bh });
+  const aspect = px.h / px.w;
+
+  /** 화면 비율에 맞춰 영역(로컬 좌표)이 다 들어오게 */
+  const fitTo = useCallback((x0: number, y0: number, x1: number, y1: number, pad = 0.08) => {
+    const w0 = Math.max(x1 - x0, minW * 4);
+    const h0 = Math.max(y1 - y0, minW * 4);
+    const w = Math.min(maxW, Math.max(w0, h0 / aspect) * (1 + pad * 2));
+    const h = w * aspect;
+    setVb({ x: (x0 + x1) / 2 - w / 2, y: (y0 + y1) / 2 - h / 2, w, h });
+  }, [aspect, minW, maxW]);
+  const fitAll = useCallback(() => fitTo(0, 0, bw, bh), [fitTo, bw, bh]);
+
+  useLayoutEffect(() => {
+    const el = svg.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setPx({ w: Math.max(1, e.contentRect.width), h: Math.max(1, e.contentRect.height) }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // 처음과 화면 크기가 바뀔 때 전체 맞춤
+  useEffect(() => { fitAll(); }, [fitAll]);
+
+  // 묶음으로 확대
+  useEffect(() => {
+    if (!focus) return;
+    const fr = topology.fragments[focus.f];
+    if (!fr) return;
+    const pts = [...fr.pipes.flatMap((p) => p.points), ...fr.terminals.map((t) => [t.x, t.y] as Point), ...fr.units.map((u) => [u.x, u.y] as Point)].map(([x, y]) => L(x, y));
+    if (!pts.length) return;
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    fitTo(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 0.25);
+  }, [focus]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const zoomAt = useCallback((f: number, cx?: number, cy?: number) => {
+    setVb((v) => {
+      const w = Math.min(maxW, Math.max(minW, v.w * f));
+      const k = w / v.w;
+      const ox = cx ?? v.x + v.w / 2;
+      const oy = cy ?? v.y + v.h / 2;
+      return { x: ox - (ox - v.x) * k, y: oy - (oy - v.y) * k, w, h: w * aspect };
+    });
+  }, [minW, maxW, aspect]);
+
+  useEffect(() => {
+    const el = svg.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      setVb((v) => {
+        const cx = v.x + ((e.clientX - r.left) / r.width) * v.w;
+        const cy = v.y + ((e.clientY - r.top) / r.height) * v.h;
+        const w = Math.min(maxW, Math.max(minW, v.w * (e.deltaY > 0 ? 1.15 : 0.87)));
+        const k = w / v.w;
+        return { x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k, w, h: w * aspect };
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [minW, maxW, aspect]);
+
+  // 끌어서 이동, 두 손가락으로 확대. 거의 움직이지 않았으면 누른 것으로 본다
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const drag = useRef<{ x: number; y: number; vb: VB; moved: boolean; pinch?: number } | null>(null);
+  const onDown = (e: RPointerEvent) => {
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pts = [...pointers.current.values()];
+    drag.current = { x: e.clientX, y: e.clientY, vb, moved: false, pinch: pts.length === 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : undefined };
+  };
+  const onMove = (e: RPointerEvent) => {
+    if (!drag.current || !svg.current) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const r = svg.current.getBoundingClientRect();
+    const pts = [...pointers.current.values()];
+    if (pts.length === 2 && drag.current.pinch) {
+      const s = drag.current.vb;
+      const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const cx = s.x + (((pts[0].x + pts[1].x) / 2 - r.left) / r.width) * s.w;
+      const cy = s.y + (((pts[0].y + pts[1].y) / 2 - r.top) / r.height) * s.h;
+      const w = Math.min(maxW, Math.max(minW, s.w * (drag.current.pinch / d)));
+      const k = w / s.w;
+      setVb({ x: cx - (cx - s.x) * k, y: cy - (cy - s.y) * k, w, h: w * aspect });
+      drag.current.moved = true;
+      return;
+    }
+    const dx = e.clientX - drag.current.x;
+    const dy = e.clientY - drag.current.y;
+    if (Math.abs(dx) + Math.abs(dy) > 5) drag.current.moved = true;
+    if (!drag.current.moved) return;
+    const k = drag.current.vb.w / r.width;
+    setVb({ ...drag.current.vb, x: drag.current.vb.x - dx * k, y: drag.current.vb.y - dy * k });
+  };
+  const onUp = (e: RPointerEvent) => {
+    pointers.current.delete(e.pointerId);
+    if (drag.current && !drag.current.moved && svg.current) {
+      // 누른 자리에서 22px(누르는 범위 44px) 안의 가장 가까운 점을 고른다. 점이 가까이 붙어 있어도 서로 가리지 않는다
+      const r = svg.current.getBoundingClientRect();
+      const lx = vb.x + ((e.clientX - r.left) / r.width) * vb.w;
+      const ly = vb.y + ((e.clientY - r.top) / r.height) * vb.h;
+      const near = nearestPick(lx, ly, 22 * (vb.w / r.width));
+      if (near) onPick(near);
+      else {
+        const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-frag]') as SVGElement | null;
+        if (el?.dataset.frag) onSelectFragment(Number(el.dataset.frag));
+      }
+    }
+    drag.current = pointers.current.size ? { ...drag.current!, vb, x: e.clientX, y: e.clientY, pinch: undefined } : null;
+  };
+  /** 고를 수 있는 점(이을 수 있는 열린 끝, 실외기, 종류 모르는 장비) 가운데 반경 안의 가장 가까운 것 */
+  const nearestPick = (lx: number, ly: number, radius: number): PickRef | null => {
+    let best: PickRef | null = null;
+    let bd = radius;
+    topology.fragments.forEach((fr, f) => {
+      fr.terminals.forEach((t, i) => {
+        if (t.kind !== 'OPEN' || fr.holdReason === null || used.has(ptKey(t.x, t.y))) return;
+        const [x, y] = L(t.x, t.y);
+        const d = Math.hypot(x - lx, y - ly);
+        if (d <= bd) { bd = d; best = { kind: 'terminal', f, i }; }
+      });
+      fr.units.forEach((un, i) => {
+        if (un.kind === 'INDOOR') return;
+        const [x, y] = L(un.x, un.y);
+        const d = Math.hypot(x - lx, y - ly);
+        if (d <= bd) { bd = d; best = { kind: 'unit', f, i }; }
+      });
+    });
+    return best;
+  };
+  const onKey = (p: PickRef) => (e: KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(p); }
+  };
+
+  /** 화면 1px이 로컬 좌표로 얼마인지. 점 크기를 확대와 상관없이 같게 그린다 */
+  const u = vb.w / px.w;
+  const R = { open: 9 * u, hit: 22 * u, small: 4 * u, unit: 7 * u, ring: 15 * u };
+  const pickPt = pick && (pick.kind === 'terminal' ? topology.fragments[pick.f]?.terminals[pick.i] : topology.fragments[pick.f]?.units[pick.i]);
+
+  /** 실외기 · 종류를 모르는 장비(누를 수 있음) */
+  const unitLayer = topology.fragments.map((fr, f) => (
+    <g key={'U' + f}>
+      {fr.units.map((un, i) => {
+        if (un.kind === 'INDOOR') return null;
+        const [x, y] = L(un.x, un.y);
+        const label = un.kind === 'OUTDOOR' ? `${fr.systemKey} 실외기` : `${fr.systemKey} 종류를 모르는 장비`;
+        const size = R.unit;
+        return (
+          <g key={'u' + i} className={`tv-unit k-${un.kind} ${fr.holdReason === null ? 'done' : ''}`} data-pick={`unit:${f}:${i}`} tabIndex={0} role="button" aria-label={label} onKeyDown={onKey({ kind: 'unit', f, i })}>
+            <circle cx={x} cy={y} r={R.hit} className="tv-hit" />
+            {un.kind === 'UNIT'
+              ? <rect x={x - size} y={y - size} width={size * 2} height={size * 2} transform={`rotate(45 ${x} ${y})`} />
+              : <rect x={x - size} y={y - size} width={size * 2} height={size * 2} rx={size * 0.25} />}
+            <title>{label}</title>
+          </g>
+        );
+      })}
+    </g>
+  ));
+  /** 열린 끝(누를 수 있음). 이미 이었거나 완성된 계통의 끝은 누르지 못한다 */
+  const openLayer = topology.fragments.map((fr, f) => {
+    const opens = fr.terminals.filter((x) => x.kind === 'OPEN');
+    return (
+      <g key={'O' + f}>
+        {fr.terminals.map((t, i) => {
+          if (t.kind !== 'OPEN') return null;
+          const [x, y] = L(t.x, t.y);
+          const taken = used.has(ptKey(t.x, t.y));
+          const live = !taken && fr.holdReason !== null;
+          const no = opens.length > 1 ? ` ${opens.indexOf(t) + 1}` : '';
+          const label = `${fr.systemKey} 열린 끝${no}${taken ? ' · 이음' : ''}`;
+          return (
+            <g key={'t' + i} className={`tv-open ${taken ? 'taken' : ''} ${live ? 'live' : ''} ${fr.holdReason === null ? 'done' : ''}`}
+              {...(live ? { 'data-pick': `terminal:${f}:${i}`, tabIndex: 0, role: 'button', 'aria-label': label, onKeyDown: onKey({ kind: 'terminal', f, i }) } : { 'aria-hidden': true })}>
+              {live && <circle cx={x} cy={y} r={R.hit} className="tv-hit" />}
+              <circle cx={x} cy={y} r={R.open} />
+              <title>{label}</title>
+            </g>
+          );
+        })}
+      </g>
+    );
+  });
+  // 끝을 고른 뒤에는 상대(실외기)를 누르기 쉽게 실외기를 위에, 그 전에는 열린 끝을 위에 둔다(가까이 붙어 있을 때)
+  const targetsOnTop = pick?.kind === 'terminal';
+
+  return (
+    <div className="tv">
+      <svg ref={svg} className="tv-svg" viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} role="group" aria-label="배관 잇기 도면 · 배관과 열린 끝"
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onDoubleClick={fitAll}>
+        <rect x={vb.x - vb.w} y={vb.y - vb.h} width={vb.w * 3} height={vb.h * 3} className="tv-bg" />
+        {/* 묶음마다 나눠 그린다: 완성된 계통은 흐리게 */}
+        {topology.fragments.map((fr, f) => (
+          <g key={fr.systemKey + f} className={`tv-frag ${fr.holdReason === null ? 'done' : ''} ${focusOn(focus, f) ? 'on' : ''}`} data-frag={f}>
+            {fr.pipes.map((p, i) => <polyline key={i} points={p.points.map(([x, y]) => L(x, y).join(',')).join(' ')} className="tv-pipe" />)}
+            {fr.pipes.map((p, i) => <polyline key={'h' + i} points={p.points.map(([x, y]) => L(x, y).join(',')).join(' ')} className="tv-pipe-hit" />)}
+            {fr.units.filter((un) => un.kind === 'INDOOR').map((un, i) => {
+              const [x, y] = L(un.x, un.y);
+              const size = R.small * 1.6;
+              return <rect key={'u' + i} x={x - size} y={y - size} width={size * 2} height={size * 2} rx={size * 0.25} className="tv-unit-in" />;
+            })}
+            {fr.terminals.map((t, i) => {
+              if (t.kind !== 'INDOOR') return null;
+              const [x, y] = L(t.x, t.y);
+              return <circle key={'t' + i} cx={x} cy={y} r={R.small} className="tv-end" />;
+            })}
+          </g>
+        ))}
+        {targetsOnTop ? <>{openLayer}{unitLayer}</> : <>{unitLayer}{openLayer}</>}
+        {/* 지정한 잇기: 점선 */}
+        {hints.links.map((l, i) => {
+          const [x1, y1] = L(...l.from);
+          const [x2, y2] = L(...l.to);
+          return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} className="tv-link" />;
+        })}
+        {/* 실외기로 지정한 끝 */}
+        {hints.units.map((h, i) => {
+          const [x, y] = L(h.x, h.y);
+          return <rect key={i} x={x - R.unit * 1.3} y={y - R.unit * 1.3} width={R.unit * 2.6} height={R.unit * 2.6} rx={R.unit * 0.3} className={`tv-hint k-${h.kind}`} />;
+        })}
+        {pickPt && (() => { const [x, y] = L(pickPt.x, pickPt.y); return <circle cx={x} cy={y} r={R.ring} className="tv-ring" />; })()}
+      </svg>
+      <div className="tv-tools">
+        <button type="button" onClick={() => zoomAt(0.75)} aria-label="확대" title="확대"><Icon name="i-zin" /></button>
+        <button type="button" onClick={() => zoomAt(1.33)} aria-label="축소" title="축소"><Icon name="i-zout" /></button>
+        <button type="button" onClick={fitAll} aria-label="전체 보기" title="전체 보기 (더블클릭)"><Icon name="i-fit" /></button>
+      </div>
+      <div className="tv-legend" aria-hidden>
+        <span><i className="lg-open" />열린 끝</span><span><i className="lg-ou" />실외기</span><span><i className="lg-unit" />종류 모름</span><span><i className="lg-link" />이은 곳</span><span><i className="lg-done" />완성된 계통</span>
+      </div>
+    </div>
+  );
+}
+
+const focusOn = (focus: { f: number } | null, f: number) => !!focus && focus.f === f;

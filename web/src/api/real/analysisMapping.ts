@@ -1,6 +1,6 @@
 import type { components } from '../generated/openapi';
 import type {
-  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlanNode, ReviewItem, SourceRef, SystemSummary,
+  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlanNode, ReviewItem, SourceRef, SystemSummary, TopologyHints,
 } from '../contracts';
 
 /**
@@ -12,9 +12,9 @@ type View = Schemas['AnalysisView'];
 
 /** 계약에는 색이 없어 역할로 미리보기 색을 정한다(Mock 레이어 색과 같다) */
 const ROLE_COLOR: Record<LayerRole, string> = {
-  REFRIGERANT_PIPE: '#0E7490', DRAIN_PIPE: '#0891B2', BRANCH_FITTING: '#C2410C', UNIT_LABEL: '#1D4ED8', PIPE_TAG: '#4b4650',
+  REFRIGERANT_PIPE: '#0E7490', DRAIN_PIPE: '#0891B2', BRANCH_FITTING: '#BE185D', UNIT_LABEL: '#1D4ED8', PIPE_TAG: '#4b4650',
   LEGEND_TABLE: '#7C3AED', DEMOLITION: '#B91C1C', ROOM_NAME: '#8b848a', ARCH_BACKGROUND: '#BDB6B0', ANNOTATION: '#9ca3af',
-  TITLE_BLOCK: '#9ca3af', UNKNOWN: '#d4a017',
+  TITLE_BLOCK: '#9ca3af', UNKNOWN: '#a8a29e',
 };
 
 const LENGTH_TYPE: Record<Schemas['LengthKind'], LengthType> = {
@@ -45,6 +45,7 @@ export function toLayer(l: Schemas['Layer']): Layer {
         status: candidate.status ?? 'SURE',
         reason: candidate.reason?.trim() || null,
         holdCode: candidate.holdCode ?? null,
+        disagreedRoles: ((candidate as { disagreedRoles?: string[] | null }).disagreedRoles ?? null)?.filter(Boolean) ?? null,
       }
       : null,
   };
@@ -140,9 +141,26 @@ export function fromAnalysisView(v: View): Analysis {
     reviewVersion: v.reviewVersion,
     compareVersion: v.compareVersion,
     reference: null,
-    input: { floorCount: v.input?.floorCount ?? null, floorHeightM: v.input?.floorHeightM ?? null },
+    input: toInput(v.input),
     suggestedInputs: v.suggestedInputs ?? null,
     isDemo: false,
     createdAt: '',
+  };
+}
+
+/** A04 input 전부. 다시 분석할 때 그대로 다시 보낸다(topologyHints는 초안이라 생성 타입에 아직 없다) */
+function toInput(i: View['input'] | undefined): Analysis['input'] {
+  const hints = (i as { topologyHints?: TopologyHints | null } | undefined)?.topologyHints ?? null;
+  return {
+    floorCount: i?.floorCount ?? null,
+    floorHeightM: i?.floorHeightM ?? null,
+    drawingId: i?.drawingId,
+    documentIds: i?.documentIds ?? [],
+    scope: i?.scope ?? null,
+    unit: i?.unit ?? null,
+    scale: i?.scale ?? null,
+    pipingMode: i?.pipingMode ?? null,
+    layerRoles: (i?.layerRoles ?? null) as Record<string, LayerRole> | null,
+    topologyHints: hints,
   };
 }

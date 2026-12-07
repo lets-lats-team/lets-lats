@@ -2,10 +2,11 @@ import type { ApiAdapter } from '../adapter';
 import {
   ApiError, HTTP_GUIDE, type Analysis, type AppEvent, type CreateExportBody, type CreateProjectBody,
   type ExportJob, type LatsCheckBody, type Project, type RegisterDocumentBody, type ReviewPatchBody,
-  type StartAnalysisBody, type UploadRequestBody, type UploadTicket,
+  type StartAnalysisBody, type Topology, type UploadRequestBody, type UploadTicket,
 } from '../contracts';
 import type { components } from '../generated/openapi';
 import { fromAnalysisView } from './analysisMapping';
+import { a03Body } from '../../lib/reanalysis';
 import { drawingApi } from '../drawing';
 import { fromDetail, fromSummary } from './projectMapping';
 import { PUBLIC_AUTH_PATHS, readCookie, setAccount, useSession } from '../session';
@@ -114,7 +115,16 @@ export class RealApiAdapter implements ApiAdapter {
     return drawingApi.registerDocument(projectId, body);
   }
   startAnalysis(projectId: string, body: StartAnalysisBody) {
-    return http<{ analysisId: string }>('POST', `/api/projects/${projectId}/analyses`, body);
+    return http<{ analysisId: string }>('POST', `/api/projects/${projectId}/analyses`, a03Body(body, import.meta.env.VITE_TOPOLOGY_HINTS === 'true'));
+  }
+  /** 배관 잇기(초안 API). 서버에 아직 없으면(404 · 405 · 501) null로 보고 화면은 안내를 숨긴다 */
+  async getTopology(analysisId: string, signal?: AbortSignal): Promise<Topology | null> {
+    try {
+      return await http<Topology>('GET', `/api/analyses/${analysisId}/topology`, undefined, signal);
+    } catch (e) {
+      if (e instanceof ApiError && [404, 405, 501].includes(e.status)) return null;
+      throw e;
+    }
   }
   /** A04 응답은 화면 타입과 모양이 달라(레이어 entityCounts · textSamples 등) 바꿔서 넘긴다 */
   async getAnalysis(analysisId: string, signal?: AbortSignal): Promise<Analysis> {

@@ -50,14 +50,14 @@ const HANDLES = ['1A07', '1A2C', '1B40', '2F31', '2F3A', '2F44', '2F52', '3C10',
 
 export const DEFAULT_LAYERS: Omit<Layer, 'aiCandidate'>[] = [
   { name: 'M-REF-PIPE', entityCount: 412, textSample: 'Ø15.88/9.52', role: 'REFRIGERANT_PIPE', previewColor: '#0E7490' },
-  { name: 'M-REF-BR', entityCount: 38, textSample: 'Y-BRANCH', role: 'BRANCH_FITTING', previewColor: '#C2410C' },
+  { name: 'M-REF-BR', entityCount: 38, textSample: 'Y-BRANCH', role: 'BRANCH_FITTING', previewColor: '#BE185D' },
   { name: 'M-UNIT-TAG', entityCount: 26, textSample: 'OAC-5-1, IDU-501', role: 'UNIT_LABEL', previewColor: '#1D4ED8' },
   { name: 'M-PIPE-TXT', entityCount: 64, textSample: 'L=4.2m', role: 'PIPE_TAG', previewColor: '#4b4650' },
   { name: 'A-ROOM', entityCount: 18, textSample: '강의실 501', role: 'ROOM_NAME', previewColor: '#8b848a' },
   { name: 'A-WALL', entityCount: 1204, textSample: '—', role: 'ARCH_BACKGROUND', previewColor: '#BDB6B0' },
   { name: 'A-DIM', entityCount: 140, textSample: '3800', role: 'ANNOTATION', previewColor: '#9ca3af' },
   { name: 'TB-SHEET', entityCount: 22, textSample: '인하대학교 M-501', role: 'TITLE_BLOCK', previewColor: '#9ca3af' },
-  { name: '0', entityCount: 73, textSample: '참조', role: 'UNKNOWN', previewColor: '#d4a017' },
+  { name: '0', entityCount: 73, textSample: '참조', role: 'UNKNOWN', previewColor: '#a8a29e' },
 ];
 
 export interface MockPlan { systemName: string; nodes: PlanNode[]; items: ReviewItem[]; layers: Layer[]; reference: ReferenceTotals | null }

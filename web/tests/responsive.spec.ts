@@ -6,7 +6,7 @@ test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
  * 창 폭을 줄여도 화면이 일그러지지 않는지:
  * 페이지가 가로로 넘치지 않고, 상단 바 · 하단 단추 줄이 넘치지 않으며, 상단 바와 버튼 글자가 두 줄로 꺾이지 않는다
  */
-const views = ['top', 'projects', 'register?p=p_done', 'layers?p=p_done', 'review?p=p_done', 'table?p=p_done', 'summary?p=p_done', 'exports?p=p_done', 'account'];
+const views = ['top', 'projects', 'register?p=p_done', 'layers?p=p_done', 'review?p=p_done', 'review?p=p_a', 'link?p=p_a', 'table?p=p_done', 'summary?p=p_done', 'exports?p=p_done', 'account'];
 const widths = [1280, 1100, 981, 900, 760, 600, 390, 320];
 
 test('창 폭을 줄여도 상단 바와 버튼이 줄바꿈되거나 넘치지 않는다', async ({ page }) => {
@@ -44,4 +44,33 @@ test('창 폭을 줄여도 상단 바와 버튼이 줄바꿈되거나 넘치지 
       expect(bad, `${v} @${w}px`).toEqual([]);
     }
   }
+});
+
+test('랜딩 히어로: 아래 칸(입력 · 판독 · 검토 · 출력)을 누르면 그 장면으로 간다', async ({ page }) => {
+  await page.goto('/#top');
+  const cap = page.locator('#cap');
+  const slots = page.getByRole('group', { name: '장면 고르기' }).getByRole('button');
+  await expect(slots).toHaveCount(4);
+  const want = ['01 · 받은 CAD 도면', '02 · 계통 검산', '03 · 원본 근거 검토', '04 · LATS 초안'];
+  for (const i of [3, 0, 2, 1]) {
+    await slots.nth(i).click();
+    await expect(cap).toContainText(want[i]);
+    await expect(slots.nth(i)).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
+test('랜딩 건물 장면: 점(칸)을 누르면 누른 장면으로, 화살표는 앞뒤 장면으로 간다', async ({ page }) => {
+  await page.goto('/#inside');
+  const n = page.locator('#bN');
+  const dots = page.locator('#bDots button');
+  await expect(dots).toHaveCount(4);
+  for (const i of [1, 2, 3, 0, 2]) {
+    await dots.nth(i).click();
+    await expect(n).toHaveText(`0${i + 1} / 04`);
+    await expect(dots.nth(i)).toHaveAttribute('aria-selected', 'true');
+  }
+  await page.getByRole('button', { name: '다음 장면' }).click();
+  await expect(n).toHaveText('04 / 04');
+  await page.getByRole('button', { name: '이전 장면' }).click();
+  await expect(n).toHaveText('03 / 04');
 });

@@ -15,6 +15,7 @@ import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { useSession } from '../../api/session';
 import { useUi } from '../../store/uiStore';
 import { CadViewer } from './CadViewer';
+import { LinkBanner } from '../link/LinkBanner';
 
 type Filter = 'ALL' | ReviewStatus;
 const FILTERS: [Filter, string][] = [['ALL', '전체'], ['PENDING', '미확인'], ['HELD', '보류'], ['CONFIRMED', '확정']];
@@ -39,7 +40,10 @@ export function useReviewReady() {
     : a.state !== 'REVIEW' ? <LoadingPanel label={retryNote(a) ?? `${STAGE_LABEL[a.stage] ?? '분석'} 중`} hint={`${a.state} · ${a.stage} · 완료되면 자동으로 열립니다`} />
     : a.stage === 'LAYER_ROLES' ? <Info kind="warn">레이어 역할을 지정해야 계통 분석이 시작됩니다.<div><button className="btn b-sec sm" style={{ marginTop: 8 }} onClick={() => go('layers', cur.projectId)}>레이어 역할 지정으로 →</button></div></Info>
     // 역할을 확정했는데 계통이 하나도 없으면(표기 방식이 다른 도면) 오류가 아니라 역할을 다시 보라고 안내한다
-    : !a.systems.length ? <Info kind="warn">이 도면에서는 계통을 자동으로 찾지 못했습니다. 냉매 배관과 장비 레이어의 역할을 다시 확인해 주세요.<div><button className="btn b-sec sm" style={{ marginTop: 8 }} onClick={() => go('layers', cur.projectId)}>레이어 역할 다시 보기</button></div></Info>
+    : !a.systems.length ? <>
+      <LinkBanner projectId={cur.projectId} analysisId={a.analysisId} />
+      <Info kind="warn">이 도면에서는 계통을 자동으로 찾지 못했습니다. 냉매 배관과 장비 레이어의 역할을 다시 확인해 주세요.<div><button className="btn b-sec sm" style={{ marginTop: 8 }} onClick={() => go('layers', cur.projectId)}>레이어 역할 다시 보기</button></div></Info>
+    </>
     : null;
   return { ...cur, a: block ? null : a!, block };
 }
@@ -98,6 +102,7 @@ export function ReviewPage() {
 
   return (
     <section className="view" id="v-review">
+      <LinkBanner projectId={projectId!} analysisId={a.analysisId} />
       <div className="rv3" data-m={mtab}>
         <div className="rbar">
           <label className="row mut12">계통

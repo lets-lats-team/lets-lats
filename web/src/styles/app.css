@@ -509,13 +509,28 @@ button.mcard:active {
   max-width: 100%;
 }
 
-.hero-meta>span {
+/* 히어로 아래 칸(입력 · 판독 · 검토 · 출력): 누르면 그 장면으로. 지금 장면 칸은 밝게 */
+.hero-meta>button {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  padding: 6px 10px;
+  margin: -6px -10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  opacity: .72;
+  transition: opacity .2s, background .2s;
 }
 
-.hero-meta>span>b {
+.hero-meta>button:hover { opacity: 1; background: #ffffff14; }
+.hero-meta>button[aria-pressed=true] { opacity: 1; box-shadow: inset 0 -2px 0 #ff4d8a; }
+
+.hero-meta>button>b {
   flex-shrink: 0;
 }
 /* ---------- 내 정보 ---------- */
@@ -574,14 +589,17 @@ button.mcard:active {
   /* 바탕은 거의 검정, 칸(card)은 진한 회색으로 띄워 칸마다 구분되게 한다 */
   --bg: #121417; --card: #24282f; --sub: #2c3139; --t1: #eceef1; --t2: #a9aeb6;
   --brand: #d8386a; --brand-h: #ee5a87; --tint: #3a1a26; --line: #3a4048;
-  --ok: #45c584; --okt: #14301f; --warn: #e6a740; --warnt: #33280f; --err: #f2705f; --errt: #3b1815; --neu: #9aa4b2; --neut: #262b31;
-  --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f08a4b; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
+  --ok: #45c584; --okt: #14301f; --warn: #e38ac0; --warnt: #351a2c; --err: #ff6b81; --errt: #3b1520; --neu: #9aa4b2; --neut: #262b31;
+  --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f472b6; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
   --charcoal: #e4e4e4; --charcoal-2: #c4c4c4;
 }
 [data-theme='dark'] .skel { background: linear-gradient(90deg, var(--sub), #2a2f36, var(--sub)); background-size: 200% 100%; }
 [data-theme='dark'] .drop { border-color: #3a4048; }
 /* 꺼진 스위치만 어둡게. 켜진 스위치(.switch[aria-checked=true], legacy.css)와 우선순위가 같아 뒤에 오는 이 줄이 이기므로 켜짐은 빼고 고른다 */
 [data-theme='dark'] .switch:not([aria-checked=true]) { background: #3a4048; }
+/* 손잡이는 라이트 모드처럼 밝게. 꺼짐은 회색 바탕, 켜짐은 브랜드 빨강 바탕 */
+[data-theme='dark'] .switch:after { background: #f3f4f6; }
+[data-theme='dark'] .switch:not([aria-checked=true]):after { background: #a9aeb6; }
 [data-theme='dark'] .t03, [data-theme='dark'] .lyr, [data-theme='dark'] .legend, [data-theme='dark'] .vt { color: var(--t1); }
 [data-theme='dark'] img { filter: brightness(.92); }
 /* 칸 안의 입력창 · 끌어 놓기 · 파일 줄은 칸보다 한 단계 어둡게 눌러 넣어 칸과 구분한다 */
@@ -593,3 +611,7 @@ button.mcard:active {
 [data-theme='dark'] .btn.b-ghost:hover:not(:disabled) { background: #3a4048; border-color: var(--brand-h); }
 [data-theme='dark'] .btn:focus-visible, [data-theme='dark'] button:focus-visible, [data-theme='dark'] a:focus-visible,
 [data-theme='dark'] select:focus-visible, [data-theme='dark'] input:focus-visible { outline-color: #ff8fb0; }
+
+/* 다크 모드 표: 머리글과 마우스를 올린 줄이 흰 바탕이라 글자가 안 보이던 것을 차콜로 */
+[data-theme='dark'] .t th { background: #2a2f36; color: var(--t2); }
+[data-theme='dark'] .t tbody tr:hover { background: #30353d; }
