@@ -1,0 +1,235 @@
+package com.latser;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** 검토 항목 조회(A04). 분석 결과는 워커 대신 SQL로 만든다 */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Import(TestcontainersConfiguration.class)
+class ReviewTest {
+
+    static final JsonMapper JSON = JsonMapper.builder().build();
+    static final String LENGTH = "{\"valueType\": \"SEGMENT_LENGTH\", \"lengthKind\": \"PLANAR\", \"lengthM\": %s, \"elbowCount\": %s}";
+    static final String HEIGHT = "{\"valueType\": \"SEGMENT_HEIGHT\", \"heightDiffM\": %s}";
+    static final String UNIT = "{\"valueType\": \"DRAWING_UNIT\", \"unit\": %s, \"scale\": null}";
+    /** 워커가 장비 항목의 원본에 함께 저장하는 형식 글자와 LG 모델 후보 */
+    static final String INDOOR = """
+            {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "tag": "실내기1", "model": "AM072", "capacityKw": 7.2,
+             "typeText": "4방향 천장카세트형", "modelCandidates": [
+               {"model": "RNW072PA2S", "name": "천장형 카세트 4Way 듀얼베인", "coolingKw": 7.2, "reason": "TYPE_UNKNOWN",
+                "aiType": "천장형 카세트 4Way 듀얼베인", "aiAgreed": true}]}""";
+    static final String OUTDOOR = "{\"valueType\": \"EQUIPMENT\", \"elementKind\": \"OUTDOOR_UNIT\", \"tag\": null, \"model\": null, \"capacityKw\": null}";
+    static final String GRAPH = """
+            {"mmPerUnit": 1000.0, "outdoor": {"targetKey": "odu", "tag": "실외기1", "model": null},
+             "root": {"type": "INDOOR", "targetKey": "idu-1", "segmentKey": "seg-1", "tag": "실내기1"},
+             "nodes": [{"targetKey": "odu", "kind": "OUTDOOR", "handle": "A1", "layer": "UNIT", "x": 1.0, "y": 2.0},
+                       {"targetKey": "idu-1", "kind": "INDOOR", "handle": "A2", "layer": "UNIT", "x": 5.0, "y": 8.0}],
+             "segments": [{"targetKey": "seg-1", "from": "odu", "to": "idu-1", "points": [[1.0, 2.0], [5.0, 2.0], [5.0, 8.0]]},
+                          {"targetKey": "seg-2", "from": "odu", "to": "idu-1", "points": []}]}""";
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    UUID projectId;
+    UUID drawing;
+    UUID analysis;
+    Map<String, UUID> item;
+    UUID cadRef;
+
+    @BeforeEach
+    void analyzed() throws Exception {
+        projectId = project();
+        drawing = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO document (id, project_id, role, object_key, file_name, file_size, request_id, request_hash)
+                VALUES (?, ?, 'DRAWING', ?, 'a.dxf', 10, ?, 'seed')""", drawing, projectId, "k/" + drawing, UUID.randomUUID());
+        analysis = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO analysis (id, project_id, drawing_id, input_json, request_id, request_hash, state, compare_attempt_no)
+                VALUES (?, ?, ?, ?::jsonb, ?, 'h', 'REVIEW', 2)""", analysis, projectId, drawing,
+                "{\"drawingId\": \"%s\", \"documentIds\": [], \"scope\": {}, \"pipingMode\": \"NEW_ROUTE\"}".formatted(drawing),
+                UUID.randomUUID());
+        jdbc.update("INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples) VALUES (?, 'PIPE', '{}', '[]')", analysis);
+        UUID odu1 = system("ODU-1", GRAPH);
+        UUID odu10 = system("ODU-10", "{}");
+        system("ODU-2", "{}");
+        cadRef = UUID.randomUUID();
+        jdbc.update("INSERT INTO source_ref (id, document_id, kind, location_json) VALUES (?, ?, 'CAD', ?::jsonb)", cadRef, drawing,
+                "{\"handle\": \"A1\", \"layer\": \"UNIT\", \"x\": 1.0, \"y\": 2.0, \"unit\": \"m\"}");
+        item = new HashMap<>();
+        item(odu1, "ODU-1:odu", "CAD_VALUE", "HELD", OUTDOOR, "CAD_UNREADABLE", true);
+        jdbc.update("UPDATE review_item SET source_ref_ids = ?::jsonb WHERE id = ?", "[\"" + cadRef + "\"]", item.get("ODU-1:odu"));
+        item(odu1, "ODU-1:idu-1", "CAD_VALUE", "PENDING", INDOOR, null, true);
+        item(odu1, "ODU-1:seg-10:length", "CAD_VALUE", "HELD", LENGTH.formatted("9.0", "1"), "NEEDS_UNIT", true);
+        item(odu1, "ODU-1:seg-2:length", "CAD_VALUE", "PENDING", LENGTH.formatted("1.1", "0"), null, true);
+        item(odu1, "ODU-1:seg-1:length", "CAD_VALUE", "PENDING", LENGTH.formatted("2.2", "3"), null, true);
+        item(odu1, "ODU-1:seg-1:height", "CAD_VALUE", "HELD", HEIGHT.formatted("null"), "NEEDS_FLOOR_HEIGHT", true);
+        item(odu1, "ODU-1:seg-1:diameter", "CAD_VALUE", "PENDING",
+                "{\"valueType\": \"SEGMENT_DIAMETER\", \"liquidMm\": null, \"gasMm\": null, \"legendSymbol\": null}", null, false);
+        item(odu1, "ODU-1:unit", "CAD_VALUE", "HELD", UNIT.formatted("null"), "CAD_UNREADABLE", true);
+        item(odu10, "ODU-10:seg-1:length", "CAD_VALUE", "PENDING", LENGTH.formatted("5.0", "0"), null, true);
+        item(null, "legend:B", "LEGEND", "PENDING",
+                "{\"valueType\": \"LEGEND\", \"symbol\": \"B\", \"liquidMm\": 9.52, \"gasMm\": 9.52, \"model\": null, \"description\": null}", null, false);
+    }
+
+    private UUID project() throws Exception {
+        return UUID.fromString(JSON.readTree(mvc.perform(post("/api/projects").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\": \"검토 시험\"}")).andReturn().getResponse().getContentAsString()).get("projectId").asString());
+    }
+
+    private UUID system(String key, String graph) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (?, ?, ?, ?::jsonb)", id, analysis, key, graph);
+        return id;
+    }
+
+    private void item(UUID system, String target, String kind, String status, String original, String hold, boolean required) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO review_item (id, analysis_id, system_graph_id, target_key, kind, status, original_json, hold_code, shd_required)
+                VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)""", id, analysis, system, target, kind, status, original, hold, required);
+        item.put(target, id);
+    }
+
+    private ResultActions view(String query) throws Exception {
+        return mvc.perform(get("/api/analyses/" + analysis + query)).andExpect(status().isOk());
+    }
+
+    @Test
+    void systemKeyGivesItsItemsAndPreview() throws Exception {
+        view("?systemKey=ODU-1")
+                .andExpect(jsonPath("$.reviewItems[*].targetKey", contains("ODU-1:idu-1", "ODU-1:odu", "ODU-1:seg-1:diameter",
+                        "ODU-1:seg-1:height", "ODU-1:seg-1:length", "ODU-1:seg-2:length", "ODU-1:seg-10:length", "ODU-1:unit", "legend:B")))
+                .andExpect(jsonPath("$.reviewItems[*].elementId", contains("idu-1", "odu", "seg-1", "seg-1", "seg-1", "seg-2", "seg-10", null, null)))
+                .andExpect(jsonPath("$.nextCursor").value(nullValue()))
+                .andExpect(jsonPath("$.reviewItems[0].typeText").value("4방향 천장카세트형"))
+                .andExpect(jsonPath("$.reviewItems[0].modelCandidates[0].model").value("RNW072PA2S"))
+                .andExpect(jsonPath("$.reviewItems[0].modelCandidates[0].aiAgreed").value(true))
+                .andExpect(jsonPath("$.reviewItems[0].original.modelCandidates").doesNotExist())
+                .andExpect(jsonPath("$.reviewItems[1].modelCandidates").isEmpty())
+                .andExpect(jsonPath("$.reviewItems[1].holdCode").value("CAD_UNREADABLE"))
+                .andExpect(jsonPath("$.reviewItems[1].sourceRefs[0].kind").value("CAD"))
+                .andExpect(jsonPath("$.reviewItems[1].sourceRefs[0].sourceRefId").value(cadRef.toString()))
+                .andExpect(jsonPath("$.reviewItems[1].sourceRefs[0].documentId").value(drawing.toString()))
+                .andExpect(jsonPath("$.reviewItems[1].sourceRefs[0].handle").value("A1"))
+                .andExpect(jsonPath("$.reviewItems[2].modelCandidates").value(nullValue()))
+                .andExpect(jsonPath("$.reviewItems[2].lastRevision").value(nullValue()))
+                // 좌표는 m 도면이라 1000배다. 선 좌표가 없는 구간은 두 장비를 잇는다
+                .andExpect(jsonPath("$.preview.systemKey").value("ODU-1"))
+                .andExpect(jsonPath("$.preview.hasBackground").value(false))
+                .andExpect(jsonPath("$.preview.bounds.minX").value(1000.0)).andExpect(jsonPath("$.preview.bounds.minY").value(2000.0))
+                .andExpect(jsonPath("$.preview.bounds.maxX").value(5000.0)).andExpect(jsonPath("$.preview.bounds.maxY").value(8000.0))
+                .andExpect(jsonPath("$.preview.elements[*].elementId", contains("seg-1", "seg-2", "odu", "idu-1")))
+                .andExpect(jsonPath("$.preview.elements[0].points", hasSize(3)))
+                .andExpect(jsonPath("$.preview.elements[1].points", contains(List.of(1000.0, 2000.0), List.of(5000.0, 8000.0))))
+                .andExpect(jsonPath("$.preview.elements[1].fromNodeId").value("odu"))
+                .andExpect(jsonPath("$.preview.elements[2].elementKind").value("OUTDOOR_UNIT"))
+                .andExpect(jsonPath("$.preview.elements[2].tag").value("실외기1"))
+                .andExpect(jsonPath("$.preview.elements[3].tag").value("실내기1"));
+    }
+
+    @Test
+    void withoutSystemKeyOnlyItemsOfNoSystemAndSystemsAreGiven() throws Exception {
+        view("")
+                .andExpect(jsonPath("$.reviewItems[*].targetKey", contains("legend:B")))
+                .andExpect(jsonPath("$.preview").value(nullValue()))
+                .andExpect(jsonPath("$.systems[*].systemKey", contains("ODU-1", "ODU-2", "ODU-10")))
+                .andExpect(jsonPath("$.systems[0].outdoorUnitTag").value("실외기1"))
+                .andExpect(jsonPath("$.systems[0].pendingCount").value(4))
+                .andExpect(jsonPath("$.systems[0].heldCount").value(4))
+                .andExpect(jsonPath("$.systems[0].shdRequiredUnconfirmedCount").value(7))
+                // 보류한 seg-10의 9.0 m는 더하지 않는다
+                .andExpect(jsonPath("$.systems[0].lengthSummaries", hasSize(1)))
+                .andExpect(jsonPath("$.systems[0].lengthSummaries[0].lengthKind").value("PLANAR"))
+                .andExpect(jsonPath("$.systems[0].lengthSummaries[0].segmentCount").value(2))
+                .andExpect(jsonPath("$.systems[0].lengthSummaries[0].totalLengthM").value(3.3))
+                .andExpect(jsonPath("$.systems[1].lengthSummaries").isEmpty())
+                .andExpect(jsonPath("$.systems[1].shdRequiredUnconfirmedCount").value(0));
+        view("?systemKey=ODU-2").andExpect(jsonPath("$.preview").value(nullValue()));
+        mvc.perform(get("/api/analyses/" + analysis + "?systemKey=ODU-9")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void heldSystemPreviewsItsPipesAndKnownUnits() throws Exception {
+        system("ODU-3", """
+                {"holdReason": "DISCONNECTED", "outdoor": {"targetKey": "odu", "tag": "실외기3"}, "segments": [],
+                 "nodes": [{"targetKey": "odu", "kind": "OUTDOOR", "handle": "B1", "x": 0.0, "y": 0.0}],
+                 "candidates": [{"handle": "B0", "kind": "UNIT", "x": 3.0, "y": 3.0}, {"handle": "B1", "kind": "OUTDOOR", "x": 0.0, "y": 0.0},
+                                {"handle": "B2", "kind": "INDOOR", "x": 9.0, "y": 0.0}],
+                 "pipes": [{"handle": "P1", "points": [[0.0, 0.0], [4.0, 0.0]]}, {"handle": "P2", "points": [[5.0, 0.0], [9.0, 0.0]]}]}""");
+        view("?systemKey=ODU-3")
+                .andExpect(jsonPath("$.preview.elements[*].elementId", contains("pipe-1", "pipe-2", "odu", "candidate-3")))
+                .andExpect(jsonPath("$.preview.elements[3].elementKind").value("INDOOR_UNIT"))
+                .andExpect(jsonPath("$.systems[2].systemKey").value("ODU-3"))
+                .andExpect(jsonPath("$.systems[2].indoorUnitCount").value(1));
+    }
+
+    @Test
+    void previewsPipesBetweenOutdoorModules() throws Exception {
+        system("ODU-4", """
+                {"outdoor": {"targetKey": "odu"}, "root": {"type": "INDOOR", "targetKey": "idu-1"},
+                 "nodes": [{"targetKey": "odu", "kind": "OUTDOOR", "x": 0.0, "y": 0.0}, {"targetKey": "idu-1", "kind": "INDOOR", "x": 9.0, "y": 0.0}],
+                 "segments": [{"targetKey": "seg-1", "from": "odu", "to": "idu-1", "points": [[2.0, 0.0], [9.0, 0.0]],
+                               "outdoorAssembly": {"fitting": "F", "feeds": [{"handle": "P1"}, {"handle": "P2"}], "outlet": {"handle": "P3"}}}],
+                 "pipes": [{"handle": "P1", "points": [[0.0, 0.0], [2.0, 0.0]]}, {"handle": "P2", "points": [[0.0, 5.0], [2.0, 0.0]]},
+                           {"handle": "P3", "points": [[2.0, 0.0], [9.0, 0.0]]}]}""");
+        view("?systemKey=ODU-4")
+                .andExpect(jsonPath("$.preview.elements[*].elementId", contains("seg-1", "seg-1-feed-1", "seg-1-feed-2", "odu", "idu-1")))
+                .andExpect(jsonPath("$.preview.elements[2].points", contains(List.of(0.0, 5.0), List.of(2.0, 0.0))))
+                .andExpect(jsonPath("$.preview.bounds.maxY").value(5.0));
+    }
+
+    @Test
+    void pagesAndFilters() throws Exception {
+        List<String> seen = new ArrayList<>();
+        String cursor = "";
+        int pages = 0;
+        do {
+            JsonNode page = JSON.readTree(view("?systemKey=ODU-1&limit=4" + cursor).andReturn().getResponse().getContentAsString());
+            page.get("reviewItems").forEach(i -> seen.add(i.get("targetKey").asString()));
+            assertThat(page.get("preview").isNull()).isEqualTo(pages > 0);
+            assertThat(page.get("systems").isEmpty()).isEqualTo(pages > 0);
+            assertThat(page.get("layers").isEmpty()).isEqualTo(pages > 0);
+            cursor = page.get("nextCursor").isNull() ? null : "&cursor=" + page.get("nextCursor").asString();
+            pages++;
+        } while (cursor != null);
+        assertThat(pages).isEqualTo(3);
+        assertThat(seen).hasSize(9).doesNotHaveDuplicates().endsWith("ODU-1:unit", "legend:B");
+
+        view("?systemKey=ODU-1&status=HELD").andExpect(jsonPath("$.reviewItems[*].targetKey",
+                contains("ODU-1:odu", "ODU-1:seg-1:height", "ODU-1:seg-10:length", "ODU-1:unit")));
+        for (String broken : List.of("!!", "_w")) {          // base64가 아닌 값과 UTF-8이 아닌 바이트
+            mvc.perform(get("/api/analyses/" + analysis).param("cursor", broken)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0].field").value("cursor"));
+        }
+    }
+}

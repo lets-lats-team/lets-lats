@@ -1,9 +1,11 @@
 package com.latser.analysis;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -18,7 +20,8 @@ class AnalysisRepository {
     record LayerRow(String name, String entityCounts, String textSamples, String role, String aiCandidates) {
     }
 
-    record SystemRow(String systemKey, String graphJson) {
+    /** candidateIndoor: 실외기까지 이어지지 않아 root가 없는 계통에서 찾은 실내기 수 */
+    record SystemRow(String systemKey, String outdoorTag, String rootJson, int candidateIndoor, int pending, int held, int unconfirmed) {
     }
 
     private final JdbcClient jdbc;
@@ -88,9 +91,40 @@ class AnalysisRepository {
     }
 
     List<SystemRow> systems(UUID analysisId) {
-        return jdbc.sql("SELECT system_key, graph_json FROM system_graph WHERE analysis_id = ? ORDER BY system_key")
+        return jdbc.sql("""
+                SELECT g.system_key, g.graph_json -> 'outdoor' ->> 'tag' AS tag, COALESCE(g.graph_json -> 'root', 'null') AS root,
+                       jsonb_array_length(jsonb_path_query_array(g.graph_json, '$.candidates[*] ? (@.kind == "INDOOR")')) AS indoor,
+                       count(r.id) FILTER (WHERE r.status = 'PENDING') AS pending,
+                       count(r.id) FILTER (WHERE r.status = 'HELD') AS held,
+                       count(r.id) FILTER (WHERE r.shd_required AND r.status <> 'CONFIRMED') AS unconfirmed
+                FROM system_graph g LEFT JOIN review_item r ON r.system_graph_id = g.id
+                WHERE g.analysis_id = ? GROUP BY g.id""")
                 .param(analysisId)
-                .query((rs, n) -> new SystemRow(rs.getString("system_key"), rs.getString("graph_json")))
+                .query((rs, n) -> new SystemRow(rs.getString("system_key"), rs.getString("tag"), rs.getString("root"),
+                        rs.getInt("indoor"), rs.getInt("pending"), rs.getInt("held"), rs.getInt("unconfirmed")))
                 .list();
+    }
+
+    /** 계통과 길이 종류별 합계. 채택값이 원본보다 먼저이고 보류한 값과 못 구한 값은 더하지 않는다 */
+    Map<String, List<SystemSummary.LengthSummary>> lengths(UUID analysisId) {
+        record Found(String systemKey, SystemSummary.LengthSummary summary) {
+        }
+        return jdbc.sql("""
+                SELECT g.system_key, v.value ->> 'lengthKind' AS kind, count(*) AS segments, sum((v.value ->> 'lengthM')::numeric) AS total
+                FROM review_item r JOIN system_graph g ON g.id = r.system_graph_id,
+                     LATERAL (SELECT COALESCE(r.adopted_json, r.original_json) AS value) v
+                WHERE r.analysis_id = ? AND r.status <> 'HELD' AND v.value ->> 'valueType' = 'SEGMENT_LENGTH'
+                  AND v.value ->> 'lengthM' IS NOT NULL
+                GROUP BY 1, 2 ORDER BY 1, 2""")
+                .param(analysisId)
+                .query((rs, n) -> new Found(rs.getString("system_key"), new SystemSummary.LengthSummary(
+                        LengthKind.valueOf(rs.getString("kind")), rs.getInt("segments"), rs.getDouble("total"))))
+                .list().stream()
+                .collect(Collectors.groupingBy(Found::systemKey, Collectors.mapping(Found::summary, Collectors.toList())));
+    }
+
+    Optional<String> graph(UUID analysisId, String systemKey) {
+        return jdbc.sql("SELECT graph_json FROM system_graph WHERE analysis_id = ? AND system_key = ?")
+                .params(analysisId, systemKey).query(String.class).optional();
     }
 }

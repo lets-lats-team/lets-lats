@@ -44,7 +44,8 @@ public sealed interface ReviewValue {
     }
 
     @Schema(name = "SegmentHeightValue", description = "구간 고저차 (SHD 필수)")
-    record SegmentHeight(@Schema(example = "3.6") @Nullable Double heightDiffM) implements ReviewValue {
+    record SegmentHeight(@Schema(description = "실외기 쪽 끝에서 실내기 쪽 끝으로 갈 때의 높이 변화(m). 내려가면 음수이고 올라가면 양수다",
+            example = "-3.6") @Nullable Double heightDiffM) implements ReviewValue {
     }
 
     @Schema(name = "SegmentDiameterValue", description = "구간 관경. REUSE_PIPE일 때만 SHD 필수")
