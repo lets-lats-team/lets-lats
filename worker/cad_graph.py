@@ -21,7 +21,8 @@ log = logging.getLogger("worker")
 
 INSUNITS_M = {1: 0.0254, 4: 0.001, 5: 0.01, 6: 1.0}     # $INSUNITS → m (인치, mm, cm, m)
 INPUT_UNIT = {"MM": "4", "M": "6"}                       # A03 unit(DrawingUnit) → $INSUNITS
-UNIT_NAME = {4: "MM", 6: "M"}                            # 계약 DrawingUnit은 MM, M뿐이다. 인치, cm는 길이만 환산하고 단위 항목은 보류
+UNIT_TEXT = {1: "inch", 4: "mm", 5: "cm", 6: "m"}        # 근거 좌표의 단위 표기
+UNIT_NAME = {4: "MM", 6: "M"}                            # 계약 DrawingUnit은 MM, M뿐이다. 인치, cm는 길이를 환산해 두고 단위와 길이 항목을 보류
 PORT_MM = 1.0                  # 배관 끝점과 접속점이 이만큼 안이면 맞물린 것
 TIE_MM = 0.01                  # 접속점 거리 차가 이보다 작으면 같은 거리로 본다
 LEADER_TAG_MM = 500.0          # 관경 기호 블록과 인출선 끝
@@ -1002,7 +1003,7 @@ def _geometry(g, verts, edges):
             x, y, _ = p.points[0 if v == a else -1]
             kind = g.kind[v] if g.kind[v] in ("OUTDOOR", "INDOOR", "UNIT") else "OPEN"
             ends.append({"x": x, "y": y, "handle": p.handle, "kind": kind})
-    return {"pipes": [{"handle": h, "points": [list(v) for v in geo.samples(p.points)]}
+    return {"pipes": [{"handle": h, "layer": p.layer, "points": [list(v) for v in geo.samples(p.points)]}
                       for p in pipes for h in [p.handle, *p.duplicates]],
             "terminals": ends, "candidates": candidates}
 
@@ -1012,7 +1013,6 @@ def build(doc, roles: dict, inp: dict) -> dict:
     insunits = INPUT_UNIT.get(str(inp.get("unit") or "")) or str(doc.header.get("$INSUNITS", 0))
     if not insunits.isascii() or not insunits.isdigit() or len(insunits) > 4:
         insunits = "0"
-    unit_known = int(insunits) in INSUNITS_M
     scale = INSUNITS_M.get(int(insunits), 0.001)
     floor_h = inp.get("floorHeightM")
     if type(floor_h) not in (int, float) or not 0 < floor_h < math.inf:
@@ -1093,7 +1093,8 @@ def build(doc, roles: dict, inp: dict) -> dict:
                         "indoor": sum(g.kind[v] == "INDOOR" for v in verts)})
     items = [_legend_item(s, mm, desc) for s, (mm, desc) in legend.items()]
     for s in systems:
-        _finish_items(s, unit_known, insunits)
+        s["graph"]["mmPerUnit"] = scale * 1000      # 미리보기가 도면 좌표를 mm로 바꾼다
+        _finish_items(s, insunits)
     return {"systems": [{"key": s["key"], "graph": s["graph"], "items": s["items"]} for s in systems], "items": items,
             "schedule": rows, "stats": {"systems": len(systems), "trees": sum("root" in s["graph"] for s in systems),
                       "indoor": [s["indoor"] for s in systems], "isolatedIndoor": isolated,
@@ -1367,12 +1368,24 @@ def _system(g: _Graph, reader: _Reader, seed, verts, edges, legend, marks, scale
         else:
             graph["root"] = root
     graph["nodes"] = nodes_out or [{"targetKey": "odu", "kind": g.kind[seed], "handle": seed_node.handle,
-                                    "layer": seed_node.layer, "x": round(seed_node.at[0], 1), "y": round(seed_node.at[1], 1)}]
+                                    "layer": seed_node.layer, "x": round(seed_node.at[0], 3), "y": round(seed_node.at[1], 3)}]
     graph["segments"] = segments
     if reason:
         graph["holdReason"] = reason
     system.update(graph=graph, reason=reason, indoor=sum(n["kind"] == "INDOOR" for n in nodes_out))
     return system
+
+
+def _path_points(g: _Graph, reader: _Reader, end, path: list) -> list:
+    """구간을 화면에 그릴 선. 시작에서 끝 순서의 도면 좌표이고 입상은 양쪽 배관 사이의 직선이 된다"""
+    points, v = [], end
+    for e in reversed(path):
+        a, b, what = g.edges[e]
+        if what[0] == "pipe":
+            line = [[round(x, 3), round(y, 3)] for x, y in geo.samples(reader.pipes[what[1]].points)]
+            points = (line if v == b else line[::-1]) + points
+        v = g.other(e, v)
+    return points
 
 
 def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h):
@@ -1392,7 +1405,7 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h):
         n = reader.nodes[v[1]]
         return {"targetKey": key, "kind": g.kind[v], "handle": n.handle, "layer": n.layer,
                 **({"kindInferred": True} if v in g.inferred else {}),
-                "x": round(n.at[0], 1), "y": round(n.at[1], 1)}
+                "x": round(n.at[0], 3), "y": round(n.at[1], 3)}
 
     nodes_out = [node_info(odu, "odu")]
     segments, idu_no, depth = [], 0, 0
@@ -1405,7 +1418,8 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h):
         seg_key = f"seg-{len(segments) + 1}"
         m = _measure(g, reader, path, legend, scale, floor_h)
         height = None if base_h is None or m["heightDiffM"] is None else round(base_h + m["heightDiffM"], 3)
-        segments.append({"targetKey": seg_key, "from": parent["targetKey"] if parent else "odu", **m})
+        segments.append({"targetKey": seg_key, "from": parent["targetKey"] if parent else "odu",
+                         "points": _path_points(g, reader, v, path), **m})
         node = {"type": "INDOOR" if g.kind[v] == "INDOOR" else "BRANCH", "segmentKey": seg_key,
                 "pipe": {"real_m": m["lengthM"], "elbows": m["elbowCount"], "liquid_mm": m["liquidMm"], "gas_mm": m["gasMm"]},
                 "height_diff_m": height}
@@ -1450,9 +1464,10 @@ def _assign_keys(systems: list) -> None:
     systems.sort(key=lambda s: s["key"])
 
 
-def _item(target, value, shd_required, hold=None, kind="CAD_VALUE") -> dict:
+def _item(target, value, shd_required, hold=None, kind="CAD_VALUE", evidence=None) -> dict:
+    """evidence: 값을 읽은 도면 객체의 위치. 없으면 근거 없이 저장한다"""
     return {"targetKey": target, "kind": kind, "status": "HELD" if hold else "PENDING", "holdCode": hold,
-            "shdRequired": shd_required, "original": value}
+            "shdRequired": shd_required, "original": value, "evidence": evidence}
 
 
 def _legend_item(symbol: str, mm, description) -> dict:
@@ -1460,35 +1475,46 @@ def _legend_item(symbol: str, mm, description) -> dict:
     return _item(f"legend:{symbol}", value, False, None if mm is not None else "CAD_CONFLICT", kind="LEGEND")
 
 
-def _finish_items(s: dict, unit_known: bool, insunits: str) -> None:
+def _finish_items(s: dict, insunits: str) -> None:
     key, graph = s["key"], s["graph"]
     odu = graph["outdoor"]
+    unit = UNIT_NAME.get(int(insunits))
+    located = {"unit": UNIT_TEXT.get(int(insunits), "unknown")}
+    nodes = {n["targetKey"]: {**located, **{k: n[k] for k in ("handle", "layer", "x", "y")}}
+             for n in graph["nodes"] if n["handle"]}
+    layers = {p["handle"]: p["layer"] for p in graph["pipes"]}
     equip = {"valueType": "EQUIPMENT", "elementKind": "OUTDOOR_UNIT", "tag": odu["tag"], "model": odu["model"], "capacityKw": None}
     if s["reason"]:
-        s["items"] = [_item(f"{key}:odu", equip, True, "CAD_" + s["reason"])]
+        s["items"] = [_item(f"{key}:odu", equip, True, "CAD_" + s["reason"], evidence=nodes.get("odu"))]
         return
-    items = [_item(f"{key}:odu", equip, True, None if odu["model"] else "CAD_UNREADABLE")]
+    items = [_item(f"{key}:odu", equip, True, None if odu["model"] else "CAD_UNREADABLE", evidence=nodes.get("odu"))]
     stack = [graph["root"]]
     while stack:
         n = stack.pop(0)
         if n["type"] == "INDOOR":
             value = {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "tag": n.get("tag"), "model": n.get("model"),
                      "capacityKw": None}
-            items.append(_item(f"{key}:{n['targetKey']}", value, True, None if n.get("model") else "CAD_UNREADABLE"))
+            items.append(_item(f"{key}:{n['targetKey']}", value, True, None if n.get("model") else "CAD_UNREADABLE",
+                               evidence=nodes.get(n["targetKey"])))
         stack += n.get("children", [])
     for seg in graph["segments"]:
         t = f"{key}:{seg['targetKey']}"
         missing_h = "CAD_UNREADABLE" if seg["riserFloors"] is None else "NEEDS_FLOOR_HEIGHT"
+        # 단위를 모르면 계산한 길이를 믿을 수 없다. 고저차는 층고로 계산해 도면 단위와 상관없다
+        length_hold = missing_h if seg["lengthM"] is None else None if unit else "NEEDS_UNIT"
+        at = None
+        if seg["pipes"] and seg["points"]:
+            (x, y), handle = seg["points"][0], seg["pipes"][0]
+            at = {**located, "handle": handle, "layer": layers.get(handle, ""), "x": x, "y": y}
         items.append(_item(f"{t}:length", {"valueType": "SEGMENT_LENGTH", "lengthKind": seg["lengthKind"],
                                            "lengthM": seg["lengthM"], "elbowCount": seg["elbowCount"]},
-                           True, None if seg["lengthM"] is not None else missing_h))
+                           True, length_hold, evidence=at))
         items.append(_item(f"{t}:height", {"valueType": "SEGMENT_HEIGHT", "heightDiffM": seg["heightDiffM"]},
-                           True, None if seg["heightDiffM"] is not None else missing_h))
+                           True, None if seg["heightDiffM"] is not None else missing_h, evidence=at))
         dia = {"valueType": "SEGMENT_DIAMETER", "liquidMm": seg["liquidMm"], "gasMm": seg["gasMm"], "legendSymbol": seg["legendSymbol"]}
         hold = "CAD_CONFLICT" if seg["diameterConflict"] else (
             "CAD_UNREADABLE" if s["reuse"] and (seg["liquidMm"] is None or seg["gasMm"] is None) else None)
-        items.append(_item(f"{t}:diameter", dia, s["reuse"], hold))
-    unit = UNIT_NAME.get(int(insunits)) if unit_known else None
+        items.append(_item(f"{t}:diameter", dia, s["reuse"], hold, evidence=at))
     items.append(_item(f"{key}:unit", {"valueType": "DRAWING_UNIT", "unit": unit, "scale": None}, True,
                        None if unit else "CAD_UNREADABLE"))
     s["items"] = items

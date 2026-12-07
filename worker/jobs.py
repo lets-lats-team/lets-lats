@@ -30,7 +30,7 @@ from .export.shd_tree import build_tree
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s2-attrib1 floor1 s3s4-2 s9-1 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통, 모델 후보 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
+PARSER_VERSION = f"s2-attrib1 floor1 s3s4-3 s9-1 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통, 모델 후보 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
 MODULE_VERSION = "skeleton-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -352,6 +352,7 @@ class Db:
                               suggested and json.dumps(suggested, ensure_ascii=False))):
                 return False
             items = [(None, item) for item in graph["items"]]
+            refs = {}                              # 같은 객체를 근거로 하는 항목(길이, 고저차, 관경)은 근거 행을 함께 쓴다
             with self.conn.cursor() as cur:
                 cur.executemany("""
                     INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples, role, ai_candidates)
@@ -365,12 +366,21 @@ class Db:
                     cur.execute("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (%s, %s, %s, %s)",
                                 (system_id, analysis_id, system["key"], json.dumps(system["graph"], ensure_ascii=False)))
                     items += [(system_id, item) for item in system["items"]]
+                for _, i in items:
+                    if i["evidence"]:
+                        refs.setdefault(json.dumps(i["evidence"], ensure_ascii=False), uuid.uuid4())
+                cur.executemany("""
+                    INSERT INTO source_ref (id, document_id, kind, location_json)
+                    SELECT %s, drawing_id, 'CAD', %s FROM analysis WHERE id = %s""",
+                    [(ref, location, analysis_id) for location, ref in refs.items()])
                 cur.executemany("""
                     INSERT INTO review_item (id, analysis_id, system_graph_id, target_key, kind, status, original_json,
-                                             hold_code, shd_required)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                             hold_code, shd_required, source_ref_ids)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     [(uuid.uuid4(), analysis_id, system_id, i["targetKey"], i["kind"], i["status"],
-                      json.dumps(i["original"], ensure_ascii=False), i["holdCode"], i["shdRequired"]) for system_id, i in items])
+                      json.dumps(i["original"], ensure_ascii=False), i["holdCode"], i["shdRequired"],
+                      json.dumps([str(refs[json.dumps(i["evidence"], ensure_ascii=False)])] if i["evidence"] else []))
+                     for system_id, i in items])
         return True
 
     def fail_analysis(self, analysis_id, attempt, code: str) -> bool:
