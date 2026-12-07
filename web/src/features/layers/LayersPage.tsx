@@ -29,6 +29,8 @@ export function LayersPage() {
   /** 수직 구간 계산 입력(선택). 다시 분석할 때는 A04 input 값으로, 처음이면 도면에서 찾은 층 수로 미리 채운다 */
   const [floorCount, setFloorCount] = useState('');
   const [floorHeight, setFloorHeight] = useState('');
+  /** 도면 단위. ''(자동)이면 A03에 보내지 않고 서버가 읽는다 */
+  const [unit, setUnit] = useState<'' | 'MM' | 'M'>('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   /**
@@ -59,6 +61,7 @@ export function LayersPage() {
     const suggested = a?.suggestedInputs?.floorCount?.value;
     setFloorCount(a?.input.floorCount != null ? String(a.input.floorCount) : suggested != null ? String(suggested) : '');
     setFloorHeight(a?.input.floorHeightM != null ? String(a.input.floorHeightM) : '');
+    setUnit(a?.input.unit === 'MM' || a?.input.unit === 'M' ? a.input.unit : '');
   }, [a?.analysisId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 휴지통에서 되돌리거나 여기서 지우면 역할을 맞춘다: 지운 레이어는 해당 없음, 되돌린 레이어는 처음 값
@@ -190,7 +193,7 @@ export function LayersPage() {
     try {
       // 역할 확정 · 수정은 항상 새 분석 (A03 + layerRoles). 이전 분석은 덮어쓰지 않음.
       // A04 input(범위 · 단위 · 축척 · 배관 방식 · 배관 잇기 지정)은 그대로 다시 보낸다
-      const r = await api.startAnalysis(projectId, reanalysisBody(a, p, { layerRoles: roles, floorCount: count.value ?? null, floorHeightM: height.value ?? null }));
+      const r = await api.startAnalysis(projectId, reanalysisBody(a, p, { layerRoles: roles, floorCount: count.value ?? null, floorHeightM: height.value ?? null, unit: unit || null }));
       setConfirm(false);
       await qc.invalidateQueries({ queryKey: qk.project(projectId) });
       await qc.invalidateQueries({ queryKey: qk.projects });
@@ -226,8 +229,8 @@ export function LayersPage() {
         : aiOn && <Info kind="warn">표시할 AI 후보가 없습니다. 역할을 직접 지정해 주세요.</Info>}
       {err != null && <ErrorBox error={err} />}
       <div className="card pad20 stack14">
-        <b>층 수와 층고 <span className="mut12">선택 · 수직 구간 계산용</span></b>
-        <div className="grid2 g12">
+        <b>층 수 · 층고 · 도면 단위 <span className="mut12">선택 · 수직 구간과 길이 계산용</span></b>
+        <div className="grid3 g12">
           <div className="stack14" style={{ gap: 6 }}>
             <label className="f">층 수
               <input type="number" inputMode="numeric" min={1} step={1} value={floorCount} placeholder="예: 3"
@@ -249,6 +252,16 @@ export function LayersPage() {
             </label>
             {height.error && <small id="floor-height-error" role="alert" style={{ color: 'var(--err)', fontSize: 12 }}>{height.error}</small>}
             {!floorHeight.trim() && <div className="mut12" role="note">도면에 층고가 없어 직접 입력합니다. 비우면 수직 구간은 보류됩니다.</div>}
+          </div>
+          <div className="stack14" style={{ gap: 6 }}>
+            <label className="f">도면 단위
+              <select value={unit} onChange={(e) => setUnit(e.target.value as '' | 'MM' | 'M')}>
+                <option value="">자동 (도면에서 읽음)</option>
+                <option value="MM">mm</option>
+                <option value="M">m</option>
+              </select>
+            </label>
+            <div className="mut12">단위가 적혀 있지 않은 도면이면 mm나 m를 골라 주세요.</div>
           </div>
         </div>
         {!floorError && count.value == null && height.value != null

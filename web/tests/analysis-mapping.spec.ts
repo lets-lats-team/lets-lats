@@ -54,7 +54,7 @@ test('A04 검토 단계: 계통 · 노드 · 구간 길이 행으로 바꾼다',
   });
   expect(a.stage).toBe('SYSTEM_REVIEW');
   expect(a.layerRolesApplied).toBe(true);
-  expect(a.systems).toEqual([{ systemId: 'OAC-5-1', name: 'OAC-5-1', segmentCount: 1, indoorCount: 2 }]);
+  expect(a.systems).toEqual([{ systemId: 'OAC-5-1', name: 'OAC-5-1', segmentCount: 1, indoorCount: 2, shdRequiredUnconfirmedCount: expect.any(Number) }]);
   expect(a.nodes.map((n) => [n.id, n.kind])).toEqual([['ou-1', 'OU'], ['br-1', 'BRANCH']]);
   expect(a.reviewItems).toHaveLength(1);
   expect(a.reviewItems[0]).toMatchObject({

@@ -12,7 +12,7 @@ import { ThemeToggle } from './ThemeToggle';
 import { TrashButton } from '../features/projects/TrashBin';
 
 const RAIL: { v: View; icon: string; tag?: string }[] = [
-  { v: 'projects', icon: 'i-list' }, { v: 'register', icon: 'i-up' }, { v: 'layers', icon: 'i-layers' }, { v: 'review', icon: 'i-branch' },
+  { v: 'projects', icon: 'i-list' }, { v: 'register', icon: 'i-up' }, { v: 'layers', icon: 'i-layers' }, { v: 'review', icon: 'i-branch' }, { v: 'values', icon: 'i-check' },
   { v: 'table', icon: 'i-table' }, { v: 'summary', icon: 'i-shield' }, { v: 'compare', icon: 'i-cols', tag: 'P2' }, { v: 'exports', icon: 'i-send' },
 ];
 
@@ -124,7 +124,7 @@ export function Shell({ view, children, loadProject = true }: { view: View; chil
 
 /** 980px 이하: 왼쪽 레일 대신 하단 내비게이션 (목록 · 등록 · 도면 · 표 · 더보기) */
 function BottomNav({ view, projectId }: { view: View; projectId: string | null }) {
-  const more: View[] = ['layers', 'summary', 'compare', 'exports'];
+  const more: View[] = ['layers', 'values', 'summary', 'compare', 'exports'];
   const href = (v: View) => `#${v}${projectId ? `?p=${projectId}` : ''}`;
   const items: { v: View; icon: string; label: string }[] = [
     { v: 'projects', icon: 'i-list', label: '목록' }, { v: 'register', icon: 'i-up', label: '등록' },

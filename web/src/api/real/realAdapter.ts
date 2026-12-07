@@ -2,11 +2,12 @@ import type { ApiAdapter } from '../adapter';
 import {
   ApiError, HTTP_GUIDE, type Analysis, type AppEvent, type CreateExportBody, type CreateProjectBody,
   type ExportJob, type LatsCheckBody, type Project, type RegisterDocumentBody, type ReviewPatchBody,
-  type StartAnalysisBody, type Topology, type UploadRequestBody, type UploadTicket,
+  type StartAnalysisBody, type Topology, type CatalogModel, type ReviewSaved, type UploadRequestBody, type UploadTicket,
 } from '../contracts';
 import type { components } from '../generated/openapi';
-import { fromAnalysisView } from './analysisMapping';
+import { loadAnalysis, shdExportBody } from './loadAnalysis';
 import { a03Body } from '../../lib/reanalysis';
+import { toReviewChanges } from '../../lib/reviewChanges';
 import { drawingApi } from '../drawing';
 import { fromDetail, fromSummary } from './projectMapping';
 import { PUBLIC_AUTH_PATHS, readCookie, setAccount, useSession } from '../session';
@@ -127,14 +128,25 @@ export class RealApiAdapter implements ApiAdapter {
     }
   }
   /** A04 응답은 화면 타입과 모양이 달라(레이어 entityCounts · textSamples 등) 바꿔서 넘긴다 */
-  async getAnalysis(analysisId: string, signal?: AbortSignal): Promise<Analysis> {
-    return fromAnalysisView(await http<components['schemas']['AnalysisView']>('GET', `/api/analyses/${analysisId}`, undefined, signal));
+  /**
+   * A04. systemKey가 없으면 서버는 계통의 검토 항목을 주지 않으므로, 계통이 있으면 첫 계통(또는 고른 계통)으로 다시 부르고
+   * nextCursor가 있으면 끝까지 이어 받는다(쪽당 200개). 미리보기 · 계통 · 레이어는 첫 쪽 값을 쓴다
+   */
+  async getAnalysis(analysisId: string, signal?: AbortSignal, systemKey?: string | null): Promise<Analysis> {
+    return loadAnalysis((path) => http<components['schemas']['AnalysisView']>('GET', path, undefined, signal), analysisId, systemKey);
   }
-  saveReviews(analysisId: string, body: ReviewPatchBody) {
-    return http<Analysis>('PATCH', `/api/analyses/${analysisId}/reviews`, body);
+  /** A05. 화면 동작을 계약의 변경(값 전체 · reason 필수)으로 바꿔 보낸다. 응답은 새 reviewVersion뿐 */
+  saveReviews(analysisId: string, body: ReviewPatchBody, current?: Analysis) {
+    return http<ReviewSaved>('PATCH', `/api/analyses/${analysisId}/reviews`, { reviewVersion: body.reviewVersion, items: toReviewChanges(body.items, current) });
   }
+  /** A06. 계약은 systemKey로 받고, 시연에서는 SHD만 보낸다 */
   createExport(analysisId: string, body: CreateExportBody) {
-    return http<{ exportId: string }>('POST', `/api/analyses/${analysisId}/exports`, body);
+    return http<{ exportId: string }>('POST', `/api/analyses/${analysisId}/exports`, shdExportBody(body));
+  }
+  /** 전체 장비 모델(초안 API, PR 13). 배열이나 { items } 모두 받는다 */
+  async listModels(): Promise<CatalogModel[]> {
+    const r = await http<CatalogModel[] | { items?: CatalogModel[]; models?: CatalogModel[] }>('GET', '/api/catalog/models');
+    return (Array.isArray(r) ? r : r.items ?? r.models ?? []).filter((m) => m && m.model);
   }
   getExport(exportId: string, signal?: AbortSignal) {
     return http<ExportJob>('GET', `/api/exports/${exportId}`, undefined, signal);

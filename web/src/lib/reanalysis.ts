@@ -11,6 +11,8 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
   layerRoles?: Record<string, LayerRole>;
   floorCount?: number | null;
   floorHeightM?: number | null;
+  /** 도면 단위 MM · M. null이면 보내지 않는다(자동) */
+  unit?: string | null;
   topologyHints?: TopologyHints | null;
 }): StartAnalysisBody {
   const i = a.input;
@@ -21,7 +23,7 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
     drawingId: i.drawingId ?? p.drawing!.documentId,
     documentIds: i.documentIds?.length ? i.documentIds : p.documents.map((d) => d.documentId),
     scope: i.scope ?? undefined,
-    unit: i.unit ?? undefined,
+    unit: pick(change.unit, i.unit),
     scale: i.scale ?? undefined,
     pipingMode: i.pipingMode ?? undefined,
     floorCount: pick(change.floorCount, i.floorCount),

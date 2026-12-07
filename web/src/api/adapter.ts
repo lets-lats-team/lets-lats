@@ -1,5 +1,5 @@
 import type {
-  Analysis, AppEvent, Topology, CreateExportBody, CreateProjectBody, ExportJob, LatsCheckBody, Project,
+  Analysis, AppEvent, CatalogModel, ReviewSaved, Topology, CreateExportBody, CreateProjectBody, ExportJob, LatsCheckBody, Project,
   DocumentCreated, RegisterDocumentBody, ReviewPatchBody, StartAnalysisBody, UploadRequestBody, UploadTicket,
 } from './contracts';
 import { MockApiAdapter } from './mock/mockAdapter';
@@ -33,11 +33,18 @@ export interface ApiAdapter {
   /** A03 */
   startAnalysis(projectId: string, body: StartAnalysisBody): Promise<{ analysisId: string }>;
   /** A04 */
-  getAnalysis(analysisId: string, signal?: AbortSignal): Promise<Analysis>;
+  /**
+   * A04. systemKey를 주면 그 계통의 검토 항목과 미리보기를 모든 쪽(cursor)까지 불러온다.
+   * 없으면 첫 계통을 고른다. 고른 계통은 Analysis.systemKey로 돌려준다
+   */
+  getAnalysis(analysisId: string, signal?: AbortSignal, systemKey?: string | null): Promise<Analysis>;
+  /** 전체 장비 모델 목록(GET /api/catalog/models, 초안 계약) */
+  listModels(): Promise<CatalogModel[]>;
   /** 배관 잇기용 배관 묶음과 열린 끝(GET /api/analyses/{id}/topology, 초안). 서버가 아직 주지 않으면 null */
   getTopology(analysisId: string, signal?: AbortSignal): Promise<Topology | null>;
   /** A05 — 버전 충돌이면 ApiError(409, details.latest) */
-  saveReviews(analysisId: string, body: ReviewPatchBody): Promise<Analysis>;
+  /** A05. 응답은 새 reviewVersion뿐이라 저장 뒤 A04를 다시 불러온다. current는 계약 모양으로 바꿀 때 쓰는 지금 분석 */
+  saveReviews(analysisId: string, body: ReviewPatchBody, current?: Analysis): Promise<ReviewSaved>;
   /** A06 — SHD/SHDX 필수 항목 미확정이면 ApiError(422, details.missing) */
   createExport(analysisId: string, body: CreateExportBody): Promise<{ exportId: string }>;
   /** A07 */

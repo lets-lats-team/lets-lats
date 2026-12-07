@@ -1,0 +1,277 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../../api/adapter';
+import { ApiError, type Analysis, type CatalogModel, type ReviewAction, type ReviewValue, type ValueItem } from '../../api/contracts';
+import { Badge, Info, Modal } from '../../components/ui';
+import { BusyLabel } from '../../components/Loading';
+import { Guide } from '../../components/Shell';
+import { useSaveReviews } from '../../hooks/queries';
+import { useSession } from '../../api/session';
+import { currentSystem, shdBlockers } from '../../lib/system';
+import { holdText } from '../../lib/triage';
+import { useUi } from '../../store/uiStore';
+import { useReviewReady } from '../review/ReviewPage';
+import { SystemSelect } from '../review/SystemSelect';
+
+type Of<T extends ReviewValue['valueType']> = Extract<ReviewValue, { valueType: T }>;
+const valueOf = <T extends ReviewValue['valueType']>(v: ValueItem) => (v.adopted ?? v.original) as Of<T>;
+
+/**
+ * SHD 값 확인: 구간 길이 말고 SHD에 필요한 값(도면 단위 · 장비 모델 · 고저차 · 관경)을 확인하고 확정한다.
+ * 고른 계통(계통 · 도면과 같다)의 항목과 계통에 속하지 않은 항목(도면 단위)을 보인다.
+ * 장비 모델 후보는 먼저 보여 주기만 하고 자동으로 확정하지 않는다. 담당자가 고르고 [확정]을 눌러야 한다.
+ */
+export function ValuesPage() {
+  const { a, block } = useReviewReady();
+  if (block || !a) return <section className="view"><Guide view="values" />{block}</section>;
+  return <Values a={a} />;
+}
+
+function Values({ a }: { a: Analysis }) {
+  const notify = useUi((s) => s.notify);
+  const actor = useSession((s) => s.account?.displayName) ?? '담당자';
+  const save = useSaveReviews(a.analysisId, a);
+  const [only, setOnly] = useState(true);
+  const items = a.valueItems ?? [];
+  const show = (v: ValueItem) => !only || v.status !== 'CONFIRMED';
+  const unit = items.filter((v) => v.valueType === 'DRAWING_UNIT');
+  const equip = items.filter((v) => v.valueType === 'EQUIPMENT');
+  const height = items.filter((v) => v.valueType === 'SEGMENT_HEIGHT');
+  const dia = items.filter((v) => v.valueType === 'SEGMENT_DIAMETER');
+  const left = shdBlockers(a);
+  const rowName = useMemo(() => {
+    const nodes = Object.fromEntries(a.nodes.map((n) => [n.id, n.label]));
+    return Object.fromEntries(a.reviewItems.map((r) => [r.elementId ?? r.itemId, `${r.itemId} · ${nodes[r.from] ?? r.from} → ${nodes[r.to] ?? r.to}`]));
+  }, [a]);
+
+  const submit = async (ops: ReviewAction[], what: string) => {
+    try {
+      const next = await save.mutateAsync({ reviewVersion: a.reviewVersion, items: ops, actor });
+      notify(`${what} · 검토 v${next.reviewVersion}`);
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) notify('다른 곳에서 먼저 고쳤습니다. 최신 값을 다시 불러왔으니 확인하고 다시 저장해 주세요.');
+      else notify(e instanceof Error ? e.message : '저장하지 못했습니다');
+      return false;
+    }
+  };
+  const busy = save.isPending;
+
+  return (
+    <section className="view shdv">
+      <Guide view="values" />
+      <div className="vh">
+        <div>
+          <h1>SHD 값 확인</h1>
+          <p>계통 {currentSystem(a)?.name ?? '—'} · 구간 길이 말고 SHD에 필요한 값(도면 단위 · 장비 모델 · 고저차 · 관경)을 확인합니다.</p>
+        </div>
+        <span className="sp" />
+        <SystemSelect a={a} />
+      </div>
+      <Info kind={left ? 'warn' : 'ok'}>
+        {left ? <>이 계통에서 확정하지 않은 SHD 필수 항목이 <b className="num">{left}</b>개 남았습니다. 0이 되면 SHD를 만들 수 있습니다.</> : <>이 계통의 SHD 필수 항목을 모두 확정했습니다.</>}
+      </Info>
+      <label className="row mut13 vals-only"><input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> 확정하지 않은 항목만 보기</label>
+      {!items.length && <Info>이 계통에는 확인할 값 항목이 없습니다.</Info>}
+
+      {unit.filter(show).length > 0 && (
+        <div className="card pad20 vals-sec">
+          <h2>도면 단위</h2>
+          {unit.filter(show).map((v) => <UnitRow key={v.itemId} v={v} busy={busy} submit={submit} />)}
+        </div>
+      )}
+      {equip.filter(show).length > 0 && (
+        <EquipmentSection items={equip.filter(show)} all={equip} busy={busy} submit={submit} />
+      )}
+      {height.filter(show).length > 0 && (
+        <div className="card pad20 vals-sec">
+          <h2>고저차 <span className="mut12">구간 양 끝의 높이 차이(m). 실외기가 위면 양수</span></h2>
+          {height.filter(show).map((v) => <NumberRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? v.elementId ?? v.itemId} unitLabel="m" busy={busy} submit={submit} />)}
+        </div>
+      )}
+      {dia.filter(show).length > 0 && (
+        <div className="card pad20 vals-sec">
+          <h2>관경 <span className="mut12">기존 배관을 다시 쓸 때만 SHD 필수</span></h2>
+          {dia.filter(show).map((v) => <DiameterRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? v.elementId ?? v.itemId} busy={busy} submit={submit} />)}
+        </div>
+      )}
+    </section>
+  );
+}
+
+type Submit = (ops: ReviewAction[], what: string) => Promise<boolean>;
+
+/** 상태 배지와 보류 이유 */
+function State({ v }: { v: ValueItem }) {
+  return (
+    <span className="vals-state">
+      <Badge s={v.status} />
+      {v.shdRequired && <span className="vals-req">SHD 필수</span>}
+      {v.status !== 'CONFIRMED' && v.holdCode && <span className="mut12">{holdText(v.holdCode, v.holdReason)}</span>}
+    </span>
+  );
+}
+
+function HoldButton({ v, busy, submit }: { v: ValueItem; busy: boolean; submit: Submit }) {
+  if (v.status === 'HELD') return null;
+  return <button type="button" className="btn b-ghost sm" disabled={busy} onClick={() => submit([{ itemId: v.itemId, action: 'HOLD', reason: '현장 확인 필요' }], '보류')}>보류</button>;
+}
+
+function UnitRow({ v, busy, submit }: { v: ValueItem; busy: boolean; submit: Submit }) {
+  const cur = valueOf<'DRAWING_UNIT'>(v);
+  const [unit, setUnit] = useState(cur.unit ?? '');
+  useEffect(() => setUnit(cur.unit ?? ''), [cur.unit]);
+  const changed = unit !== (cur.unit ?? '');
+  return (
+    <div className="vals-row">
+      <span className="vals-name"><b>도면 단위</b><span className="mut12">도면에서 읽은 값: {(v.original as Of<'DRAWING_UNIT'>).unit === 'M' ? 'm' : (v.original as Of<'DRAWING_UNIT'>).unit === 'MM' ? 'mm' : '모름'}{cur.scale ? ` · 축척 1/${cur.scale}` : ''}</span></span>
+      <State v={v} />
+      <select value={unit} onChange={(e) => setUnit(e.target.value)} aria-label="도면 단위">
+        <option value="" disabled>고르세요</option>
+        <option value="MM">mm</option>
+        <option value="M">m</option>
+      </select>
+      <button type="button" className="btn b-pri sm" disabled={busy || !unit || (v.status === 'CONFIRMED' && !changed)}
+        onClick={() => submit([{ itemId: v.itemId, action: 'CONFIRM', reason: changed ? '도면 단위 지정' : '확인', ...(changed || !v.adopted ? { full: { valueType: 'DRAWING_UNIT', unit: unit as 'MM' | 'M', scale: cur.scale ?? null } } : {}) }], '도면 단위 확정')}>확정</button>
+      <HoldButton v={v} busy={busy} submit={submit} />
+    </div>
+  );
+}
+
+/** 숫자 하나(고저차 m) */
+function NumberRow({ v, label, unitLabel, busy, submit }: { v: ValueItem; label: string; unitLabel: string; busy: boolean; submit: Submit }) {
+  const cur = valueOf<'SEGMENT_HEIGHT'>(v).heightDiffM;
+  const [s, setS] = useState(cur != null ? String(cur) : '');
+  useEffect(() => setS(cur != null ? String(cur) : ''), [cur]);
+  const n = s.trim() === '' ? null : Number(s);
+  const ok = n != null && Number.isFinite(n);
+  return (
+    <div className="vals-row">
+      <span className="vals-name"><b className="num">{label}</b><span className="mut12">도면에서 읽은 값: {(v.original as Of<'SEGMENT_HEIGHT'>).heightDiffM ?? '없음'}</span></span>
+      <State v={v} />
+      <label className="vals-num"><input type="text" inputMode="decimal" value={s} placeholder="예: 3.6" aria-label={`${label} 고저차`} onChange={(e) => setS(e.target.value)} /><span>{unitLabel}</span></label>
+      <button type="button" className="btn b-pri sm" disabled={busy || !ok}
+        onClick={() => submit([{ itemId: v.itemId, action: 'CONFIRM', reason: n !== cur ? '고저차 입력' : '확인', full: { valueType: 'SEGMENT_HEIGHT', heightDiffM: n } }], '고저차 확정')}>확정</button>
+      <HoldButton v={v} busy={busy} submit={submit} />
+    </div>
+  );
+}
+
+function DiameterRow({ v, label, busy, submit }: { v: ValueItem; label: string; busy: boolean; submit: Submit }) {
+  const cur = valueOf<'SEGMENT_DIAMETER'>(v);
+  const [g, setG] = useState(cur.gasMm != null ? String(cur.gasMm) : '');
+  const [l, setL] = useState(cur.liquidMm != null ? String(cur.liquidMm) : '');
+  const num = (x: string) => (x.trim() === '' ? null : Number(x));
+  const ok = [num(g), num(l)].every((x) => x == null || Number.isFinite(x)) && (num(g) != null || num(l) != null);
+  const changed = num(g) !== (cur.gasMm ?? null) || num(l) !== (cur.liquidMm ?? null);
+  return (
+    <div className="vals-row">
+      <span className="vals-name"><b className="num">{label}</b><span className="mut12">도면에서 읽은 값: Ø{(v.original as Of<'SEGMENT_DIAMETER'>).gasMm ?? '?'}/{(v.original as Of<'SEGMENT_DIAMETER'>).liquidMm ?? '?'}</span></span>
+      <State v={v} />
+      <label className="vals-num"><span>가스</span><input type="text" inputMode="decimal" value={g} aria-label={`${label} 가스관`} onChange={(e) => setG(e.target.value)} /></label>
+      <label className="vals-num"><span>액</span><input type="text" inputMode="decimal" value={l} aria-label={`${label} 액관`} onChange={(e) => setL(e.target.value)} /><span>mm</span></label>
+      <button type="button" className="btn b-pri sm" disabled={busy || !ok}
+        onClick={() => submit([{ itemId: v.itemId, action: 'CONFIRM', reason: changed ? '관경 수정' : '확인', ...(changed ? { full: { valueType: 'SEGMENT_DIAMETER', gasMm: num(g), liquidMm: num(l), legendSymbol: cur.legendSymbol ?? null } } : {}) }], '관경 확정')}>확정</button>
+      <HoldButton v={v} busy={busy} submit={submit} />
+    </div>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = { OUTDOOR_UNIT: '실외기', INDOOR_UNIT: '실내기' };
+
+/**
+ * 장비 모델: 도면의 다른 회사 모델을 LG 모델로 바꾼다. 후보를 먼저 보이고, 원하는 것이 없으면 전체 목록에서 고른다.
+ * 고른 모델은 [확정]이나 [고른 n개 확정]을 눌러야 저장된다(자동 확정 없음)
+ */
+function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; all: ValueItem[]; busy: boolean; submit: Submit }) {
+  /** itemId → 고른 모델(아직 저장 전) */
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const [catalogFor, setCatalogFor] = useState<ValueItem | null>(null);
+  const pick = (v: ValueItem, model: string) => setPicked((p) => ({ ...p, [v.itemId]: model }));
+  const ops = (vs: ValueItem[]): ReviewAction[] => vs.map((v) => {
+    const cur = valueOf<'EQUIPMENT'>(v);
+    const model = picked[v.itemId] ?? cur.model ?? null;
+    const changed = model !== (v.original as Of<'EQUIPMENT'>).model;
+    const kw = v.modelCandidates.find((c) => c.model === model)?.coolingKw ?? cur.capacityKw ?? null;
+    return { itemId: v.itemId, action: 'CONFIRM', reason: changed ? 'LG 모델로 변경' : '확인', full: { valueType: 'EQUIPMENT', elementKind: cur.elementKind, model, capacityKw: kw, tag: cur.tag ?? null } };
+  });
+  const pending = items.filter((v) => picked[v.itemId] && v.status !== 'CONFIRMED');
+  const confirm = async (vs: ValueItem[], what: string) => {
+    if (await submit(ops(vs), what)) setPicked((p) => Object.fromEntries(Object.entries(p).filter(([k]) => !vs.some((v) => v.itemId === k))));
+  };
+  /** 같은 도면 모델(다른 회사 모델)의 다른 장비에도 같은 LG 모델을 고른다(확정은 따로) */
+  const pickSame = (v: ValueItem, model: string) => {
+    const src = (v.original as Of<'EQUIPMENT'>).model;
+    setPicked((p) => ({ ...p, ...Object.fromEntries(all.filter((x) => x.status !== 'CONFIRMED' && (x.original as Of<'EQUIPMENT'>).model === src).map((x) => [x.itemId, model])) }));
+  };
+
+  return (
+    <div className="card pad20 vals-sec">
+      <div className="row">
+        <h2>장비 모델 <span className="mut12">도면의 모델을 LG 모델로 바꿉니다. 후보는 고르기만 하고, 확정은 직접 누릅니다</span></h2>
+        <span className="sp" />
+        <button type="button" className="btn b-pri sm" disabled={busy || !pending.length} onClick={() => confirm(pending, `장비 ${pending.length}개 확정`)}>
+          {busy ? <BusyLabel>저장 중</BusyLabel> : `고른 ${pending.length}개 확정`}
+        </button>
+      </div>
+      {items.map((v) => {
+        const cur = valueOf<'EQUIPMENT'>(v);
+        const orig = v.original as Of<'EQUIPMENT'>;
+        const chosen = picked[v.itemId] ?? (v.adopted ? cur.model : null);
+        const same = all.filter((x) => x.status !== 'CONFIRMED' && (x.original as Of<'EQUIPMENT'>).model === orig.model).length;
+        return (
+          <div key={v.itemId} className="vals-row vals-eq">
+            <span className="vals-name">
+              <b>{orig.tag ?? v.elementId ?? v.itemId}</b>
+              <span className="mut12">{KIND_LABEL[orig.elementKind] ?? orig.elementKind} · 도면 모델 {orig.model ?? '없음'}{orig.capacityKw != null ? ` · ${orig.capacityKw} kW` : ''}</span>
+            </span>
+            <State v={v} />
+            <span className="vals-cands" role="group" aria-label={`${orig.tag ?? v.itemId} 모델 후보`}>
+              {v.modelCandidates.map((c) => (
+                <button key={c.model} type="button" className="chip" aria-pressed={chosen === c.model} onClick={() => pick(v, c.model)}
+                  title={[c.name, c.coolingKw != null ? `${c.coolingKw} kW` : '', c.reason === 'SAME_CAPACITY' ? '같은 용량' : c.reason ?? ''].filter(Boolean).join(' · ')}>
+                  {c.model}{c.name ? <small> {c.name}</small> : null}
+                </button>
+              ))}
+              {chosen && !v.modelCandidates.some((c) => c.model === chosen) && <span className="chip" aria-pressed="true">{chosen}</span>}
+              <button type="button" className="btn b-ghost sm" onClick={() => setCatalogFor(v)}>전체 목록</button>
+            </span>
+            <span className="vals-act">
+              {picked[v.itemId] && same > 1 && <button type="button" className="btn b-ghost sm" onClick={() => pickSame(v, picked[v.itemId])}>같은 모델 {same}대에 고르기</button>}
+              <button type="button" className="btn b-pri sm" disabled={busy || !chosen} onClick={() => confirm([v], `${orig.tag ?? '장비'} 확정`)}>확정</button>
+              <HoldButton v={v} busy={busy} submit={submit} />
+            </span>
+          </div>
+        );
+      })}
+      <CatalogPicker item={catalogFor} onClose={() => setCatalogFor(null)} onPick={(m) => { if (catalogFor) pick(catalogFor, m); setCatalogFor(null); }} />
+    </div>
+  );
+}
+
+/** 전체 모델 목록에서 고르기(GET /api/catalog/models). 같은 종류(실내기 · 실외기)를 먼저 보이고 검색한다 */
+function CatalogPicker({ item, onClose, onPick }: { item: ValueItem | null; onClose: () => void; onPick: (model: string) => void }) {
+  const q = useQuery({ queryKey: ['catalog-models'], queryFn: () => api.listModels(), enabled: !!item, staleTime: 10 * 60_000 });
+  const [text, setText] = useState('');
+  useEffect(() => setText(''), [item]);
+  if (!item) return null;
+  const kind = (item.original as Of<'EQUIPMENT'>).elementKind;
+  const list: CatalogModel[] = (q.data ?? [])
+    .filter((m) => !m.kind || m.kind === kind)
+    .filter((m) => !text.trim() || `${m.model} ${m.name ?? ''} ${m.coolingKw ?? ''}`.toLowerCase().includes(text.trim().toLowerCase()));
+  return (
+    <Modal open onClose={onClose} label="모델 목록">
+      <h2>LG 모델 고르기 <span className="mut12">{KIND_LABEL[kind] ?? kind}</span></h2>
+      <input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="모델명 · 이름 · 용량 검색" aria-label="모델 검색" />
+      {q.isLoading ? <p className="mut13">목록을 불러오는 중입니다.</p>
+        : q.error ? <p className="info err">모델 목록을 불러오지 못했습니다. {(q.error as Error).message}</p>
+          : <ul className="vals-catalog">
+            {list.map((m) => (
+              <li key={m.model}><button type="button" onClick={() => onPick(m.model)}><b>{m.model}</b><span className="mut12">{m.name ?? ''}{m.coolingKw != null ? ` · ${m.coolingKw} kW` : ''}</span></button></li>
+            ))}
+            {!list.length && <li className="mut13">맞는 모델이 없습니다.</li>}
+          </ul>}
+      <div className="mact"><button className="btn b-ghost sm" onClick={onClose}>닫기</button></div>
+    </Modal>
+  );
+}

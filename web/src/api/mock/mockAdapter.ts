@@ -5,10 +5,11 @@ import {
   ApiError, LAYER_ROLE_LABEL, type Analysis, type AnalysisErrorCode, type AppEvent, type CreateExportBody, type CreateProjectBody,
   type DocumentCreated, type DocumentMeta, type ExportJob, type LatsCheckBody, type LayerAiCandidate, type LayerRole, type MissingRequiredItem, type Project,
   type RegisterDocumentBody, type ReviewItem, type ReviewPatchBody, type StartAnalysisBody, type UploadRequestBody,
-  type UploadTicket, type AnalysisScope, type Topology, type TopologyHints,
+  type UploadTicket, type AnalysisScope, type Topology, type TopologyHints, type ValueItem, type CatalogModel, type ReviewSaved,
 } from '../contracts';
 import { BIG_DRAWING, buildPlan, SAMPLE_DRAWING } from './data';
 import { brokenTopology, completeTopology } from './topology';
+import { defaultValues, MOCK_MODELS, secondSystem, unitItem } from './reviewValues';
 
 /** 배관 잇기 Mock: 이 도면들은 계통이 이미 다 이어져 있고, 그 밖의 도면(A동 등)은 끊긴 배관 묶음이 나온다 */
 const COMPLETE_DRAWINGS = [SAMPLE_DRAWING, '산학협력관_3F_C.dwg'];
@@ -49,6 +50,12 @@ interface StoredAnalysis {
   startedAt: number;
   /** REVIEW 이후 검토 결과 (A05로 갱신) */
   items: ReviewItem[] | null;
+  /** 두 번째 계통(SYS-2)의 검토 결과. A동 도면만 */
+  items2?: ReviewItem[] | null;
+  /** 길이 말고 다른 값 항목(장비 · 고저차 · 관경 · 도면 단위). 처음 검토 때 만들고 A05로 갱신 */
+  values?: ValueItem[] | null;
+  /** 예시 "완료" 작업: 값 항목도 확정된 채로 시작 */
+  valuesConfirmed?: boolean;
   reviewVersion: number;
 }
 interface StoredExport extends Omit<ExportJob, 'state' | 'sha256'> { startedAt: number; sha: string }
@@ -114,6 +121,7 @@ function seedDb(): DB {
     history: [...i.history, { who: '김현장', what: '확정 · v4', at: '2일 전' }],
   }));
   done.reviewVersion = 4;
+  done.valuesConfirmed = true;
   db.exports.ex_p_done = {
     exportId: 'ex_p_done', analysisId: done.analysisId, systemId: 'SYS-1', format: 'SHD', reviewVersion: 4, targetVersion: '1.9.14.0',
     downloadUrl: null, latsCheck: { status: 'UNVERIFIED' }, isDemo: true, createdAt: iso(2 * 864e5), startedAt: now - 2 * 864e5, sha: hex('ex_p_done'),
@@ -131,7 +139,24 @@ function load(): DB {
 const save = (db: DB) => store().set(db);
 const latency = () => sleep(120 + Math.random() * 180);
 
-function materialize(sa: StoredAnalysis): Analysis {
+/** 계통별 구간 행 · 노드. A동 도면은 계통이 둘(SYS-1, SYS-2), 그 밖은 하나 */
+function systemsOf(sa: StoredAnalysis, plan: ReturnType<typeof buildPlan>) {
+  const one = { key: 'SYS-1', name: plan.systemName, nodes: plan.nodes, items: sa.items ?? plan.items };
+  if (sa.drawingName !== BIG_DRAWING) return [one];
+  const b = secondSystem();
+  return [one, { key: 'SYS-2', name: b.name, nodes: b.nodes, items: sa.items2 ?? b.items }];
+}
+/** 값 항목 전부(계통 모두 + 도면 단위). 저장한 것이 있으면 그것 */
+function valuesOf(sa: StoredAnalysis, systems: ReturnType<typeof systemsOf>): ValueItem[] {
+  if (sa.values) return sa.values;
+  const confirmed = !!sa.valuesConfirmed;
+  return [unitItem(sa.unit, confirmed), ...systems.flatMap((s) => defaultValues(s.key, s.nodes, s.items, confirmed))];
+}
+const unconfirmed = (rows: ReviewItem[], values: ValueItem[], key: string) =>
+  rows.filter((i) => i.shdRequired && i.status !== 'CONFIRMED').length
+  + values.filter((v) => (v.systemKey === key || v.systemKey === null) && v.shdRequired && v.status !== 'CONFIRMED').length;
+
+function materialize(sa: StoredAnalysis, systemKey?: string | null): Analysis {
   const el = Date.now() - sa.startedAt;
   const plan = buildPlan(sa.drawingName, sa.drawingSize, sa.layerRoles ?? undefined);
   const base: Analysis = {
@@ -140,7 +165,7 @@ function materialize(sa: StoredAnalysis): Analysis {
     compareVersion: sa.reviewVersion, reference: null, isDemo: true,
     input: {
       floorCount: sa.floorCount ?? null, floorHeightM: sa.floorHeightM ?? null,
-      drawingId: sa.drawingId, documentIds: sa.documentIds ?? [], scope: sa.scope ?? { building: null, floors: [] }, unit: sa.unit ?? 'MM', scale: sa.scale ?? 100,
+      drawingId: sa.drawingId, documentIds: sa.documentIds ?? [], scope: sa.scope ?? { building: null, floors: [] }, unit: sa.unit ?? null, scale: sa.scale ?? 100,
       pipingMode: sa.pipingMode ?? 'NEW_ROUTE', layerRoles: sa.layerRoles && Object.keys(sa.layerRoles).length ? sa.layerRoles : null, topologyHints: sa.topologyHints ?? null,
     },
     // Mock 제안: 서버처럼 도면 글자에서 찾은 층 표기를 지하 · 지상 · 옥상 순서로 잇고 지상 층만 센다
@@ -155,10 +180,19 @@ function materialize(sa: StoredAnalysis): Analysis {
   if (!plan.layers.some((l) => l.name === 'M-REF-PIPE' && l.role === 'REFRIGERANT_PIPE')) {
     return { ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers };
   }
-  const items = sa.items ?? plan.items;
+  // 실제 서버처럼 고른 계통(없거나 모르는 값이면 첫 계통)의 행 · 노드 · 값 항목만 준다. 계통 요약은 모두
+  const all = systemsOf(sa, plan);
+  const values = valuesOf(sa, all);
+  const cur = all.find((s) => s.key === systemKey) ?? all[0];
   return {
-    ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers, nodes: plan.nodes, reviewItems: items, reference: plan.reference,
-    systems: [{ systemId: 'SYS-1', name: plan.systemName, segmentCount: items.length, indoorCount: plan.nodes.filter((n) => n.kind === 'IDU').length }],
+    ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers, nodes: cur.nodes, reference: cur.key === 'SYS-1' ? plan.reference : null,
+    reviewItems: cur.items.map((r) => ({ ...r, elementId: r.elementId ?? r.itemId })),
+    systemKey: cur.key,
+    valueItems: values.filter((v) => v.systemKey === cur.key || v.systemKey === null),
+    systems: all.map((s) => ({
+      systemId: s.key, name: s.name, segmentCount: s.items.length, indoorCount: s.nodes.filter((n) => n.kind === 'IDU').length,
+      shdRequiredUnconfirmedCount: unconfirmed(s.items, values, s.key),
+    })),
   };
 }
 
@@ -387,13 +421,18 @@ export class MockApiAdapter implements ApiAdapter {
     if (a.state !== 'REVIEW' || a.stage === 'LAYER_ROLES') throw new ApiError(409, 'NOT_READY', '레이어 역할을 확정한 분석이 끝난 뒤에 볼 수 있습니다.');
     return COMPLETE_DRAWINGS.includes(sa.drawingName) ? completeTopology() : brokenTopology(sa.topologyHints);
   }
-  async getAnalysis(analysisId: string, signal?: AbortSignal) {
+  async getAnalysis(analysisId: string, signal?: AbortSignal, systemKey?: string | null) {
     await sleep(100 + Math.random() * 120, signal);
     const sa = load().analyses[analysisId];
     if (!sa) throw new ApiError(404, 'NOT_FOUND', '분석을 찾을 수 없습니다.');
-    return materialize(sa);
+    return materialize(sa, systemKey);
   }
-  async saveReviews(analysisId: string, body: ReviewPatchBody) {
+  async listModels(): Promise<CatalogModel[]> {
+    await latency();
+    return MOCK_MODELS;
+  }
+  /** A05. 실제 서버처럼 응답은 새 reviewVersion뿐이다. 두 계통의 행과 값 항목 어디에 있든 itemId로 찾아 바꾼다 */
+  async saveReviews(analysisId: string, body: ReviewPatchBody): Promise<ReviewSaved> {
     await latency();
     const db = load();
     const sa = db.analyses[analysisId];
@@ -403,8 +442,7 @@ export class MockApiAdapter implements ApiAdapter {
     if (this.conflictNext) {
       // 다른 담당자가 먼저 저장한 상황을 만듭니다.
       this.conflictNext = false;
-      const items = current.reviewItems.map((it) => (it.itemId === body.items[0]?.itemId ? { ...it, history: [...it.history, { who: '김담당', what: `메모 추가 · v${sa.reviewVersion + 1}`, at: nowLabel() }] } : it));
-      sa.items = items;
+      sa.items = current.reviewItems.map((it) => (it.itemId === body.items[0]?.itemId ? { ...it, history: [...it.history, { who: '김담당', what: `메모 추가 · v${sa.reviewVersion + 1}`, at: nowLabel() }] } : it));
       sa.reviewVersion += 1;
       save(db);
       throw new ApiError(409, 'REVIEW_VERSION_CONFLICT', '다른 담당자가 먼저 저장했습니다.', { latest: materialize(sa) });
@@ -412,7 +450,7 @@ export class MockApiAdapter implements ApiAdapter {
     if (body.reviewVersion !== sa.reviewVersion) throw new ApiError(409, 'REVIEW_VERSION_CONFLICT', '검토 버전이 최신이 아닙니다.', { latest: current });
     const next = sa.reviewVersion + 1;
     const at = nowLabel();
-    const items = current.reviewItems.map((it) => {
+    const applyRows = (rows: ReviewItem[]) => rows.map((it) => {
       const ops = body.items.filter((o) => o.itemId === it.itemId);
       let n = { ...it, history: [...it.history] };
       for (const o of ops) {
@@ -441,11 +479,26 @@ export class MockApiAdapter implements ApiAdapter {
       }
       return n;
     });
-    sa.items = items;
+    const plan = buildPlan(sa.drawingName, sa.drawingSize, sa.layerRoles ?? undefined);
+    const all = systemsOf(sa, plan);
+    sa.items = applyRows(all[0].items);
+    if (all[1]) sa.items2 = applyRows(all[1].items);
+    // 값 항목(장비 · 고저차 · 관경 · 단위): 값 전체(full)로 바꾸고 확정 · 보류한다
+    sa.values = valuesOf(sa, all).map((v) => {
+      let n = { ...v };
+      for (const o of body.items.filter((x) => x.itemId === v.itemId)) {
+        if (o.full && o.full.valueType !== v.valueType) throw new ApiError(400, 'VALUE_TYPE_MISMATCH', '값 종류가 원래 항목과 다릅니다.');
+        if (o.action === 'HOLD') n = { ...n, status: 'HELD', holdCode: 'USER_HELD', holdReason: o.reason || '현장 확인 필요' };
+        else if (o.action === 'EDIT') n = { ...n, adopted: o.full ?? n.adopted, status: 'PENDING', holdCode: null, holdReason: '' };
+        else n = { ...n, adopted: o.full ?? n.adopted ?? n.original, status: 'CONFIRMED', holdCode: null, holdReason: '' };
+        n = { ...n, lastBy: body.actor, lastAt: at, lastReason: o.reason || '확인' };
+      }
+      return n;
+    });
     sa.reviewVersion = next;
     db.projects[sa.projectId].updatedAt = new Date().toISOString();
     save(db);
-    return materialize(sa);
+    return { reviewVersion: next };
   }
   async createExport(analysisId: string, body: CreateExportBody) {
     await latency();
@@ -454,16 +507,18 @@ export class MockApiAdapter implements ApiAdapter {
     if (!sa) throw new ApiError(404, 'NOT_FOUND', '분석을 찾을 수 없습니다.');
     if (body.format === 'CSV' || body.format === 'PDF') throw new ApiError(400, 'FORMAT_NOT_READY', `${body.format} 출력은 아직 준비 중입니다 (P1 · P2).`);
     if (!body.targetVersion.trim()) throw new ApiError(400, 'TARGET_VERSION_REQUIRED', 'targetVersion이 필요합니다.');
-    const a = materialize(sa);
-    const missing: MissingRequiredItem[] = a.reviewItems
-      .filter((i) => i.systemId === body.systemId && i.shdRequired && i.status !== 'CONFIRMED')
-      .map((i) => ({ itemId: i.itemId, status: i.status, reason: i.holdReason || '확인 필요' }));
+    const a = materialize(sa, body.systemKey);
+    const missing: MissingRequiredItem[] = [...(a.valueItems ?? []).filter((v) => v.shdRequired && v.status !== 'CONFIRMED')
+      .map((v) => ({ itemId: v.itemId, status: v.status, reason: v.holdReason || '확인 필요' }))];
+    missing.push(...a.reviewItems
+      .filter((i) => i.systemId === body.systemKey && i.shdRequired && i.status !== 'CONFIRMED')
+      .map((i) => ({ itemId: i.itemId, status: i.status, reason: i.holdReason || '확인 필요' })));
     if (missing.length) throw new ApiError(422, 'SHD_REQUIRED_UNCONFIRMED', `미확정 필수 항목 ${missing.length}개`, { missing });
     const dupe = db.requests[body.requestId];
     if (dupe) return { exportId: dupe };
     const id = newId('ex');
     db.exports[id] = {
-      exportId: id, analysisId, systemId: body.systemId, format: body.format, reviewVersion: body.reviewVersion, targetVersion: body.targetVersion,
+      exportId: id, analysisId, systemId: body.systemKey, format: body.format, reviewVersion: body.reviewVersion, targetVersion: body.targetVersion,
       downloadUrl: null, latsCheck: { status: 'UNVERIFIED' }, isDemo: true, createdAt: new Date().toISOString(), startedAt: Date.now(), sha: hex(id),
     };
     db.requests[body.requestId] = id;

@@ -164,8 +164,9 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
         onDoubleClick={() => setVb(FULL)}
       >
         <rect x={-2000} y={-2000} width={5000} height={5000} fill="var(--cad-bg)" />
-        {layers.arch && <Arch sample={sample} />}
-        {layers.other && <g className="other"><line x1="760" y1="60" x2="760" y2="640" /></g>}
+        {/* 예시 건물 · 타 계통 선은 Mock 교육용 도면에서만. 실제 도면은 건축 배경(A04A)이 아직 없어 배관과 장비만 그린다 */}
+        {layers.arch && analysis.isDemo && <Arch sample={sample} />}
+        {layers.other && analysis.isDemo && <g className="other"><line x1="760" y1="60" x2="760" y2="640" /></g>}
         {layers.pipe && analysis.reviewItems.map((it) => {
           const p = segPoints(it, nodes).map((a) => a.join(',')).join(' ');
           const on = it.itemId === selected;
@@ -178,7 +179,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
             </g>
           );
         })}
-        {layers.other && layers.pipe && <circle className="xing" cx="760" cy="365" r="9" />}
+        {layers.other && layers.pipe && analysis.isDemo && <circle className="xing" cx="760" cy="365" r="9" />}
         {layers.br && analysis.nodes.filter((n) => n.kind === 'BRANCH').map((n) => (
           <rect key={n.id} className="br" x={n.x - 9} y={n.y - 9} width="18" height="18" transform={`rotate(45 ${n.x} ${n.y})`} />
         ))}

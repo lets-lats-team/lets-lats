@@ -1,0 +1,191 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { Analysis } from '../src/api/contracts';
+import type { components } from '../src/api/generated/openapi';
+import { toReviewChanges } from '../src/lib/reviewChanges';
+import { loadAnalysis, shdExportBody } from '../src/api/real/loadAnalysis';
+import { holdText } from '../src/lib/triage';
+import { reanalysisBody } from '../src/lib/reanalysis';
+
+type View = components['schemas']['AnalysisView'];
+
+/* ---------- 계약 모양 (브라우저 없이) ---------- */
+
+const analysis = {
+  reviewItems: [{ itemId: 'len-3', elementId: 'seg-3', elbowCount: 2 }],
+  valueItems: [
+    { itemId: 'dia-3', elementId: 'seg-3', valueType: 'SEGMENT_DIAMETER' },
+    { itemId: 'h-3', elementId: 'seg-3', valueType: 'SEGMENT_HEIGHT' },
+    { itemId: 'eq-1', elementId: 'idu-1', valueType: 'EQUIPMENT' },
+  ],
+} as unknown as Analysis;
+
+test('A05 본문: reason은 비우지 않고, value는 값 전체, 관경 · 수직 값은 같은 구간 항목으로, actor는 보내지 않는다', () => {
+  const changes = toReviewChanges([
+    { itemId: 'len-3', action: 'CONFIRM' },
+    { itemId: 'eq-1', action: 'CONFIRM', reason: 'LG 모델로 변경', full: { valueType: 'EQUIPMENT', elementKind: 'INDOOR_UNIT', model: 'RNW072QT2S', capacityKw: 7.2 } },
+    { itemId: 'len-3', action: 'HOLD' },
+    { itemId: 'len-3', action: 'EDIT', value: 4.2, reason: '현장 실측' },
+    { itemId: 'len-3', action: 'EDIT', diameter: 'Ø15.88/9.52', reason: '관경 표기' },
+    { itemId: 'len-3', action: 'EDIT', valueKind: 'VERTICAL', value: 3.6, reason: '층고' },
+  ], analysis);
+  expect(changes).toEqual([
+    { action: 'CONFIRM', itemId: 'len-3', reason: '확인' },
+    { action: 'CONFIRM', itemId: 'eq-1', reason: 'LG 모델로 변경', value: { valueType: 'EQUIPMENT', elementKind: 'INDOOR_UNIT', model: 'RNW072QT2S', capacityKw: 7.2 } },
+    { action: 'HOLD', itemId: 'len-3', reason: '현장 확인 필요' },
+    { action: 'EDIT', itemId: 'len-3', reason: '현장 실측', value: { valueType: 'SEGMENT_LENGTH', lengthKind: 'FIELD_INPUT', lengthM: 4.2, elbowCount: 2 } },
+    { action: 'EDIT', itemId: 'dia-3', reason: '관경 표기', value: { valueType: 'SEGMENT_DIAMETER', gasMm: 15.88, liquidMm: 9.52 } },
+    { action: 'EDIT', itemId: 'h-3', reason: '층고', value: { valueType: 'SEGMENT_HEIGHT', heightDiffM: 3.6 } },
+  ]);
+  expect(JSON.stringify(changes)).not.toContain('actor');
+});
+
+const view = (over: Partial<View>): View => ({
+  analysisId: 'an-1', projectId: 'p-1', state: 'REVIEW', reviewVersion: 3, compareVersion: 3, attemptNo: 1, maxAttempts: 3,
+  input: { drawingId: 'd', documentIds: [], pipingMode: 'NEW_ROUTE', scope: {} }, layers: [], reviewItems: [], systems: [
+    { systemKey: 'ODU-1', segmentCount: 1, indoorUnitCount: 1, heldCount: 0, pendingCount: 1, shdRequiredUnconfirmedCount: 3, lengthSummaries: [] },
+    { systemKey: 'ODU-2', segmentCount: 1, indoorUnitCount: 1, heldCount: 0, pendingCount: 1, shdRequiredUnconfirmedCount: 0, lengthSummaries: [] },
+  ], ...over,
+} as View);
+const item = (id: string, systemKey: string) => ({
+  itemId: id, kind: 'CAD_VALUE', targetKey: id, status: 'PENDING', shdRequired: true, sourceRefs: [], systemKey, elementId: id,
+  original: { valueType: 'EQUIPMENT', elementKind: 'INDOOR_UNIT', model: 'X' },
+});
+
+test('A04: 계통을 고르면 systemKey · limit=200으로 부르고 nextCursor를 끝까지 이어 받는다', async () => {
+  const calls: string[] = [];
+  const get = async (path: string): Promise<View> => {
+    calls.push(path);
+    if (!path.includes('systemKey')) return view({});
+    if (path.includes('cursor=c2')) return view({ reviewItems: [item('b', 'ODU-2')] as never, nextCursor: null });
+    return view({ reviewItems: [item('a', 'ODU-2')] as never, nextCursor: 'c2' });
+  };
+  const a = await loadAnalysis(get, 'an-1', 'ODU-2');
+  expect(calls).toEqual(['/api/analyses/an-1?systemKey=ODU-2&limit=200', '/api/analyses/an-1?systemKey=ODU-2&limit=200&cursor=c2']);
+  expect(a.systemKey).toBe('ODU-2');
+  expect(a.valueItems?.map((v) => v.itemId)).toEqual(['a', 'b']);
+  expect(a.systems.map((s) => s.shdRequiredUnconfirmedCount)).toEqual([3, 0]);
+  // 고르지 않았거나 없는 계통이면 첫 계통으로 다시 부른다
+  calls.length = 0;
+  const b = await loadAnalysis(get, 'an-1', null);
+  expect(calls[1]).toBe('/api/analyses/an-1?systemKey=ODU-1&limit=200');
+  expect(b.systemKey).toBe('ODU-1');
+});
+
+test('A06 본문: systemKey와 SHD만 보낸다 · 보류 문구 · 단위(자동이면 보내지 않음)', () => {
+  expect(shdExportBody({ systemKey: 'ODU-1', reviewVersion: 4, format: 'SHDX', targetVersion: '1.9.14.0', requestId: 'r' }))
+    .toEqual({ format: 'SHD', systemKey: 'ODU-1', reviewVersion: 4, targetVersion: '1.9.14.0', requestId: 'r' });
+  expect(holdText('NEEDS_FLOOR_HEIGHT')).toBe('층고가 없어 수직 길이를 계산하지 못했습니다');
+  expect(holdText('CAD_TOO_DEEP')).toBe('분기 단계가 너무 많습니다');
+  expect(holdText('USER_HELD', '현장 확인 필요')).toBe('담당자가 보류했습니다 · 현장 확인 필요');
+  expect(holdText('SOMETHING_NEW')).toBe('확인이 필요합니다');
+  const a = { input: { floorCount: null, floorHeightM: null, unit: 'MM', layerRoles: { P: 'REFRIGERANT_PIPE' } }, layers: [] } as unknown as Analysis;
+  const p = { drawing: { documentId: 'd' }, documents: [] } as never;
+  expect(reanalysisBody(a, p, { unit: 'M' }).unit).toBe('M');
+  expect(reanalysisBody(a, p, { unit: null }).unit).toBeUndefined();
+});
+
+/* ---------- 화면 (Mock) ---------- */
+
+test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
+  test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'Mock 시험');
+
+  async function login(page: Page) {
+    await page.goto('/#projects');
+    await page.getByLabel('아이디').fill('123');
+    await page.getByLabel('비밀번호').fill('123456');
+    await page.getByRole('button', { name: '로그인하기' }).click();
+    await page.waitForURL(/#top$/);
+  }
+
+  test('계통을 바꾸면 도면 · 목록 · SHD 값 · 산출물이 함께 바뀌고, 모두 확정하면 SHD를 만들 수 있다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 화면');
+    await login(page);
+    await page.goto('/#review?p=p_a');
+    const sel = page.getByLabel('계통 선택').first();
+    await expect(sel).toHaveValue('SYS-1');
+    await sel.selectOption('SYS-2');
+    await expect(page.locator('.lp').getByText(/^B-S01/).first()).toBeVisible();
+
+    // 길이 행은 계통 일괄 확정으로
+    await page.getByRole('button', { name: '계통 일괄 확정' }).click();
+    await page.getByRole('button', { name: /개 확정 \(A05\)/ }).click();
+    await expect(page.locator('#toast')).toContainText('저장');
+
+    // SHD 값 확인: 같은 계통이 이어진다
+    await page.getByRole('button', { name: /^SHD 값 확인/ }).click();
+    await expect(page.getByRole('heading', { name: 'SHD 값 확인' })).toBeVisible();
+    await expect(page.getByLabel('계통 선택')).toHaveValue('SYS-2');
+    const left = page.locator('.info').filter({ hasText: '남았습니다' });
+    await expect(left).toBeVisible();
+
+    // 도면 단위
+    await page.getByLabel('도면 단위').selectOption('MM');
+    await page.locator('.vals-sec', { hasText: '도면 단위' }).getByRole('button', { name: '확정' }).click();
+    await expect(page.locator('#toast')).toContainText('도면 단위 확정');
+
+    // 장비: 후보는 자동으로 확정하지 않는다. 고르고 같은 모델에 한 번에 고른 뒤 모아서 확정
+    const eq = page.locator('.vals-sec', { hasText: '장비 모델' });
+    await expect(eq.getByRole('button', { name: /^고른 0개 확정/ })).toBeDisabled();
+    const firstIdu = eq.locator('.vals-eq').filter({ hasText: 'AM072JNGDBH1' }).first();
+    await firstIdu.getByRole('button', { name: /RNW072QT2S/ }).click();
+    await firstIdu.getByRole('button', { name: /같은 모델 \d+대에 고르기/ }).click();
+    // 실외기는 전체 목록에서 고른다
+    const ou = eq.locator('.vals-eq').filter({ hasText: 'SAM-DVM-20HP' });
+    await ou.getByRole('button', { name: '전체 목록' }).click();
+    const dialog = page.getByRole('dialog', { name: '모델 목록' });
+    await dialog.getByLabel('모델 검색').fill('20HP');
+    await dialog.getByRole('button', { name: /RPUW200X9E/ }).click();
+    await eq.getByRole('button', { name: /^고른 \d+개 확정/ }).click();
+    await expect(page.locator('#toast')).toContainText('확정');
+
+    // 고저차
+    const h = page.locator('.vals-sec', { hasText: '고저차' });
+    for (const input of await h.getByRole('textbox').all()) await input.fill('3.6');
+    for (const btn of await h.getByRole('button', { name: '확정' }).all()) { await btn.click(); await expect(page.locator('#toast')).toContainText('고저차 확정'); }
+
+    await expect(page.getByText('이 계통의 SHD 필수 항목을 모두 확정했습니다.')).toBeVisible();
+
+    // 새로고침해도 확정한 값이 남는다
+    await page.reload();
+    await expect(page.getByText('이 계통의 SHD 필수 항목을 모두 확정했습니다.')).toBeVisible();
+    await page.getByLabel('확정하지 않은 항목만 보기').uncheck();
+    await expect(page.locator('.vals-sec', { hasText: '장비 모델' }).getByRole('button', { name: /RNW072QT2S/ }).first()).toHaveAttribute('aria-pressed', 'true');
+
+    // 산출물: 같은 계통, 1.9.14.0, SHD 출력
+    await page.goto(page.url().replace('#values', '#exports'));
+    await expect(page.getByLabel('계통 선택')).toHaveValue('SYS-2');
+    await expect(page.getByLabel('targetVersion')).toHaveValue('1.9.14.0');
+    await page.getByRole('button', { name: /출력 생성/ }).click();
+    await expect(page.getByText('미확정 필수 항목')).toHaveCount(0);
+  });
+
+  test('보류 코드는 서버 문구로, 레이어 역할에서 도면 단위를 골라 다시 분석한다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 화면');
+    await login(page);
+    await page.goto('/#values?p=p_a');
+    await expect(page.locator('.vals-sec', { hasText: '고저차' })).toContainText('층고가 없어 수직 길이를 계산하지 못했습니다');
+    await expect(page.locator('.vals-sec', { hasText: '도면 단위' })).toContainText('도면의 단위를 알 수 없습니다');
+
+    await page.goto('/#layers?p=p_a');
+    const unit = page.getByLabel('도면 단위');
+    await expect(unit).toHaveValue('');
+    await unit.selectOption('M');
+    await page.getByRole('button', { name: '역할 확정 · 새 분석 만들기' }).click();
+    await page.getByRole('button', { name: '새 분석 생성' }).click();
+    await expect(page).toHaveURL(/#review/);
+    await page.goto('/#layers?p=p_a');
+    await expect(page.getByLabel('도면 단위')).toHaveValue('M');
+  });
+});
+
+test('실제 미리보기 좌표(mm, y 위쪽, 큰 값)를 도면 뷰어(1000 × 700)에 맞춰 넣는다', async () => {
+  const { fitToViewer } = await import('../src/api/real/analysisMapping');
+  const r = fitToViewer(
+    [{ id: 'ou', label: 'OU', kind: 'OU', x: -518560, y: 1186201 + 42000 }, { id: 'i1', label: 'I', kind: 'IDU', x: -518560 + 61400, y: 1186201 }],
+    [{ itemId: 's1', points: [[-518560, 1228201], [-457160, 1186201]] }] as never,
+  );
+  for (const n of r.nodes) { expect(n.x).toBeGreaterThanOrEqual(30); expect(n.x).toBeLessThanOrEqual(970); expect(n.y).toBeGreaterThanOrEqual(30); expect(n.y).toBeLessThanOrEqual(670); }
+  // y가 뒤집힌다: 위쪽(큰 y)에 있던 실외기가 화면 위(작은 y)로
+  expect(r.nodes[0].y).toBeLessThan(r.nodes[1].y);
+  expect(r.reviewItems[0].points?.[0]).toEqual([r.nodes[0].x, r.nodes[0].y]);
+});

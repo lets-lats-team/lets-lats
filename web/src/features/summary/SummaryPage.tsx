@@ -14,6 +14,7 @@ import { useSession } from '../../api/session';
 import { useUi } from '../../store/uiStore';
 import { CadViewer } from '../review/CadViewer';
 import { useReviewReady } from '../review/ReviewPage';
+import { currentSystem } from '../../lib/system';
 
 /**
  * 검토 요약 — "위험한 것부터 보세요".
@@ -36,7 +37,7 @@ export function SummaryPage() {
   const { projectId, project, a, block } = useReviewReady();
   const { selectedItemId, select, notify } = useUi();
   const actor = useSession((s) => s.account?.displayName ?? '담당자');
-  const save = useSaveReviews(a?.analysisId ?? null);
+  const save = useSaveReviews(a?.analysisId ?? null, a ?? undefined);
   const [focus, setFocus] = useState<{ ids: string[]; groups: Tier[]; start: number } | null>(null);
   const [bulk, setBulk] = useState(false);
   const [focusKey, setFocusKey] = useState(0);
@@ -91,7 +92,7 @@ export function SummaryPage() {
       <Guide view="summary" />
       <div className="sum">
         <div className="sum-main">
-          <p className="sum-k">오류 · 보류 · 확정 · {project.data?.name} · {a.systems[0]?.name ?? ''} · 배관 {total}구간</p>
+          <p className="sum-k">오류 · 보류 · 확정 · {project.data?.name} · {currentSystem(a)?.name ?? ''} · 배관 {total}구간</p>
           <h1 className="sum-h">{todo ? '위험한 것부터 보세요' : t.candidate.length ? '확인할 곳은 다 봤어요' : '모든 구간을 확정했어요'}</h1>
           <p className="sum-lead">
             {todo ? <>{total}구간 중 <b>{todo}개만</b> 직접 보면 됩니다. 나머지는 근거를 확인하고 한 번에 확정해요.</>

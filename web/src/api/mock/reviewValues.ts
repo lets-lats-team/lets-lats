@@ -1,0 +1,80 @@
+import type { CatalogModel, PlanNode, ReviewItem, ValueItem } from '../contracts';
+import { buildPlan } from './data';
+
+/**
+ * Mock 검토 값 항목(A04 reviewItems 중 길이 말고 다른 값). 실제 서버처럼 값 종류마다 항목이 따로 있다.
+ * - DRAWING_UNIT: 도면 단위(계통에 속하지 않음, SHD 필수)
+ * - EQUIPMENT: 실외기 · 실내기마다. 도면의 다른 회사 모델과 LG 모델 후보(modelCandidates, 초안)
+ * - SEGMENT_HEIGHT: 실외기에서 나가는 구간(입상)의 고저차(SHD 필수)
+ * - SEGMENT_DIAMETER: 앞 구간 두 개의 관경(새 배관이라 SHD 필수 아님)
+ */
+
+/** 전체 모델 목록(GET /api/catalog/models 초안). 실제는 106개 */
+export const MOCK_MODELS: CatalogModel[] = [
+  { model: 'RNW072QT2S', name: '천장형 카세트 4Way', coolingKw: 7.2, kind: 'INDOOR_UNIT' },
+  { model: 'RNW052QT2S', name: '천장형 카세트 4Way', coolingKw: 5.2, kind: 'INDOOR_UNIT' },
+  { model: 'RNW036QT2S', name: '천장형 카세트 4Way', coolingKw: 3.6, kind: 'INDOOR_UNIT' },
+  { model: 'RNW028QT2S', name: '천장형 카세트 4Way', coolingKw: 2.8, kind: 'INDOOR_UNIT' },
+  { model: 'RNW072BE2S', name: '천장형 카세트 1Way', coolingKw: 7.2, kind: 'INDOOR_UNIT' },
+  { model: 'RNW056DR2S', name: '덕트형', coolingKw: 5.6, kind: 'INDOOR_UNIT' },
+  { model: 'RNW036SV2S', name: '벽걸이형', coolingKw: 3.6, kind: 'INDOOR_UNIT' },
+  { model: 'RPUW200X9E', name: 'Multi V 5 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT' },
+  { model: 'RPUW160X9E', name: 'Multi V 5 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT' },
+  { model: 'RPUW100X9E', name: 'Multi V 5 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT' },
+];
+
+/** A동 도면은 계통이 둘이다(계통을 바꿔 보는 시험용). 두 번째 계통은 노드 · 구간 ID가 겹치지 않게 앞에 붙인다 */
+export function secondSystem(): { name: string; nodes: PlanNode[]; items: ReviewItem[] } {
+  const p = buildPlan('B계통_실외기2.dwg', 1.2e6);
+  const nodes = p.nodes.map((n) => ({ ...n, id: `b2-${n.id}`, label: n.kind === 'OU' ? 'OAC-B-2' : n.label }));
+  // 계통을 바꿔 끝까지 확정해 보는 시험용이라 보류 행 없이 모두 미확인으로 시작한다
+  const items = p.items.map((it) => ({
+    ...it, itemId: `B-${it.itemId}`, systemId: 'SYS-2', from: `b2-${it.from}`, to: `b2-${it.to}`,
+    status: 'PENDING' as const, holdCode: null, holdReason: '', holdNote: '', adoptedLengthM: null,
+  }));
+  return { name: 'OAC-B-2', nodes, items };
+}
+
+const OTHER_BRAND: Record<string, [string, number]> = { OU: ['SAM-DVM-20HP', 56], IDU: ['AM072JNGDBH1', 7.2] };
+
+/** 계통 하나의 값 항목(처음 상태). confirmed면 이미 확정된 작업(예시 "완료" 작업)으로 만든다 */
+export function defaultValues(systemKey: string, nodes: PlanNode[], rows: ReviewItem[], confirmed = false): ValueItem[] {
+  const status = confirmed ? 'CONFIRMED' as const : 'PENDING' as const;
+  const base = { systemKey, holdCode: null, holdReason: '', status, adopted: null };
+  const out: ValueItem[] = [];
+  nodes.filter((n) => n.kind === 'OU' || n.kind === 'IDU').forEach((n) => {
+    const [model, kw] = OTHER_BRAND[n.kind];
+    const ou = n.kind === 'OU';
+    const cand = MOCK_MODELS.filter((m) => m.kind === (ou ? 'OUTDOOR_UNIT' : 'INDOOR_UNIT') && m.coolingKw === kw)
+      .map((m) => ({ model: m.model, name: m.name, coolingKw: m.coolingKw, reason: 'SAME_CAPACITY' }));
+    const original = { valueType: 'EQUIPMENT' as const, elementKind: ou ? 'OUTDOOR_UNIT' as const : 'INDOOR_UNIT' as const, model, capacityKw: kw, tag: n.label };
+    out.push({
+      ...base, itemId: `EQ-${n.id}`, elementId: n.id, valueType: 'EQUIPMENT', original, shdRequired: true, modelCandidates: cand,
+      ...(confirmed ? { adopted: { ...original, model: cand[0]?.model ?? model } } : {}),
+    });
+  });
+  rows.filter((r) => nodes.find((n) => n.id === r.from)?.kind === 'OU').forEach((r) => {
+    out.push({
+      ...base, itemId: `H-${r.itemId}`, elementId: r.itemId, valueType: 'SEGMENT_HEIGHT', shdRequired: true, modelCandidates: [],
+      original: { valueType: 'SEGMENT_HEIGHT', heightDiffM: null },
+      ...(confirmed ? { adopted: { valueType: 'SEGMENT_HEIGHT', heightDiffM: 3.6 } } : { status: 'HELD', holdCode: 'NEEDS_FLOOR_HEIGHT', holdReason: '' }),
+    });
+  });
+  rows.slice(0, 2).forEach((r) => {
+    const [g, l] = r.diameterMm.split('/').map(Number);
+    out.push({
+      ...base, itemId: `D-${r.itemId}`, elementId: r.itemId, valueType: 'SEGMENT_DIAMETER', shdRequired: false, modelCandidates: [],
+      original: { valueType: 'SEGMENT_DIAMETER', gasMm: g || null, liquidMm: l || null },
+    });
+  });
+  return out;
+}
+
+/** 도면 단위(계통에 속하지 않음). 단위를 직접 넣었으면(A03 unit) 그 값을, 아니면 mm로 읽은 값 */
+export function unitItem(unit: string | null | undefined, confirmed = false): ValueItem {
+  return {
+    itemId: 'UNIT-1', systemKey: null, elementId: null, valueType: 'DRAWING_UNIT', shdRequired: true, modelCandidates: [],
+    original: { valueType: 'DRAWING_UNIT', unit: unit === 'M' ? 'M' : 'MM', scale: 100 },
+    adopted: null, status: confirmed ? 'CONFIRMED' : unit ? 'PENDING' : 'HELD', holdCode: confirmed || unit ? null : 'NEEDS_UNIT', holdReason: '',
+  };
+}
