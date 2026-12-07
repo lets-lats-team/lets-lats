@@ -9,11 +9,13 @@ import logging
 import os
 import tempfile
 import time
+import uuid
 from collections import Counter
 from pathlib import Path
 
 import ezdxf
 
+from . import cad_graph
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -28,7 +30,7 @@ from .export.shd_tree import build_tree
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s2-attrib1 floor1 ezdxf {ezdxf.__version__}"   # 레이어 요약이나 층 수 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
+PARSER_VERSION = f"s2-attrib1 floor1 s3s4-2 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
 MODULE_VERSION = "skeleton-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -119,6 +121,10 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict 
     return out
 
 
+# 역할을 정하기 전 첫 분석은 고정 계통을 그대로 둔다. 출력 골격 경로가 아직 이것을 쓴다(PR 14, 15에서 바꿈)
+SKELETON_GRAPH = {"systems": [{"key": skeleton.SYSTEM_KEY, "graph": skeleton.SNAPSHOT, "items": []}], "items": []}
+
+
 def handle_analysis(db, storage, job: dict) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         # 원본 이름(한글, 공백)은 변환 도구에 넘기지 않는다
@@ -129,8 +135,10 @@ def handle_analysis(db, storage, job: dict) -> None:
             sha = hashlib.file_digest(f, "sha256").hexdigest()
         log.info("analysis %s 원본 SHA-256 %d바이트 %.1f ms", job["id"], src.stat().st_size,
                  (time.perf_counter() - started) * 1000)
-        # 역할을 확정한 새 분석(layerRoles 있음)은 담당자가 이미 정했으니 L1 후보를 다시 만들지 않는다
-        plan = ai_plan(job["ai_enabled"] and not (job["input_json"] or {}).get("layerRoles"))
+        inp = job["input_json"] or {}
+        roles = inp.get("layerRoles")       # 키가 있고 null이 아니면 역할 확정 분석이다(빈 객체 포함)
+        # 역할을 확정한 새 분석은 담당자가 이미 정했으니 L1 후보를 다시 만들지 않는다
+        plan = ai_plan(job["ai_enabled"] and roles is None)
         ai_config = {"aiEnabled": job["ai_enabled"]}
         if plan:                        # 실제로 돌릴 때만 모델과 프롬프트 판을 적어 재사용 키에 넣는다
             module, routing = plan
@@ -143,6 +151,11 @@ def handle_analysis(db, storage, job: dict) -> None:
         doc = read_dxf(to_dxf(src, Path(tmp)))     # 변환 300초가 lease 10분 안에 끝난다
         layers = layer_summary(doc)
         suggested = suggest_inputs(job["id"], doc)
+        graph = SKELETON_GRAPH
+        if roles is not None:
+            started = time.perf_counter()
+            graph = cad_graph.build(doc, roles, inp)
+            log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], (time.perf_counter() - started) * 1000)
     candidates = None
     if plan:
         # AI 단계 상한 480초가 변환 뒤 남은 lease를 넘을 수 있어 L1 전에 lease를 다시 잡는다
@@ -150,8 +163,7 @@ def handle_analysis(db, storage, job: dict) -> None:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 L1 전에 멈춤", job["id"], job["attempt"])
             return
         candidates = suggest_layer_roles(job, layers, *plan)
-    if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, skeleton.SYSTEM_KEY, skeleton.SNAPSHOT,
-                              candidates):
+    if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, graph, candidates, roles):
         log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])
 
 
@@ -264,27 +276,40 @@ class Db:
             WHERE id = (SELECT id FROM export_run WHERE state = 'QUEUED' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING id, snapshot_json""")
 
-    def finish_analysis(self, analysis_id, attempt, layers, suggested, system_key, snapshot, candidates=None) -> bool:
-        """정상 완료. 앞선 시도가 남긴 error_code를 지운다. 오래된 실행이면 아무것도 쓰지 않고 False.
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None) -> bool:
+        """정상 완료. 레이어, 계통(graph: cad_graph.build 결과 모양), 검토 항목을 한 트랜잭션에 쓴다.
+        앞선 시도가 남긴 error_code를 지운다. 오래된 실행이면 아무것도 쓰지 않고 False.
 
-        제안과 L1 후보(candidates: 레이어 이름 → 후보)가 없으면 JSON null이 아니라 SQL NULL을 쓴다. role은 쓰지 않는다(G7)"""
+        제안과 L1 후보(candidates: 레이어 이름 → 후보)가 없으면 JSON null이 아니라 SQL NULL을 쓴다.
+        역할(role)은 담당자가 확정한 roles만 쓴다(G7). 역할 확정 분석의 stage는 NULL이다(웹은 검토 단계로 본다)"""
         candidates = candidates or {}
+        role_of = {name.casefold(): role for name, role in (roles or {}).items() if role in LAYER_ROLES}
         with self.conn.transaction():
-            if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = 'LAYER_ROLES', lease_until = NULL,
+            if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = %s, lease_until = NULL,
                              finished_at = now(), error_code = NULL, suggested_inputs_json = %s""",
-                             (suggested and json.dumps(suggested, ensure_ascii=False),)):
+                             ("LAYER_ROLES" if roles is None else None,
+                              suggested and json.dumps(suggested, ensure_ascii=False))):
                 return False
+            items = [(None, item) for item in graph["items"]]
             with self.conn.cursor() as cur:
                 cur.executemany("""
-                    INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples, ai_candidates)
-                    VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                    INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples, role, ai_candidates)
+                    VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
                     [(analysis_id, l["name"], json.dumps(l["entityCounts"]), json.dumps(l["textSamples"], ensure_ascii=False),
+                      role_of.get(l["name"].casefold()),
                       (c := candidates.get(l["name"])) and json.dumps(c, ensure_ascii=False))
                      for l in layers])
-            self.conn.execute("""
-                INSERT INTO system_graph (id, analysis_id, system_key, graph_json)
-                VALUES (gen_random_uuid(), %s, %s, %s) ON CONFLICT DO NOTHING""",
-                (analysis_id, system_key, json.dumps(snapshot, ensure_ascii=False)))
+                for system in graph["systems"]:
+                    system_id = uuid.uuid4()       # 검토 항목이 같은 id로 계통을 가리킨다. 키 중복은 cad_graph가 막는다
+                    cur.execute("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (%s, %s, %s, %s)",
+                                (system_id, analysis_id, system["key"], json.dumps(system["graph"], ensure_ascii=False)))
+                    items += [(system_id, item) for item in system["items"]]
+                cur.executemany("""
+                    INSERT INTO review_item (id, analysis_id, system_graph_id, target_key, kind, status, original_json,
+                                             hold_code, shd_required)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    [(uuid.uuid4(), analysis_id, system_id, i["targetKey"], i["kind"], i["status"],
+                      json.dumps(i["original"], ensure_ascii=False), i["holdCode"], i["shdRequired"]) for system_id, i in items])
         return True
 
     def fail_analysis(self, analysis_id, attempt, code: str) -> bool:

@@ -166,7 +166,7 @@ def test_stale_run_writes_nothing(db, raw, dxf):
 
     assert db.record_source(analysis, 1, document, "ab" * 32, "p", {"aiEnabled": False}, "k") is False
     assert db.finish_analysis(analysis, 1, [{"name": "L", "entityCounts": {}, "textSamples": []}],
-                              {"floorCount": {"value": 9, "evidenceText": "9F"}}, "S-1", {}) is False
+                              {"floorCount": {"value": 9, "evidenceText": "9F"}}, jobs.SKELETON_GRAPH) is False
     assert db.fail_analysis(analysis, 1, "DXF_READ_FAILED") is False
     assert db.release_analysis(analysis, 1, "WORKER_ERROR") is False
     after = row(raw, analysis)
@@ -343,3 +343,27 @@ def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monke
                          "holdCode": None, "model": "gpt-6-luna", "promptVersion": "l1-v3"})}
     assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v3",
                                                                               "effort": "medium"}}
+
+
+def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
+    """역할을 확정한 분석: 도면의 계통과 검토 항목을 쓰고 stage는 NULL, role은 확정값이다. 기호표 항목은 계통 없이 들어간다(PR 12)"""
+    from .test_cad_graph import ROLES, drawing
+
+    path = tmp_path / "graph.dxf"
+    drawing().saveas(path)
+    roles = {**{k.lower(): v for k, v in ROLES.items()}, "drain": "레이어 역할 아님"}     # 대소문자만 다른 이름도 같은 레이어다
+    analysis, _ = queued(raw, input_json={"layerRoles": roles, "pipingMode": "NEW_ROUTE", "floorHeightM": 3.0})
+    jobs.run_once(db, Storage(path))
+    assert (row(raw, analysis)["state"], row(raw, analysis)["stage"]) == ("REVIEW", None)
+    stored = {r["layer_name"]: r["role"] for r in raw.execute("SELECT layer_name, role FROM drawing_layer WHERE analysis_id = %s", (analysis,))}
+    assert (stored["PIPE"], stored["LEG"], stored["DRAIN"], stored["0"]) == ("REFRIGERANT_PIPE", "LEGEND_TABLE", None, None)
+    graph, = raw.execute("SELECT id, system_key, graph_json FROM system_graph WHERE analysis_id = %s", (analysis,))
+    assert graph["system_key"] == "ODU-1" and len(graph["graph_json"]["segments"]) == 5
+    items = raw.execute("""SELECT system_graph_id, target_key, kind, status, hold_code, shd_required, original_json
+                           FROM review_item WHERE analysis_id = %s""", (analysis,)).fetchall()
+    assert len(items) == 20 + 3
+    assert {i["system_graph_id"] for i in items if i["kind"] == "CAD_VALUE"} == {graph["id"]}
+    assert [i["system_graph_id"] for i in items if i["kind"] == "LEGEND"] == [None] * 3
+    assert {i["status"] for i in items} == {"PENDING"}
+    seg1 = next(i for i in items if i["target_key"] == "ODU-1:seg-1:length")
+    assert (seg1["shd_required"], seg1["original_json"]["lengthKind"]) == (True, "FIELD_INPUT")
