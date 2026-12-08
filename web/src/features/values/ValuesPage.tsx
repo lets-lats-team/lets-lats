@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { ApiError, type Analysis, type CatalogModel, type ReviewAction, type ReviewValue, type ValueItem } from '../../api/contracts';
@@ -58,7 +58,11 @@ function Values({ a }: { a: Analysis }) {
     }
   };
   const busy = save.isPending;
-  /** 한 번에 확정할 고저차: 확정 · 보류가 아니고 값이 있는 것. 화면에 적고 저장하지 않은 값은 넣지 않는다 */
+  /** 고저차 줄 중 값을 고치고 [확정]을 누르지 않은 줄(itemId). 이게 있으면 일괄 확정을 막는다 */
+  const [drafts, setDrafts] = useState<Record<string, boolean>>({});
+  const setDraft = useCallback((id: string, dirty: boolean) => setDrafts((d) => (!!d[id] === dirty ? d : { ...d, [id]: dirty })), []);
+  const unsaved = height.filter((v) => drafts[v.itemId]).length;
+  /** 한 번에 확정할 고저차: 확정 · 보류가 아니고 서버에 값이 있는 것. 화면에 적고 저장하지 않은 값이 있으면 버튼을 막는다 */
   const heightReady = height.filter((v) => v.status === 'PENDING' && valueOf<'SEGMENT_HEIGHT'>(v).heightDiffM != null);
   const confirmHeights = () => submit(heightReady.map((v) => ({
     itemId: v.itemId, action: 'CONFIRM', reason: '고저차 일괄 확인',
@@ -96,12 +100,14 @@ function Values({ a }: { a: Analysis }) {
           <div className="row">
             <h2>고저차 <span className="mut12">구간 양 끝의 높이 차이(m). 아래로 내려가면 음수(예: -12), 위로 올라가면 양수</span></h2>
             <span className="sp" />
-            <button type="button" className="btn b-pri sm" disabled={busy || !heightReady.length} onClick={confirmHeights}
-              title="보류된 항목과 값이 없는 항목은 빼고 한 번에 확정합니다">
+            <button type="button" className="btn b-pri sm" disabled={busy || !heightReady.length || unsaved > 0} onClick={confirmHeights}
+              aria-describedby={unsaved ? 'height-unsaved' : undefined}
+              title={unsaved ? '입력한 값을 먼저 확정해 주세요' : '보류된 항목과 값이 없는 항목은 빼고 한 번에 확정합니다'}>
               {busy ? <BusyLabel>저장 중</BusyLabel> : `값이 있는 고저차 모두 확정 (${heightReady.length})`}
             </button>
           </div>
-          {height.filter(show).map((v) => <NumberRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} unitLabel="m" busy={busy} submit={submit} />)}
+          {unsaved > 0 && <p id="height-unsaved" className="info warn" role="status">입력한 값을 먼저 확정해 주세요. 값을 고치고 [확정]을 누르지 않은 줄이 {unsaved}개 있습니다.</p>}
+          {height.filter(show).map((v) => <NumberRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} unitLabel="m" busy={busy} submit={submit} onDirty={setDraft} />)}
         </div>
       )}
       {dia.filter(show).length > 0 && (
@@ -170,10 +176,19 @@ function UnitRow({ v, busy, submit }: { v: ValueItem; busy: boolean; submit: Sub
 }
 
 /** 숫자 하나(고저차 m) */
-function NumberRow({ v, label, unitLabel, busy, submit }: { v: ValueItem; label: string; unitLabel: string; busy: boolean; submit: Submit }) {
+function NumberRow({ v, label, unitLabel, busy, submit, onDirty }: {
+  v: ValueItem; label: string; unitLabel: string; busy: boolean; submit: Submit;
+  /** 저장된 값과 다른 값을 적어 두었는지 알린다(일괄 확정이 적어 둔 값을 덮어쓰지 않게) */
+  onDirty: (itemId: string, dirty: boolean) => void;
+}) {
   const cur = valueOf<'SEGMENT_HEIGHT'>(v).heightDiffM;
   const [s, setS] = useState(cur != null ? String(cur) : '');
   useEffect(() => setS(cur != null ? String(cur) : ''), [cur]);
+  // 숫자로 비교한다('0'과 '0.0'은 같다). 숫자가 아닌 글자를 적어도 고친 것으로 본다
+  const dirty = s.trim() === '' ? cur != null : Number(s) !== cur;
+  useEffect(() => onDirty(v.itemId, dirty), [v.itemId, dirty, onDirty]);
+  // 줄이 사라지면(확정해서 목록에서 빠지는 등) 적어 둔 값도 없는 것으로 본다
+  useEffect(() => () => onDirty(v.itemId, false), [v.itemId, onDirty]);
   const n = s.trim() === '' ? null : Number(s);
   const ok = n != null && Number.isFinite(n);
   return (
