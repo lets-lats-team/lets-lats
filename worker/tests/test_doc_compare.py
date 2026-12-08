@@ -1,4 +1,5 @@
 """S5-C 문서 대조 순수 함수. 모델명은 지어낸 이름이다."""
+import time
 from uuid import uuid4
 
 import pytest
@@ -139,9 +140,44 @@ def test_empty_inputs():
     ("XQ-W381X9H 1등급 HP10", "XQW381X9H"),
     ("XQ100 AB01", None),                             # 모델 가운데 공백은 나눠 읽혀 모름이 된다 (보수적)
     ("", None),
+    ("840x840x204", None),                            # 치수는 모델이 아니다
+    ("냉방 6.0kW, 840x840x246mm", None),
+    ("W840xD840xH204", None),
+    ("1200mmx300mm", None),
+    ("KSC8321-2020", None),                           # KS 규격 번호
+    ("AB-W381X9H 840x840x204", "ABW381X9H"),          # 모델에도 X가 있다. 치수만 빼고 모델은 남긴다
+    ("840x840x 204", None),                           # 공백,소수,×,L과 T 끝 글자,지름이 섞인 치수
+    ("840.5 x840x204", None),
+    ("840×840x204L", None),
+    ("Φ100x200T", None),
+    ("KS C-8321-2020", None),
+    ("KSCIEC60335-2-40", None),
+    ("KS C IEC 60335-2-40:2018", None),
+    ("KSQ1234-7", "KSQ12347"),                        # KS로 시작해도 연도가 아닌 꼬리가 붙으면 모델이다
+    ("AB-W381X9H W840 x D840 x H204㎜", "ABW381X9H"),
+    ("1000Lx500Wx700H", None),
+    ("Ø840X204-AB-W381X9H", "840X204ABW381X9H"),      # 붙임표나 점으로 이어진 글은 지우지 않아 모델을 자르지 않는다
+    ("AB-W381X9H-KSC8321", "ABW381X9HKSC8321"),
+    ("AB-W381X9H.W840X204", None),
 ])
 def test_model_from_spec(spec, model):
     assert model_from_spec(spec) == model
+
+
+def test_long_dimension_like_cell_is_fast():
+    start = time.perf_counter()
+    for spec in ("840 x " * 100 + "840Q", "840" + " " * 500 + "x", "KS C IEC 60335" + "-1" * 200 + "Q"):
+        model_from_spec(spec)
+    assert time.perf_counter() - start < 1                    # 되짚기가 폭증하면 이 길이에서 몇 분이 걸린다
+
+
+def test_dimension_only_spec_is_not_a_model_difference():
+    x = compare_boq(_units("XQ100AB01", 8), [_row(5, "840x840x204", 8)])
+    # 도면에만 8대, 문서에만 8대라는 차이 두 줄이 아니라 모델을 몰라 대조할 수 없다고 낸다
+    assert {l["verdict"] for l in x} == {"NOT_COMPARABLE"} and x[-1]["model"] is None
+    assert x[-1]["evidence"][0].location["cell"] == "F5"
+    y = compare_boq(_units("ABW381X9H", 8), [_row(5, "AB-W381X9H 840x840x 204", 8)])
+    assert len(y) == 1 and y[0]["verdict"] == "MATCH"
 
 
 def test_same_model_in_two_sheets_or_disagreement_is_not_comparable():
