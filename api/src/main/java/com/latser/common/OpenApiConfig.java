@@ -117,6 +117,8 @@ public class OpenApiConfig {
             case TARGET_VERSION_MISMATCH -> body.put("expectedVersion", "1.9.14.0");
             case SHD_REQUIRED_UNCONFIRMED -> body.put("items", List.of(Map.of("itemId", Examples.REVIEW_ITEM_ID,
                     "targetKey", "OAC-5-1:seg-12:length", "kind", "CAD_VALUE", "status", "HELD", "holdCode", "USER_HELD")));
+            case SHD_MODEL_UNSUPPORTED -> body.put("items", List.of(Map.of("itemId", Examples.REVIEW_ITEM_ID,
+                    "targetKey", "OAC-5-1:idu-1", "kind", "CAD_VALUE", "status", "CONFIRMED")));
             default -> { }
         }
         return body;

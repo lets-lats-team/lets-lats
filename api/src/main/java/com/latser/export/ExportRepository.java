@@ -1,57 +1,150 @@
 package com.latser.export;
 
-import java.time.Instant;
-import java.util.Optional;
-import java.util.UUID;
-
+import com.latser.analysis.ElementKind;
+import com.latser.analysis.NaturalOrder;
+import com.latser.catalog.Catalog;
+import com.latser.common.ApiException;
+import com.latser.common.ErrorCode;
+import com.latser.common.InvalidRequestException;
+import com.latser.common.NotFoundException;
+import com.latser.common.Problem;
+import com.latser.common.Skeleton;
+import com.latser.review.ReviewItemKind;
+import com.latser.review.ReviewStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Repository
 class ExportRepository {
-
-    record SystemRow(UUID id, String graphJson) {
-    }
 
     record Row(UUID id, UUID analysisId, ExportFormat format, ExportState state, String systemKey, int reviewVersion,
                String targetVersion, String objectKey, String sha256, String errorCode, Instant createdAt) {
     }
 
     private final JdbcClient jdbc;
+    private final JsonMapper json;
+    private final Catalog catalog;
 
-    ExportRepository(JdbcClient jdbc) {
+    ExportRepository(JdbcClient jdbc, JsonMapper json, Catalog catalog) {
         this.jdbc = jdbc;
+        this.json = json;
+        this.catalog = catalog;
     }
 
-    Optional<Integer> reviewVersion(UUID analysisId) {
-        return jdbc.sql("SELECT review_version FROM analysis WHERE id = ?").param(analysisId).query(Integer.class).optional();
-    }
+    /** A06. 검사와 스냅샷 저장을 한 트랜잭션에서 한다. A05와 같은 순서로 analysis 행을 먼저 잠가 그 사이 검토가 바뀌지 않는다 */
+    @Transactional
+    public ExportAccepted create(UUID analysisId, CreateExportRequest.Shd request) {
+        record Current(String state, String stage, int reviewVersion) {
+        }
+        Current now = jdbc.sql("SELECT state, stage, review_version FROM analysis WHERE id = ? FOR SHARE").param(analysisId)
+                .query((rs, n) -> new Current(rs.getString(1), rs.getString(2), rs.getInt(3)))
+                .optional().orElseThrow(NotFoundException::new);
+        String requestHash = Skeleton.sha256Hex(json.writeValueAsString(request));
+        // 다시 보낸 요청은 그 사이 검토가 바뀌었어도 처음 만든 출력을 준다
+        Optional<ExportAccepted> existing = findByRequest(analysisId, request.requestId(), requestHash);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        if (!catalog.latsVersion().equals(request.targetVersion())) {
+            throw new InvalidRequestException("targetVersion", "LATS %s용으로만 만들 수 있습니다.".formatted(catalog.latsVersion()));
+        }
+        // 레이어 역할을 정하기 전의 계통은 도면과 무관한 고정 계통이다
+        if (!now.state().equals("REVIEW") || "LAYER_ROLES".equals(now.stage())) {
+            throw notReady(now.state());
+        }
+        if (now.reviewVersion() != request.reviewVersion()) {
+            throw new ApiException(ErrorCode.REVIEW_VERSION_CONFLICT, Map.of("currentReviewVersion", now.reviewVersion()));
+        }
 
-    Optional<SystemRow> system(UUID analysisId, String systemKey) {
-        return jdbc.sql("SELECT id, graph_json FROM system_graph WHERE analysis_id = ? AND system_key = ?")
-                .params(analysisId, systemKey)
-                .query((rs, n) -> new SystemRow(rs.getObject("id", UUID.class), rs.getString("graph_json")))
-                .optional();
-    }
+        record SystemRow(UUID id, JsonNode graph) {
+        }
+        SystemRow system = jdbc.sql("SELECT id, graph_json FROM system_graph WHERE analysis_id = ? AND system_key = ?")
+                .params(analysisId, request.systemKey())
+                .query((rs, n) -> new SystemRow(rs.getObject(1, UUID.class), json.readTree(rs.getString(2))))
+                .optional().orElseThrow(NotFoundException::new);
+        List<Item> items = items(analysisId, system.id());
+        if (items.stream().noneMatch(Item::shdRequired)) {
+            throw notReady(now.state());   // 계통을 판독하기 전에 만든 분석이라 확정할 항목이 없다
+        }
+        // 실외기부터 이어지지 않은 계통(root 없음)은 A05가 확정을 막는다. 이미 확정되어 있어도 SHD로 만들 수 없어 다시 본다
+        boolean traced = system.graph().path("root").isObject();
+        block(ErrorCode.SHD_REQUIRED_UNCONFIRMED, items.stream().filter(i -> i.shdRequired() && !(traced && i.confirmed())));
+        block(ErrorCode.SHD_MODEL_UNSUPPORTED, items.stream().filter(i -> i.confirmed() && !supported(i.adopted())));
 
-    Optional<ExportAccepted> findByRequest(UUID analysisId, UUID requestId) {
-        return jdbc.sql("SELECT id, state FROM export_run WHERE analysis_id = ? AND request_id = ?")
-                .params(analysisId, requestId)
-                .query((rs, n) -> new ExportAccepted(rs.getObject("id", UUID.class), ExportState.valueOf(rs.getString("state"))))
-                .optional();
-    }
-
-    /** 같은 requestId의 동시 요청은 UNIQUE 충돌이라 넣지 않는다. 호출한 쪽이 requestId로 다시 찾는다 */
-    void insertIfAbsent(UUID analysisId, SystemRow system, int reviewVersion, CreateExportRequest.Shd request,
-                        String requestHash) {
+        Map<String, JsonNode> confirmed = items.stream().filter(Item::confirmed)
+                .collect(Collectors.toMap(i -> i.problem().targetKey().substring(request.systemKey().length() + 1), Item::adopted));
+        // 같은 requestId의 동시 요청은 UNIQUE 충돌이라 넣지 않고 먼저 들어간 출력을 찾는다
         jdbc.sql("""
                 INSERT INTO export_run (id, analysis_id, system_graph_id, review_version, request_id, request_hash,
                                         format, state, snapshot_json, target_version)
                 VALUES (?, ?, ?, ?, ?, ?, 'SHD', 'QUEUED', ?::jsonb, ?)
                 ON CONFLICT (analysis_id, request_id) DO NOTHING""")
-                .params(UUID.randomUUID(), analysisId, system.id(), reviewVersion, request.requestId(), requestHash,
-                        system.graphJson(), request.targetVersion())
+                .params(UUID.randomUUID(), analysisId, system.id(), now.reviewVersion(), request.requestId(), requestHash,
+                        json.writeValueAsString(ShdSnapshot.of(system.graph(), confirmed)), request.targetVersion())
                 .update();
+        return findByRequest(analysisId, request.requestId(), requestHash).orElseThrow();
+    }
+
+    private Optional<ExportAccepted> findByRequest(UUID analysisId, UUID requestId, String requestHash) {
+        return jdbc.sql("SELECT id, state, request_hash FROM export_run WHERE analysis_id = ? AND request_id = ?")
+                .params(analysisId, requestId)
+                .query((rs, n) -> {
+                    if (!rs.getString("request_hash").equals(requestHash)) {
+                        throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT);
+                    }
+                    return new ExportAccepted(rs.getObject("id", UUID.class), ExportState.valueOf(rs.getString("state")));
+                })
+                .optional();
+    }
+
+    private record Item(Problem.UnconfirmedItem problem, boolean shdRequired, JsonNode adopted) {
+
+        boolean confirmed() {
+            return problem.status() == ReviewStatus.CONFIRMED;
+        }
+    }
+
+    private List<Item> items(UUID analysisId, UUID systemId) {
+        return jdbc.sql("""
+                        SELECT id, target_key, kind, status, hold_code, shd_required, adopted_json FROM review_item
+                        WHERE analysis_id = ? AND system_graph_id = ?""")
+                .params(analysisId, systemId)
+                .query((rs, n) -> {
+                    String adopted = rs.getString("adopted_json");
+                    return new Item(new Problem.UnconfirmedItem(rs.getObject("id", UUID.class), rs.getString("target_key"),
+                            ReviewItemKind.valueOf(rs.getString("kind")), ReviewStatus.valueOf(rs.getString("status")),
+                            rs.getString("hold_code")), rs.getBoolean("shd_required"), adopted == null ? null : json.readTree(adopted));
+                })
+                .list();
+    }
+
+    private static void block(ErrorCode code, Stream<Item> items) {
+        List<Problem.UnconfirmedItem> problems = items.map(Item::problem)
+                .sorted(Comparator.comparing(Problem.UnconfirmedItem::targetKey, NaturalOrder.INSTANCE)).toList();
+        if (!problems.isEmpty()) {
+            throw new ApiException(code, Map.of("items", problems));
+        }
+    }
+
+    private boolean supported(JsonNode value) {
+        return !value.path("valueType").asString("").equals("EQUIPMENT")
+                || catalog.has(value.path("model").asString(""), ElementKind.valueOf(value.path("elementKind").asString()));
+    }
+
+    private static ApiException notReady(String state) {
+        return new ApiException(ErrorCode.ANALYSIS_NOT_READY, Map.of("currentState", state));
     }
 
     Optional<Row> find(UUID id) {

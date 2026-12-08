@@ -18,7 +18,7 @@ import java.util.UUID;
         @JsonSubTypes.Type(value = CreateExportRequest.Csv.class, name = "CSV"),
         @JsonSubTypes.Type(value = CreateExportRequest.Pdf.class, name = "PDF")})
 @Schema(description = "A06 출력 요청. format으로 구분한다. SHD는 그 계통의 SHD 필수 항목이 모두 CONFIRMED여야 하고 아니면 422 "
-        + "SHD_REQUIRED_UNCONFIRMED. 같은 requestId에 같은 입력이면 기존 출력을 돌려준다",
+        + "SHD_REQUIRED_UNCONFIRMED. 장비 모델은 A17 목록에 있고 종류가 같아야 하며 아니면 422 SHD_MODEL_UNSUPPORTED. 같은 requestId에 같은 입력이면 기존 출력을 돌려준다",
         oneOf = {CreateExportRequest.Shd.class, CreateExportRequest.Csv.class, CreateExportRequest.Pdf.class},
         discriminatorProperty = "format",
         discriminatorMapping = {
