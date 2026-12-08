@@ -17,7 +17,15 @@ public record ExportSummary(
         @Schema(example = "4") int reviewVersion,
         @Schema(example = "1.9.14.0") @Nullable String targetVersion,
         @Schema(example = Examples.SHA256) @Nullable String sha256,
-        @Schema(description = "실패 코드. 알려진 값: RETRY_EXHAUSTED(시도 소진), SHD_READBACK_MISMATCH(생성한 SHD 역읽기 불일치). 새 값이 더해질 수 있다", example = "SHD_READBACK_MISMATCH") @Nullable String errorCode,
+        @Schema(description = "실패 코드. 알려진 값: "
+                + "RETRY_EXHAUSTED(시도 소진), "
+                + "WORKER_ERROR(서버 처리 오류. RUNNING이면 다시 돌리는 중이고 3회를 다 쓰면 이 코드로 FAILED), "
+                + "SHD_MODEL_UNSUPPORTED(스냅샷의 장비 모델이 카탈로그에 없거나 종류가 다르거나 계열이 섞임), "
+                + "SHD_INVALID_SNAPSHOT(스냅샷 구조나 값이 SHD 생성 조건에 어긋남), "
+                + "SHD_READBACK_MISMATCH(생성한 SHD 형식 확인이나 역읽기 값이 다름), "
+                + "TARGET_VERSION_MISMATCH(출력 대상 LATS 버전이 워커 지원 버전과 다름), "
+                + "UNSUPPORTED_EXPORT_FORMAT(지원하지 않는 출력 형식). 새 값이 더해질 수 있다",
+                example = "SHD_READBACK_MISMATCH") @Nullable String errorCode,
         @Nullable LatsCheckResult latestLatsCheckResult,
         @Schema(example = Examples.TIME) Instant createdAt) {
 }
