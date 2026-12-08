@@ -25,6 +25,17 @@ _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-‐‑–—]*")
 _DOT_AFTER = r"[\-‐‑–—]*\.[\-‐‑–—]*[A-Za-z0-9]"
 _DOT_BEFORE = r"[A-Za-z0-9][\-‐‑–—]*\.[\-‐‑–—]*$"
 _UNIT_NOISE = re.compile(r"(?:AC|DC)?(?:\d+(?:\.\d+)?(?:V|HZ|KW|W|A|HP|PH|KG|MM|M|RT|CMH))+")
+# 치수(840x840x204, W840xD840xH204, 1000Lx500W, Ø100x200T)와 KS 규격 번호(KSC8321-2020, KS C IEC 60335-2-40)는
+# 토막으로 자르기 전에 지운다. 모델에도 X가 있어(AB-W381X9H) 앞뒤가 영문,숫자에 바로 또는 붙임표나 점을 사이에 두고
+# 붙은 곳은 지우지 않는다. KS 번호 뒤에는 4자리 연도만 붙인다 (KSC2000-6 같은 모델은 남긴다).
+# 공백은 normalize_text가 한 칸으로 줄이므로 ' ?'로만 받는다 (\s*를 겹쳐 쓰면 되짚기가 크게 늘어난다)
+_D = "[‐‑–—-]"
+_START, _END = r"(?<![A-Z0-9‐‑–—.-])", r"(?![‐‑–—.-]*[A-Z0-9])"
+_NUM = r"[WDHLØ]? ?\d+(?:\.\d+)?(?: ?(?:MM|㎜|CM|M|T|L|W|D|H))?"
+_NOT_MODEL = re.compile(
+    rf"{_START}{_NUM}(?: ?[X×*] ?{_NUM})+{_END}"
+    rf"|{_START}KS ?[A-Z] ?{_D}? ?(?:(?:IEC|ISO) ?{_D}? ?\d{{4,5}}(?: ?{_D} ?\d{{1,3}})*|\d{{4}})"
+    rf"(?: ?[‐‑–—:-] ?(?:19|20)\d\d)?{_END}", re.I)
 
 
 def _value(result: AIResult) -> dict | None:
@@ -56,7 +67,7 @@ def _line(verdict, kind=None, model=None, drawing=None, document=None, unit=None
 def model_from_spec(spec: str) -> str | None:
     """내역서 규격 칸에서 모델명 하나를 뽑는다. 영문과 숫자가 섞인 8자 이상 토막이 정확히 하나일 때만 그것을 모델로 본다.
     없거나 둘 이상이면 None (모델 모름). 'XQ-W381X9H' → 'XQW381X9H', 'XQUW102X9T 1등급 HP 10(냉방29.2)' → 'XQUW102X9T'."""
-    found, text = set(), normalize_text(spec or "")
+    found, text = set(), _NOT_MODEL.sub(" ", normalize_text(spec or ""))
     for t in _TOKEN.finditer(text):
         m = normalize_model(t.group())
         if len(m) >= 8 and re.search(r"[A-Z]", m) and re.search(r"\d", m) and not _UNIT_NOISE.fullmatch(m):
