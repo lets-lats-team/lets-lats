@@ -5,7 +5,8 @@ import { buildPlan } from './data';
  * Mock 검토 값 항목(A04 reviewItems 중 길이 말고 다른 값). 실제 서버처럼 값 종류마다 항목이 따로 있다.
  * - DRAWING_UNIT: 도면 단위(계통에 속하지 않음, SHD 필수)
  * - EQUIPMENT: 실외기 · 실내기마다. 도면의 다른 회사 모델과 LG 모델 후보(modelCandidates, 초안)
- * - SEGMENT_HEIGHT: 실외기에서 나가는 구간(입상)의 고저차(SHD 필수)
+ * - SEGMENT_HEIGHT: 실외기에서 나가는 구간(입상)의 고저차(SHD 필수). 층고가 없어 보류로 시작한다.
+ *   그 밖에 도면에서 0으로 읽은 미확인 고저차 하나(분기 뒤 첫 구간): [값이 있는 고저차 모두 확정] 시험용
  * - SEGMENT_DIAMETER: 앞 구간 두 개의 관경(새 배관이라 SHD 필수 아님)
  */
 
@@ -60,6 +61,14 @@ export function defaultValues(systemKey: string, nodes: PlanNode[], rows: Review
       ...(confirmed ? { adopted: { valueType: 'SEGMENT_HEIGHT', heightDiffM: 3.6 } } : { status: 'HELD', holdCode: 'NEEDS_FLOOR_HEIGHT', holdReason: '' }),
     });
   });
+  const flat = rows.find((r) => nodes.find((n) => n.id === r.from)?.kind !== 'OU');
+  if (flat) {
+    out.push({
+      ...base, itemId: `H-${flat.itemId}`, elementId: flat.itemId, valueType: 'SEGMENT_HEIGHT', shdRequired: true, modelCandidates: [],
+      original: { valueType: 'SEGMENT_HEIGHT', heightDiffM: 0 },
+      ...(confirmed ? { adopted: { valueType: 'SEGMENT_HEIGHT', heightDiffM: 0 } } : {}),
+    });
+  }
   rows.slice(0, 2).forEach((r) => {
     const [g, l] = r.diameterMm.split('/').map(Number);
     out.push({

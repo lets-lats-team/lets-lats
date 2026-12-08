@@ -211,7 +211,13 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     // 고저차
     const h = page.locator('.vals-sec', { hasText: '고저차' });
     for (const input of await h.getByRole('textbox').all()) await input.fill('3.6');
-    for (const btn of await h.getByRole('button', { name: '확정', exact: true }).all()) { await btn.click(); await expect(page.locator('#toast')).toContainText('고저차 확정'); }
+    // 확정한 줄은 목록에서 빠지므로 남은 첫 줄을 차례로 누른다
+    const rowConfirm = h.getByRole('button', { name: '확정', exact: true });
+    for (let n = await rowConfirm.count(); n > 0; n--) {
+      await rowConfirm.first().click();
+      await expect(page.locator('#toast')).toContainText('고저차 확정');
+      await expect(rowConfirm).toHaveCount(n - 1);
+    }
 
     await expect(page.getByText('이 계통의 SHD 필수 항목을 모두 확정했습니다.')).toBeVisible();
 
@@ -227,6 +233,37 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     await expect(page.getByLabel('targetVersion')).toHaveValue('1.9.14.0');
     await page.getByRole('button', { name: /출력 생성/ }).click();
     await expect(page.getByText('미확정 필수 항목')).toHaveCount(0);
+  });
+
+  test('고저차를 고치고 [확정]하지 않았으면 일괄 확정을 막고, 고친 값은 줄의 [확정]으로 저장된다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 화면');
+    await login(page);
+    await page.goto('/#values?p=p_a');
+    const h = page.locator('.vals-sec', { hasText: '고저차' });
+    const bulk = h.getByRole('button', { name: /^값이 있는 고저차 모두 확정/ });
+    const row = h.locator('.vals-row').filter({ hasText: '도면에서 읽은 값: 0' });
+    const input = row.getByRole('textbox');
+    await expect(input).toHaveValue('0');
+    await expect(bulk).toBeEnabled();
+
+    // 0을 -12로 고치고 [확정]을 누르지 않으면 일괄 확정을 막는다(원래 값 0이 저장되지 않게)
+    await input.fill('-12');
+    await expect(bulk).toBeDisabled();
+    await expect(h.getByText('입력한 값을 먼저 확정해 주세요')).toBeVisible();
+    // 같은 값으로 되돌리면 다시 쓸 수 있다('0.0'도 0과 같다)
+    await input.fill('0.0');
+    await expect(bulk).toBeEnabled();
+    await expect(h.getByText('입력한 값을 먼저 확정해 주세요')).toHaveCount(0);
+
+    // 고친 값은 줄의 [확정]으로 저장된다
+    await input.fill('-12');
+    await row.getByRole('button', { name: '확정', exact: true }).click();
+    await expect(page.locator('#toast')).toContainText('고저차 확정');
+    await expect(row).toHaveCount(0);
+    await expect(bulk).toBeDisabled(); // 남은 줄은 보류(층고 없음)뿐
+    await expect(h.getByText('입력한 값을 먼저 확정해 주세요')).toHaveCount(0);
+    await page.getByLabel('확정하지 않은 항목만 보기').uncheck();
+    await expect(h.locator('.vals-row').filter({ hasText: '도면에서 읽은 값: 0' }).getByRole('textbox')).toHaveValue('-12');
   });
 
   test('보류 코드는 서버 문구로, 레이어 역할에서 도면 단위를 골라 다시 분석한다', async ({ page, isMobile }) => {
