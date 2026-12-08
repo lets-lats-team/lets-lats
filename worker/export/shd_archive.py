@@ -264,8 +264,14 @@ def write_shd(tree: dict) -> bytes:
 
 def _by_prefix(items: list[tuple[str, Any]], what: str) -> list[tuple[str, Any]]:
     """키 앞 숫자 순서 ("10_x"가 "9_x" 뒤). 계통 키와 Child 키가 같은 규칙이다."""
+    def _prefix_num(kv: tuple[Any, Any]) -> int:
+        key = kv[0]
+        if not isinstance(key, str):
+            raise ValueError(f"{what} 키는 문자열이어야 함 ({key!r})")
+        return int(key.split("_", 1)[0])
+
     try:
-        return sorted(items, key=lambda kv: int(kv[0].split("_", 1)[0]))
+        return sorted(items, key=_prefix_num)
     except ValueError as e:
         raise ValueError(f"{what} 키는 '<순번>_<이름>' 모양이어야 함: {e}") from None
 
@@ -364,7 +370,10 @@ def read_shd(data: bytes) -> dict:
     """`.shd` 바이트 → 중간 트리. 형식이 어긋나거나 바이트가 남거나 모자라면 ShdFormatError.
 
     Child 키의 순번은 파일 안 순서다. `_`로 시작하는 키는 `.shdx`에 없는 칸의 값이다."""
-    if data[:1] == b"{":
+    if not isinstance(data, (bytes, bytearray)):
+        raise ShdFormatError("바이트 데이터가 아님")
+    trimmed = bytes(data).removeprefix(b"\xef\xbb\xbf").lstrip()
+    if trimmed[:1] in (b"{", b"["):
         raise ShdFormatError("JSON 내용이다 (.shdx나 중간 JSON을 .shd 이름으로 저장한 파일)")
     if data[:4] != FILE_MAGIC:
         raise ShdFormatError(f"첫 4바이트가 {FILE_MAGIC.hex(' ')}가 아님 ({data[:4].hex(' ')})")
@@ -501,3 +510,95 @@ class _ShdReader:
             raise ShdFormatError(f"{node['m_strUnitID'] or node['m_strUnitModelName']}의 m_dChildCount"
                                  f"({node['m_dChildCount']})가 실제 자식 수({count})와 다름")
         return node
+
+
+# ---------- 역읽기 값 대조 (T13 워커 부분) ----------
+
+def _verify_fields(spec, expected: dict, got: dict, path: str) -> None:
+    """기대값은 writer와 같게 기본값과 형식을 적용하고 복원값은 키 실제 존재와 형식을 엄격하게 대조한다."""
+    for name, kind, default in spec:
+        if name not in got:
+            raise ShdFormatError(f"{path}.{name}: 복원 트리에 필드가 없음")
+        ev = expected.get(name, default)
+        gv = got[name]
+        if kind == "s":
+            exp_val = str(ev)
+            if not isinstance(gv, str) or gv != exp_val:
+                raise ShdFormatError(f"{path}.{name}: 문자열 불일치 (기대 {exp_val!r}, 복원 {gv!r})")
+        elif kind == "f":
+            try:
+                exp_val = struct.unpack("<f", struct.pack("<f", float(ev)))[0]
+            except (TypeError, ValueError, OverflowError) as e:
+                raise ShdFormatError(f"{path}.{name}: 기대 실수 변환 실패 ({e})") from None
+            if not isinstance(gv, float) or not math.isfinite(gv) or not math.isfinite(exp_val) or gv != exp_val:
+                raise ShdFormatError(f"{path}.{name}: 실수 불일치 (기대 {exp_val!r}, 복원 {gv!r})")
+        else:
+            try:
+                exp_val = int(ev)
+            except (TypeError, ValueError) as e:
+                raise ShdFormatError(f"{path}.{name}: 기대 정수 변환 실패 ({e})") from None
+            if isinstance(gv, bool) or not isinstance(gv, int) or gv != exp_val:
+                raise ShdFormatError(f"{path}.{name}: 정수 불일치 (기대 {exp_val!r}, 복원 {gv!r})")
+
+
+def _verify_unit(expected: dict, got: Any, path: str, depth: int) -> None:
+    if depth > MAX_DEPTH:
+        raise ShdFormatError(f"{path}: 유닛 트리 깊이가 {MAX_DEPTH}를 넘음")
+    if not isinstance(got, dict):
+        raise ShdFormatError(f"{path}: 복원 유닛이 객체가 아님")
+    _verify_fields(UNIT_A_FIELDS, expected, got, path)
+    if "Pipe" not in got or not isinstance(got["Pipe"], dict):
+        raise ShdFormatError(f"{path}.Pipe: 복원 배관이 없거나 객체가 아님")
+    _verify_fields(PIPE_FIELDS, expected.get("Pipe") or {}, got["Pipe"], f"{path}.Pipe")
+    _verify_fields(UNIT_B_FIELDS, expected, got, path)
+    if int(expected.get("m_dUnitType", 0)) in ACCESSORY_UNIT_TYPES:
+        if "Accessories" not in got or not isinstance(got["Accessories"], list):
+            raise ShdFormatError(f"{path}.Accessories: 복원 부속 목록이 없거나 목록이 아님")
+        exp_accs = expected.get("Accessories") or []
+        got_accs = got["Accessories"]
+        if len(exp_accs) != len(got_accs):
+            raise ShdFormatError(f"{path}.Accessories: 부속 수 불일치 (기대 {len(exp_accs)}, 복원 {len(got_accs)})")
+        for i, (ea, ga) in enumerate(zip(exp_accs, got_accs)):
+            if not isinstance(ga, dict):
+                raise ShdFormatError(f"{path}.Accessories[{i}]: 복원 부속이 객체가 아님")
+            _verify_fields(ACCESSORY_FIELDS, ea, ga, f"{path}.Accessories[{i}]")
+    # 원본 말단 ROOM은 Child 키를 생략할 수 있고 복원 트리에는 모든 유닛에 Child 객체가 있어야 한다
+    if "Child" not in got or not isinstance(got["Child"], dict):
+        raise ShdFormatError(f"{path}.Child: 복원 자식 맵이 없거나 객체가 아님")
+    exp_children = _child_items(expected)
+    try:
+        got_children = _child_items(got)
+    except ValueError as e:
+        raise ShdFormatError(f"{path}.Child: {e}") from None
+    if len(exp_children) != len(got_children):
+        raise ShdFormatError(f"{path}.Child: 자식 수 불일치 (기대 {len(exp_children)}, 복원 {len(got_children)})")
+    for (ek, ec), (gk, gc) in zip(exp_children, got_children):
+        if gk != ek:
+            raise ShdFormatError(f"{path}.Child: 자식 키 불일치 (기대 {ek!r}, 복원 {gk!r})")
+        _verify_unit(ec, gc, f"{path}.Child[{gk}]", depth + 1)
+
+
+def verify_tree(expected: dict, got: Any) -> None:
+    """역읽기 트리(got)의 모든 저장 필드와 구조가 원본 중간 트리(expected)와 같은지 확인한다."""
+    if not isinstance(got, dict):
+        raise ShdFormatError("역읽기 결과가 객체가 아님")
+    if "ProjectInfo" not in got or not isinstance(got["ProjectInfo"], dict):
+        raise ShdFormatError("ProjectInfo가 없거나 객체가 아님")
+    _verify_fields(PROJECT_FIELDS, expected.get("ProjectInfo") or {}, got["ProjectInfo"], "ProjectInfo")
+
+    exp_systems = _system_items(expected)
+    try:
+        got_systems = _system_items(got)
+    except ValueError as e:
+        raise ShdFormatError(f"계통 키 오류: {e}") from None
+    if len(exp_systems) != len(got_systems):
+        raise ShdFormatError(f"계통 수 불일치 (기대 {len(exp_systems)}, 복원 {len(got_systems)})")
+    for (ek, esys), (gk, gsys) in zip(exp_systems, got_systems):
+        if gk != ek:
+            raise ShdFormatError(f"계통 키 불일치 (기대 {ek!r}, 복원 {gk!r})")
+        if not isinstance(gsys, dict):
+            raise ShdFormatError(f"{gk}: 복원 계통이 객체가 아님")
+        _verify_fields(SYSTEM_FIELDS, esys, gsys, gk)
+        if "UnitObject" not in gsys or not isinstance(gsys["UnitObject"], dict):
+            raise ShdFormatError(f"{gk}.UnitObject: 복원 실외기가 없거나 객체가 아님")
+        _verify_unit(esys.get("UnitObject") or {}, gsys["UnitObject"], f"{gk}.UnitObject", 0)
