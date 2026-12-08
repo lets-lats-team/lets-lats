@@ -49,7 +49,8 @@ const shd: Schemas["CreateExportRequest"] = {
 };
 
 // A08 요청의 checks에서는 extra를 생략할 수 있다
-const emptyChecks: Schemas["LatsChecksInput"] = {};
+const passed: Schemas["CheckStep"] = { result: "PASS" };
+const checksWithoutExtra: Schemas["LatsChecksInput"] = { shdImport: passed, valueMatch: passed, hvcReopen: passed, systemCheck: passed };
 
 function candidate(layer: Schemas["Layer"]): string {
   return layer.aiCandidate?.role ?? "-";
@@ -74,4 +75,4 @@ function problemCode(p: Schemas["Problem"]): string {
   return p.code + (p.currentReviewVersion ?? "");
 }
 
-export { state, preview, describe, adoptedLength, changeValue, shd, emptyChecks, candidate, documentOf, where, problemCode };
+export { state, preview, describe, adoptedLength, changeValue, shd, checksWithoutExtra, candidate, documentOf, where, problemCode };

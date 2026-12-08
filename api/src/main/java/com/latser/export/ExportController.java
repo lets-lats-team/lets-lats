@@ -8,6 +8,8 @@ import com.latser.common.Examples;
 import com.latser.common.NotFoundException;
 import com.latser.common.NotImplementedException;
 import com.latser.common.ObjectStorage;
+import com.latser.verification.LatsCheckRepository;
+import com.latser.verification.LatsCheckView;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.Valid;
@@ -38,12 +40,14 @@ class ExportController {
 
     private final ExportRepository exports;
     private final ObjectStorage storage;
+    private final LatsCheckRepository latsChecks;
     private final Access access;
 
-    ExportController(ExportRepository exports, ObjectStorage storage, Access access) {
+    ExportController(ExportRepository exports, ObjectStorage storage, LatsCheckRepository latsChecks, Access access) {
         this.access = access;
         this.exports = exports;
         this.storage = storage;
+        this.latsChecks = latsChecks;
     }
 
     @Operation(summary = "A06 출력 요청(CSV, PDF, SHD)")
@@ -69,13 +73,15 @@ class ExportController {
         ExportRepository.Row row = exports.find(exportId).orElseThrow(NotFoundException::new);
         String fileName = null;
         ObjectStorage.SignedUrl download = null;
+        List<LatsCheckView> checks = List.of();
         if (row.state() == ExportState.READY) {
             fileName = "%s_v%d.shd".formatted(row.systemKey(), row.reviewVersion());
             download = storage.presignGet(row.objectKey(), fileName);
+            checks = latsChecks.byExport(exportId);
         }
         return new ExportView(row.id(), row.analysisId(), row.format(), row.state(), row.systemKey(), row.reviewVersion(),
                 row.targetVersion(), fileName, download == null ? null : row.sha256(),
                 download == null ? null : download.url(), download == null ? null : download.expiresAt(),
-                row.errorCode(), row.createdAt(), List.of());
+                row.errorCode(), row.createdAt(), checks);
     }
 }

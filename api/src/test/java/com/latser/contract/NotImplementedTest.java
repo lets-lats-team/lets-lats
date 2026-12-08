@@ -1,8 +1,5 @@
 package com.latser.contract;
 
-import com.latser.auth.LoginUser;
-import com.latser.auth.Role;
-import java.util.UUID;
 import com.latser.common.Examples;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestInstance;
@@ -21,7 +18,6 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import java.util.stream.Stream;
 
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -33,8 +29,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class NotImplementedTest {
-
-    static final LoginUser VERIFIER = new LoginUser(UUID.randomUUID(), "verifier", "검증 담당", Role.VERIFIER);
 
     @Autowired
     MockMvc mvc;
@@ -48,10 +42,8 @@ class NotImplementedTest {
 
     Stream<Arguments> endpoints() {
         String analysis = "/api/analyses/" + Examples.ANALYSIS_ID;
-        String export = "/api/exports/" + Examples.EXPORT_ID;
         return Stream.of(
-                Arguments.of("A04A", HttpMethod.GET, analysis + "/background", null),
-                Arguments.of("A08", HttpMethod.POST, export + "/lats-checks", "CreateLatsCheckRequest"));
+                Arguments.of("A04A", HttpMethod.GET, analysis + "/background", null));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -60,9 +52,6 @@ class NotImplementedTest {
         MockHttpServletRequestBuilder req = request(method, url);
         if (bodySchema != null) {
             req.contentType(MediaType.APPLICATION_JSON).content(examples.body(bodySchema).toString());
-        }
-        if (id.equals("A08")) {
-            req.with(authentication(VERIFIER.authentication()));   // 검증 담당만 부를 수 있다
         }
         mvc.perform(req)
                 .andExpect(status().isNotImplemented())

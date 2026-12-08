@@ -1,5 +1,7 @@
 package com.latser;
 
+import com.latser.auth.LoginUser;
+import com.latser.auth.Role;
 import com.latser.common.Skeleton;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,12 +36,13 @@ import java.util.concurrent.TimeoutException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** 출력 요청 검사(A06, T13)와 조회(A07). 워커가 할 일은 SQL로 대신한다 */
+/** 출력 요청 검사(A06, T13)와 LATS 검증 기록(A07, A08, T17). 워커가 할 일은 SQL로 대신한다 */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
@@ -308,5 +311,83 @@ class ExportTest {
                 .andExpect(jsonPath("$.downloadExpiresAt").isNotEmpty()).andReturn().getResponse().getContentAsString());
         assertThat(ready.get("downloadUrl").asString()).startsWith(s3Endpoint + "/latser-test/exports/" + id + ".shd?")
                 .contains("response-content-disposition=attachment", "X-Amz-Signature=");
+    }
+
+    private LoginUser verifier() {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO app_user (id, auth_subject, role, display_name) VALUES (?, ?, 'VERIFIER', '검증 담당 A')", id, "t" + id);
+        return new LoginUser(id, "t" + id, "검증 담당 A", Role.VERIFIER);
+    }
+
+    private static final String PASSED = checks("PASS", "PASS", "PASS", "PASS");
+
+    private static String checks(String shdImport, String valueMatch, String hvcReopen, String systemCheck) {
+        return """
+                {"shdImport": {"result": "%s"}, "valueMatch": {"result": "%s"}, "hvcReopen": {"result": "%s"},
+                 "systemCheck": {"result": "%s", "note": "경고 0건"}}""".formatted(shdImport, valueMatch, hvcReopen, systemCheck);
+    }
+
+    private ResultActions check(LoginUser user, String exportId, String version, String sha, String result, String checks) throws Exception {
+        return mvc.perform(post("/api/exports/" + exportId + "/lats-checks").with(authentication(user.authentication()))
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"appVersion": "%s", "sha256": "%s", "result": "%s", "checks": %s}""".formatted(version, sha, result, checks)));
+    }
+
+    @Test
+    void verifierRecordsLatsCheck() throws Exception {
+        LoginUser verifier = verifier();
+        String id = readyExport();
+        mvc.perform(get("/api/exports/" + id)).andExpect(jsonPath("$.latsChecks").isEmpty());
+        check(verifier, id, "1.9.14.0", SHA, "FAIL", checks("FAIL", "SKIPPED", "SKIPPED", "SKIPPED")).andExpect(status().isCreated());
+        // Windows Get-FileHash는 대문자를 낸다
+        check(verifier, id, "1.9.14.0", SHA.toUpperCase(), "PASS", PASSED)
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.latsCheckId").isNotEmpty());
+
+        mvc.perform(get("/api/exports/" + id))
+                .andExpect(jsonPath("$.latsChecks[*].result", contains("PASS", "FAIL")))
+                .andExpect(jsonPath("$.latsChecks[0].checkedBy.userId").value(verifier.id().toString()))
+                .andExpect(jsonPath("$.latsChecks[0].checkedBy.displayName").value("검증 담당 A"))
+                .andExpect(jsonPath("$.latsChecks[0].appVersion").value("1.9.14.0"))
+                .andExpect(jsonPath("$.latsChecks[0].sha256").value(SHA))
+                .andExpect(jsonPath("$.latsChecks[0].checks.systemCheck.note").value("경고 0건"))
+                .andExpect(jsonPath("$.latsChecks[0].checks.extra").isMap())
+                .andExpect(jsonPath("$.latsChecks[0].checkedAt").isNotEmpty())
+                .andExpect(jsonPath("$.latsChecks[1].checks.shdImport.result").value("FAIL"));
+
+        // 상태를 읽은 직후 검증 기록이 생겨도 READY가 아닌 응답에는 넣지 않는다
+        jdbc.update("UPDATE export_run SET state = 'RUNNING' WHERE id = ?", UUID.fromString(id));
+        mvc.perform(get("/api/exports/" + id)).andExpect(jsonPath("$.state").value("RUNNING")).andExpect(jsonPath("$.latsChecks").isEmpty());
+    }
+
+    @Test
+    void latsCheckOfAnotherFileOrVersionIsRefused() throws Exception {
+        LoginUser verifier = verifier();
+        String id = readyExport();
+        check(verifier, id, "1.9.14.0", "cd".repeat(32), "PASS", PASSED)
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("CHECKSUM_MISMATCH"));
+        check(verifier, id, "1.9.13.23", SHA, "PASS", PASSED).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("TARGET_VERSION_MISMATCH")).andExpect(jsonPath("$.expectedVersion").value("1.9.14.0"));
+        // 전체 결과와 단계별 결과가 맞지 않는다
+        check(verifier, id, "1.9.14.0", SHA, "PASS", checks("PASS", "PASS", "SKIPPED", "PASS"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors[0].field").value("result"));
+        check(verifier, id, "1.9.14.0", SHA, "FAIL", PASSED)
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors[0].field").value("result"));
+        check(verifier, id, "1.9.14.0", SHA, "FAIL", checks("PASS", "PASS", "PASS", "FAIL").replace("경고 0건", " "))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors[0].field").value("checks.systemCheck.note"));
+        check(verifier, id, "1.9.14.0", SHA, "PASS", "{\"shdImport\": {\"result\": \"PASS\"}}").andExpect(status().isBadRequest());
+        check(verifier, UUID.randomUUID().toString(), "1.9.14.0", SHA, "PASS", PASSED).andExpect(status().isNotFound());
+        // 출력 소유자라도 검증 담당이 아니면 기록하지 못한다
+        check(TestcontainersConfiguration.SEED_LOGIN, id, "1.9.14.0", SHA, "PASS", PASSED).andExpect(status().isForbidden());
+
+        String queued = exportId(export());
+        check(verifier, queued, "1.9.14.0", SHA, "PASS", PASSED).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("EXPORT_NOT_CHECKABLE")).andExpect(jsonPath("$.currentState").value("QUEUED"));
+        UUID csv = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO export_run (id, analysis_id, system_graph_id, review_version, request_id, request_hash, format, state, snapshot_json, object_key, checksum_sha256)
+                VALUES (?, ?, ?, 3, ?, 'h', 'CSV', 'READY', '{}', ?, ?)""", csv, analysis, system, UUID.randomUUID(), "exports/" + csv, SHA);
+        check(verifier, csv.toString(), "1.9.14.0", SHA, "PASS", PASSED).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM lats_check WHERE export_id IN (?, ?, ?)", Integer.class,
+                UUID.fromString(id), UUID.fromString(queued), csv)).isZero();
     }
 }

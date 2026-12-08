@@ -234,7 +234,7 @@ class ValidationTest {
         ObjectNode upper = examples.body("CreateLatsCheckRequest");
         upper.put("sha256", upper.path("sha256").asString().toUpperCase());
         mvc.perform(request(HttpMethod.POST, EXPORT + "/lats-checks").contentType(MediaType.APPLICATION_JSON).content(upper.toString()))
-                .andExpect(status().isNotImplemented());
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -255,9 +255,13 @@ class ValidationTest {
     @Test
     void a08ChecksWithoutExtraIsAccepted() throws Exception {
         ObjectNode body = examples.body("CreateLatsCheckRequest");
-        body.putObject("checks");
+        ((ObjectNode) body.get("checks")).remove("extra");
+        // 본문 검사(400)를 통과해 없는 출력이라 404가 된다
         mvc.perform(request(HttpMethod.POST, EXPORT + "/lats-checks").contentType(MediaType.APPLICATION_JSON).content(body.toString()))
-                .andExpect(status().isNotImplemented());
+                .andExpect(status().isNotFound());
+
+        ((ObjectNode) body.get("checks")).remove("systemCheck");
+        expectInvalid(HttpMethod.POST, EXPORT + "/lats-checks", body, "checks.systemCheck");
     }
 
     @Test

@@ -4275,7 +4275,7 @@
       },
       "LatsChecksInput" : {
         "type" : "object",
-        "description" : "A08에 보내는 단계별 결과. 단계 이름은 LatsChecks와 같다. extra는 생략할 수 있다",
+        "description" : "A08에 보내는 단계별 결과. 단계 이름은 LatsChecks와 같다. 네 단계는 꼭 보내고 하지 않은 단계는 SKIPPED로 적는다. systemCheck가 FAIL이면 note에 원인을 적는다. extra는 생략할 수 있다",
         "properties" : {
           "extra" : {
             "type" : "object",
@@ -4285,62 +4285,24 @@
             "nullable" : true
           },
           "hvcReopen" : {
-            "oneOf" : [
-              {
-                "$ref" : "#/components/schemas/CheckStep"
-              },
-              {
-                "type" : "string",
-                "enum" : [
-                  null
-                ],
-                "nullable" : true
-              }
-            ]
+            "$ref" : "#/components/schemas/CheckStep"
           },
           "shdImport" : {
-            "oneOf" : [
-              {
-                "$ref" : "#/components/schemas/CheckStep"
-              },
-              {
-                "type" : "string",
-                "enum" : [
-                  null
-                ],
-                "nullable" : true
-              }
-            ]
+            "$ref" : "#/components/schemas/CheckStep"
           },
           "systemCheck" : {
-            "oneOf" : [
-              {
-                "$ref" : "#/components/schemas/CheckStep"
-              },
-              {
-                "type" : "string",
-                "enum" : [
-                  null
-                ],
-                "nullable" : true
-              }
-            ]
+            "$ref" : "#/components/schemas/CheckStep"
           },
           "valueMatch" : {
-            "oneOf" : [
-              {
-                "$ref" : "#/components/schemas/CheckStep"
-              },
-              {
-                "type" : "string",
-                "enum" : [
-                  null
-                ],
-                "nullable" : true
-              }
-            ]
+            "$ref" : "#/components/schemas/CheckStep"
           }
-        }
+        },
+        "required" : [
+          "hvcReopen",
+          "shdImport",
+          "systemCheck",
+          "valueMatch"
+        ]
       },
       "Layer" : {
         "type" : "object",
