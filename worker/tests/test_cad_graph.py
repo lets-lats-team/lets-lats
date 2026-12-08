@@ -12,8 +12,8 @@ import ezdxf
 import pytest
 
 from worker import cad_graph as cg
-from worker.export.shd_archive import read_shd
-from worker.jobs import render_export
+from worker.export.shd_archive import read_shd, verify_tree, write_shd
+from worker.export.shd_tree import build_tree
 
 ROLES = {"PIPE": "REFRIGERANT_PIPE", "OD": "UNIT_LABEL", "ID": "UNIT_LABEL", "J": "BRANCH_FITTING", "TAG": "PIPE_TAG",
          "LEG": "LEGEND_TABLE", "MARK": "UNIT_LABEL", "PIT": "UNKNOWN", "DRAIN": "DRAIN_PIPE"}
@@ -281,8 +281,11 @@ def test_input_unit_overrides_header():
 
 
 def shd_units(graph):
-    """실외기부터 같은 자식 위치를 따라가며 양끝 키로 역읽기 값을 비교한다."""
-    tree = read_shd(render_export(graph))
+    """실외기부터 같은 자식 위치를 따라가며 양끝 키로 역읽기 값을 비교한다.
+    cad_graph 결과는 도면 원본(타사) 모델이라 LG 카탈로그 검사 전 단계인 build_tree와 write_shd와 verify_tree로 확인한다."""
+    built = build_tree(graph)
+    tree = read_shd(write_shd(built))
+    verify_tree(built, tree)
     system, = (s for s in tree.values() if isinstance(s, dict) and "UnitObject" in s)
     odu = system["UnitObject"]
     actual, expected = {}, {}
@@ -505,7 +508,8 @@ def test_9_depth_limit_matches_exporter(monkeypatch):
         graph = system(run())["graph"]
         assert ("root" in graph) is ok
         if ok:
-            render_export(graph)
+            built = build_tree(graph)
+            verify_tree(built, read_shd(write_shd(built)))
         else:
             assert (graph["holdReason"], len(graph["nodes"]), graph["segments"]) == ("TOO_DEEP", 1, [])     # N8
 

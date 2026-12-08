@@ -158,13 +158,16 @@ class FakeDb:
     def expire_analyses(self):
         pass
 
+    def expire_exports(self):
+        pass
+
     def claim_analysis(self):
         job, self.analysis = self.analysis, None
         return job and {"attempt": 1, "document_id": "d1", "file_name": "도면.dxf", "input_json": {}, "ai_enabled": False, **job}
 
     def claim_export(self):
         job, self.export = self.export, None
-        return job
+        return job and {"attempt": 1, "format": "SHD", "target_version": "1.9.14.0", **job}
 
     def record_source(self, analysis_id, attempt, document_id, sha256, parser_version, ai_config, reuse_key):
         self.calls.append(("record_source", analysis_id, attempt, sha256))
@@ -180,8 +183,12 @@ class FakeDb:
         self.suggested, self.candidates = suggested, candidates
         return True
 
-    def finish_export(self, export_id, object_key, sha256, module_version):
-        self.calls.append(("finish_export", export_id, object_key, sha256))
+    def finish_export(self, export_id, attempt, object_key, sha256, module_version, upload):
+        if not self.lease_ok:
+            return False
+        upload()
+        self.calls.append(("finish_export", export_id, attempt, object_key, sha256, module_version))
+        return True
 
     def fail_analysis(self, analysis_id, attempt, code):
         self.calls.append(("fail_analysis", analysis_id, attempt, code))
@@ -189,8 +196,11 @@ class FakeDb:
     def release_analysis(self, analysis_id, attempt, code):
         self.calls.append(("release_analysis", analysis_id, attempt, code))
 
-    def fail_export(self, job_id, code):
-        self.calls.append(("fail_export", job_id, code))
+    def fail_export(self, job_id, attempt, code):
+        self.calls.append(("fail_export", job_id, attempt, code))
+
+    def release_export(self, job_id, attempt, code):
+        self.calls.append(("release_export", job_id, attempt, code))
 
 
 class FakeStorage:
@@ -263,14 +273,23 @@ def test_export_job_failure_marks_failed(monkeypatch):
     monkeypatch.setattr(jobs, "read_shd", lambda data: (_ for _ in ()).throw(ValueError("잘림")))
     db = FakeDb(export={"id": "e1", "snapshot_json": skeleton.SNAPSHOT})
     jobs.run_once(db, FakeStorage())
-    assert db.calls == [("fail_export", "e1", "SHD_READBACK_MISMATCH")]
+    assert db.calls == [("fail_export", "e1", 1, "SHD_READBACK_MISMATCH")]
+
+
+def test_export_job_transient_error_releases_lease():
+    class BrokenUpload(FakeStorage):
+        def upload(self, key, data):
+            raise OSError("S3 연결 끊김")
+    db = FakeDb(export={"id": "e1", "snapshot_json": skeleton.SNAPSHOT})
+    jobs.run_once(db, BrokenUpload())
+    assert db.calls == [("release_export", "e1", 1, "WORKER_ERROR")]
 
 
 def test_export_job_uploads_shd_and_checksum():
     db, storage = FakeDb(export={"id": "e1", "snapshot_json": skeleton.SNAPSHOT}), FakeStorage()
     assert jobs.run_once(db, storage) is True
-    data = storage.uploaded["exports/e1.shd"]
-    assert db.calls == [("finish_export", "e1", "exports/e1.shd", hashlib.sha256(data).hexdigest())]
+    data = storage.uploaded["exports/e1/attempt-1.shd"]
+    assert db.calls == [("finish_export", "e1", 1, "exports/e1/attempt-1.shd", hashlib.sha256(data).hexdigest(), "shd-s8 1")]
 
 
 def test_idle_when_no_job():
