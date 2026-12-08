@@ -143,12 +143,12 @@ export function ExportsPage() {
             ) : <div className="mut13">분석 상태와 출력 상태(QUEUED · RUNNING · READY · FAILED)는 따로 표시됩니다.</div>}
           </div>
           <div className="card pad20">
-            <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={e?.latsCheck.status ?? 'UNVERIFIED'} /></div>
+            <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={e?.latsCheck?.status ?? 'UNVERIFIED'} /></div>
             <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · SHDX 지원과 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
             <div className="vstep">
-              <div><b>Import CAD</b>{fmtStep(e?.latsCheck.steps?.importCad)}</div>
-              <div><b>LATS HVAC 저장 · 재열기</b>{fmtStep(e?.latsCheck.steps?.saveReopen)}</div>
-              <div><b>System Check</b>{fmtStep(e?.latsCheck.steps?.systemCheck)}</div>
+              <div><b>Import CAD</b>{fmtStep(e?.latsCheck?.steps?.importCad)}</div>
+              <div><b>LATS HVAC 저장 · 재열기</b>{fmtStep(e?.latsCheck?.steps?.saveReopen)}</div>
+              <div><b>System Check</b>{fmtStep(e?.latsCheck?.steps?.systemCheck)}</div>
             </div>
             {role === 'VERIFIER' ? (
               <div className="verbox">
