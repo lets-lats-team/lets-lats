@@ -1129,15 +1129,15 @@ export interface components {
             systemCheck?: components["schemas"]["CheckStep"] | (null);
             valueMatch?: components["schemas"]["CheckStep"] | (null);
         };
-        /** @description A08에 보내는 단계별 결과. 단계 이름은 LatsChecks와 같다. extra는 생략할 수 있다 */
+        /** @description A08에 보내는 단계별 결과. 단계 이름은 LatsChecks와 같다. 네 단계는 꼭 보내고 하지 않은 단계는 SKIPPED로 적는다. systemCheck가 FAIL이면 note에 원인을 적는다. extra는 생략할 수 있다 */
         LatsChecksInput: {
             extra?: {
                 [key: string]: components["schemas"]["CheckStep"];
             } | null;
-            hvcReopen?: components["schemas"]["CheckStep"] | (null);
-            shdImport?: components["schemas"]["CheckStep"] | (null);
-            systemCheck?: components["schemas"]["CheckStep"] | (null);
-            valueMatch?: components["schemas"]["CheckStep"] | (null);
+            hvcReopen: components["schemas"]["CheckStep"];
+            shdImport: components["schemas"]["CheckStep"];
+            systemCheck: components["schemas"]["CheckStep"];
+            valueMatch: components["schemas"]["CheckStep"];
         };
         /** @description 도면 레이어 요약. role은 담당자가 정한 역할이고 첫 분석이면 null이다. aiCandidate는 L1 후보다 */
         Layer: {

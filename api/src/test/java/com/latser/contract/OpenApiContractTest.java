@@ -252,7 +252,7 @@ class OpenApiContractTest {
                 Map.entry("ShdExportRequest", Set.of("systemKey", "reviewVersion", "format", "targetVersion", "requestId")),
                 Map.entry("CsvExportRequest", Set.of("systemKey", "reviewVersion", "format", "requestId")),
                 Map.entry("PdfExportRequest", Set.of("systemKey", "reviewVersion", "format", "requestId")),
-                Map.entry("LatsChecksInput", Set.<String>of()),
+                Map.entry("LatsChecksInput", Set.of("shdImport", "valueMatch", "hvcReopen", "systemCheck")),
                 Map.entry("CreateLatsCheckRequest", Set.of("appVersion", "sha256", "result", "checks")),
                 Map.entry("CheckStep", Set.of("result")));
         required.forEach((name, fields) -> assertThat(new HashSet<>(strings(schemas.path(name).path("required")))).as(name).isEqualTo(fields));

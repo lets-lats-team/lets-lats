@@ -16,6 +16,7 @@ public record CreateLatsCheckRequest(
         @Schema(description = "검사한 파일의 SHA-256(16진수 64자). 대소문자를 모두 받고 서버는 소문자로 바꿔 출력 파일과 비교한다",
                 example = Examples.SHA256)
         @NotNull @Pattern(regexp = "^[0-9a-fA-F]{64}$") String sha256,
+        @Schema(description = "전체 결과. PASS는 네 단계가 모두 PASS일 때만, FAIL은 FAIL인 단계가 있을 때만 받는다")
         @NotNull LatsCheckResult result,
         @NotNull @Valid LatsChecksInput checks,
         @Schema(description = "근거 파일 키(A08A, 시연 뒤)", example = "exports/6c3d5e7f/lats-checks/screen-01.png") @Nullable
