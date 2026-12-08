@@ -15,6 +15,7 @@ import { useUi } from '../../store/uiStore';
 import { CadViewer } from '../review/CadViewer';
 import { useReviewReady } from '../review/ReviewPage';
 import { currentSystem } from '../../lib/system';
+import { itemName } from '../../lib/names';
 
 /**
  * 검토 요약 — "위험한 것부터 보세요".
@@ -190,7 +191,7 @@ function ItemSection({ title, items, nodes, hint, action, sel, onRow, onAct, emp
                     <Icon name={tier === 'missing' ? (it.holdCode === 'NO_VERTICAL_EVIDENCE' ? 'i-pen' : 'i-xc') : it.source === 'AI' ? 'i-info' : 'i-alert'} />
                   </span>
                   <span className="ilist-t">
-                    <b><span className="num">{it.itemId}</span> {label(it, nodes)}</b>
+                    <b><span className="num">{itemName(it)}</span> {label(it, nodes)}</b>
                     <span className={`why ${tier} ${it.source === 'AI' ? 'ai' : ''}`}>{whyShort(it)}</span>
                   </span>
                 </button>
@@ -260,7 +261,7 @@ function BulkSheet({ a, nodes, cand, excluded, busy, onClose, onConfirm }: {
           <li key={it.itemId}>
             <button onClick={() => open(it.itemId)} aria-pressed={peek === it.itemId} title="도면에서 위치 보기">
               <Icon name={tab === 'out' ? TIER_ICON[tierOf(it)] : 'i-ok'} className={`ico ${tab === 'out' ? tierOf(it) : 'cand'}`} />
-              <b className="num">{it.itemId}</b>
+              <b className="num">{itemName(it)}</b>
               <span><span>{label(it, nodes)}</span><small>{tab === 'out' ? whyShort(it) : `CAD · ${it.sourceRef.layer} · 핸들 ${it.sourceRef.handle}`}</small></span>
               <em className="num">{lengthOf(it).toFixed(2)} m</em>
             </button>
@@ -349,6 +350,8 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
   const tier = tierOf(it);
   const kind = inputKindOf(it);
   const projectId = a.projectId;
+  /** 이어지지 않은 계통(서버가 확정을 받지 않음) · 층고가 없어 길이와 고저차가 함께 빈 구간: 값을 넣지 않고 다른 화면으로 보낸다 */
+  const redirect = kind === 'LINK' ? { view: 'link', label: '배관 잇기' } : kind === 'FLOOR_HEIGHT' ? { view: 'layers', label: '층고 입력하러 가기' } : null;
   const [floorH, setFloorH] = useState(() => floorStore.get()[projectId] ?? 3.6);
   const [floors, setFloors] = useState(1);
   const marked = it.check?.match(/L=([\d.]+)/)?.[1];
@@ -367,7 +370,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
   const reasonFor = (m: Method, h = floorH, n = floors) => ({
     floor: `공사 조건 층고 ${h.toFixed(1)} m × ${n}개 층 적용`, field: '현장 실측값', riser: '입상도 치수 확인',
     estimate: '도면 1:100 가정 추정값 확인', dim: '도면 치수 표기 확인', plan: '평면 계산값 원본 확인',
-    mark: `도면 표기 L=${marked} m 채택`, ai: '원본 표기와 AI 추천 일치 확인', other: prev ? `앞 구간(${prev.itemId})과 같은 관경` : '원본 표기 확인',
+    mark: `도면 표기 L=${marked} m 채택`, ai: '원본 표기와 AI 추천 일치 확인', other: prev ? `앞 구간(${itemName(prev)})과 같은 관경` : '원본 표기 확인',
   }[m]);
   const [reason, setReason] = useState(reasonFor(initial));
 
@@ -402,7 +405,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
       ops.push({ itemId: it.itemId, action: 'EDIT', valueKind, value: v, evidence, reason });
     }
     ops.push({ itemId: it.itemId, action: 'CONFIRM', reason });
-    let what = `${it.itemId} 확정`;
+    let what = `${itemName(it)} 확정`;
     if (method === 'floor' && applyAll && sameRiser.length) {
       for (const o of sameRiser) {
         ops.push({ itemId: o.itemId, action: 'EDIT', valueKind: 'VERTICAL', value: v, evidence, reason }, { itemId: o.itemId, action: 'CONFIRM', reason });
@@ -415,7 +418,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
   const hold = async () => {
     // 이미 보류된 항목은 저장 없이 넘긴다 (요약에 그대로 남는다)
     if (it.status === 'HELD') return onNext();
-    if (await submit([{ itemId: it.itemId, action: 'HOLD', reason: reason.trim() || '현장 확인 필요', evidence: reason }], `${it.itemId} 보류`)) onNext();
+    if (await submit([{ itemId: it.itemId, action: 'HOLD', reason: reason.trim() || '현장 확인 필요', evidence: reason }], `${itemName(it)} 보류`)) onNext();
   };
 
   const chips: [Method, string][] = tier === 'review'
@@ -429,7 +432,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
     <div className="focus-body">
       <div className="focus-title">
         <div>
-          <b><span className="num">{it.itemId}</span> · {label(it, nodes)}</b>
+          <b><span className="num">{itemName(it)}</span> · {label(it, nodes)}</b>
           <span className="mut13">관경 Ø{it.diameterMm} · 평면 {it.planLengthM.toFixed(2)} m{it.source === 'AI' ? ' · AI 추천' : ''}</span>
         </div>
         <span className={`tier-pill ${tier}`}><Icon name={TIER_ICON[tier]} />{TIER_LABEL[tier]}</span>
@@ -444,6 +447,15 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
         </div>
       )}
 
+      {redirect ? (
+        <>
+          {kind === 'FLOOR_HEIGHT' && <p className="mut13">층고를 넣고 다시 분석하면 서버가 구간 길이와 고저차를 함께 계산합니다. 지금까지 확정한 값은 새 분석으로 이어지지 않습니다.</p>}
+          <div className="sheet-act focus-act">
+            <button className="btn b-ghost" onClick={hold} disabled={busy}><Icon name="i-hold" />{it.status === 'HELD' ? '나중에' : '보류'}</button>
+            <button className="btn b-pri" onClick={() => go(redirect.view, projectId)}>{redirect.label} <Icon name="i-arrow" /></button>
+          </div>
+        </>
+      ) : <>
       {kind === 'VERTICAL' && tier === 'missing' && <label className="focus-lbl" htmlFor="fv">수직 보정값</label>}
       {kind === 'LENGTH' && tier === 'missing' && <label className="focus-lbl" htmlFor="fv">길이 (채택값)</label>}
       {needsValue && method !== 'other' && (
@@ -482,7 +494,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
       {method === 'floor' && sameRiser.length > 0 && (
         <label className="apply-all">
           <input type="checkbox" checked={applyAll} onChange={(e) => setApplyAll(e.target.checked)} />
-          <span>남은 입상 구간 <b>{sameRiser.length}개</b>({sameRiser.map((i) => i.itemId).join(', ')})에도 같은 값 적용</span>
+          <span>남은 입상 구간 <b>{sameRiser.length}개</b>({sameRiser.map((i) => itemName(i)).join(', ')})에도 같은 값 적용</span>
         </label>
       )}
       <label className="focus-reason">
@@ -494,6 +506,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
         <button className="btn b-ghost" onClick={hold} disabled={busy}><Icon name="i-hold" />{it.status === 'HELD' ? '나중에' : '보류'}</button>
         <button className="btn b-pri" onClick={confirm} disabled={!canSave}>{busy ? <BusyLabel>저장 중</BusyLabel> : nextLabel}</button>
       </div>
+      </>}
     </div>
   );
 }

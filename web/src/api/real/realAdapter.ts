@@ -1,11 +1,12 @@
 import type { ApiAdapter } from '../adapter';
 import {
-  ApiError, HTTP_GUIDE, type Analysis, type AppEvent, type CreateExportBody, type CreateProjectBody,
+  ApiError, type Analysis, type AppEvent, type CreateExportBody, type CreateProjectBody,
   type ExportJob, type LatsCheckBody, type Project, type RegisterDocumentBody, type ReviewPatchBody,
   type StartAnalysisBody, type Topology, type CatalogModel, type ReviewSaved, type UploadRequestBody, type UploadTicket,
 } from '../contracts';
 import type { components } from '../generated/openapi';
 import { loadAnalysis, shdExportBody } from './loadAnalysis';
+import { problemError, type Problem } from './problem';
 import { a03Body } from '../../lib/reanalysis';
 import { toReviewChanges } from '../../lib/reviewChanges';
 import { drawingApi } from '../drawing';
@@ -48,22 +49,6 @@ export async function http<T>(method: string, path: string, body?: unknown, sign
     throw problemError(res.status, res.statusText, payload);
   }
   return (res.status === 204 ? undefined : await res.json()) as T;
-}
-
-type Problem = components['schemas']['Problem'];
-
-/**
- * 계약의 Problem(detail, code, errors, items, currentReviewVersion …)을 ApiError로 바꾼다.
- * 필드 오류가 있으면 첫 오류를 문구 뒤에 붙이고, 422의 미확정 항목은 details.missing으로도 넘긴다.
- */
-export function problemError(status: number, statusText: string, p: Partial<Problem>): ApiError {
-  const field = p.errors?.[0];
-  const base = p.detail || p.title || HTTP_GUIDE[status] || statusText || `요청이 실패했습니다 (HTTP ${status}).`;
-  const message = field ? `${base} (${field.field}: ${field.message})` : base;
-  return new ApiError(status, p.code ?? `HTTP_${status}`, message, {
-    ...p,
-    missing: p.items?.map((i) => ({ itemId: i.itemId, status: i.status, reason: i.targetKey })) as never,
-  });
 }
 
 /** 계약에 없거나(시연 뒤) 서버가 아직 501인 호출은 실제 API 모드에서 네트워크로 보내지 않는다 */

@@ -33,17 +33,18 @@ export const TIER_ICON: Record<Tier, string> = { missing: 'i-xc', review: 'i-ale
 /** 보류 코드별: 목록 한 줄 문구 · 상세 안내 · 입력할 값 종류 */
 const HOLD: Partial<Record<HoldCode | string, { short: string; guide: string; input: InputKind }>> = {
   // 서버(PR 13) 보류 코드
-  NEEDS_FLOOR_HEIGHT: { short: '층고가 없어 수직 길이를 계산하지 못했습니다', guide: '층고가 없어 수직 길이를 계산하지 못했습니다. 층고 × 층 수나 현장 실측값을 넣어 주세요.', input: 'VERTICAL' },
+  NEEDS_FLOOR_HEIGHT: { short: '층고가 없어 수직 길이를 계산하지 못했습니다', guide: '층고가 없어 수직 길이를 계산하지 못했습니다. 레이어 역할 화면에서 층고를 넣고 다시 분석하면 구간 길이와 고저차를 함께 계산합니다.', input: 'FLOOR_HEIGHT' },
   NEEDS_UNIT: { short: '도면의 단위를 알 수 없습니다', guide: '도면의 단위를 알 수 없습니다. 레이어 역할에서 단위(mm · m)를 정해 다시 분석하거나 값을 직접 넣어 주세요.', input: 'LENGTH' },
   CAD_UNREADABLE: { short: '도면에서 값을 찾지 못했습니다', guide: '도면에서 값을 찾지 못했습니다. 원본 위치를 보고 직접 입력하세요.', input: 'LENGTH' },
   CAD_CONFLICT: { short: '도면의 값이 서로 다릅니다', guide: '도면의 값이 서로 다릅니다. 원본 위치를 보고 맞는 값을 고르세요.', input: 'LENGTH' },
-  CAD_DISCONNECTED: { short: '배관이 중간에 끊겨 있습니다', guide: '배관이 중간에 끊겨 있습니다. 배관 잇기로 이어 주거나 값을 직접 넣어 주세요.', input: 'LENGTH' },
-  CAD_NO_OUTDOOR: { short: '실외기에 이어지지 않은 배관입니다', guide: '실외기에 이어지지 않은 배관입니다. 배관 잇기로 실외기와 이어 주세요.', input: 'LENGTH' },
-  CAD_UNKNOWN_UNIT_KIND: { short: '실내기인지 실외기인지 알 수 없습니다', guide: '실내기인지 실외기인지 알 수 없습니다. 배관 잇기에서 장비 종류를 정해 주세요.', input: 'LENGTH' },
-  CAD_MULTIPLE_OUTDOOR: { short: '실외기가 여러 대 이어져 있습니다', guide: '실외기가 여러 대 이어져 있습니다. 원본을 보고 계통을 확인해 주세요.', input: 'LENGTH' },
-  CAD_NOT_BINARY: { short: '두 갈래로 나뉘지 않는 배관이 있습니다', guide: '두 갈래로 나뉘지 않는 배관이 있습니다. 원본을 보고 확인해 주세요.', input: 'LENGTH' },
-  CAD_CYCLE: { short: '배관이 고리 모양으로 이어져 있습니다', guide: '배관이 고리 모양으로 이어져 있습니다. 원본을 보고 확인해 주세요.', input: 'LENGTH' },
-  CAD_TOO_DEEP: { short: '분기 단계가 너무 많습니다', guide: '분기 단계가 너무 많습니다. 원본을 보고 확인해 주세요.', input: 'LENGTH' },
+  // 이어지지 않은 계통: 서버가 확정을 받지 않는다. 값을 넣지 않고 배관 잇기로 보낸다(input: LINK)
+  CAD_DISCONNECTED: { short: '배관이 중간에 끊겨 있습니다', guide: '배관이 중간에 끊겨 있습니다. 배관 잇기로 이어 주세요.', input: 'LINK' },
+  CAD_NO_OUTDOOR: { short: '실외기에 이어지지 않은 배관입니다', guide: '실외기에 이어지지 않은 배관입니다. 배관 잇기로 실외기와 이어 주세요.', input: 'LINK' },
+  CAD_UNKNOWN_UNIT_KIND: { short: '실내기인지 실외기인지 알 수 없습니다', guide: '실내기인지 실외기인지 알 수 없습니다. 배관 잇기에서 장비 종류를 정해 주세요.', input: 'LINK' },
+  CAD_MULTIPLE_OUTDOOR: { short: '실외기가 여러 대 이어져 있습니다', guide: '실외기가 여러 대 이어져 있습니다. 원본을 보고 배관 잇기에서 계통을 정리해 주세요.', input: 'LINK' },
+  CAD_NOT_BINARY: { short: '두 갈래로 나뉘지 않는 배관이 있습니다', guide: '두 갈래로 나뉘지 않는 배관이 있습니다. 원본을 보고 배관 잇기에서 이음을 확인해 주세요.', input: 'LINK' },
+  CAD_CYCLE: { short: '배관이 고리 모양으로 이어져 있습니다', guide: '배관이 고리 모양으로 이어져 있습니다. 원본을 보고 배관 잇기에서 이음을 확인해 주세요.', input: 'LINK' },
+  CAD_TOO_DEEP: { short: '분기 단계가 너무 많습니다', guide: '분기 단계가 너무 많습니다. 원본을 보고 배관 잇기에서 이음을 확인해 주세요.', input: 'LINK' },
   USER_HELD: { short: '담당자가 보류했습니다', guide: '담당자가 보류했습니다.', input: 'LENGTH' },
   NO_VERTICAL_EVIDENCE: { short: '수직 길이 근거 없음', guide: '수직 길이 근거가 없어 SHD를 만들 수 없어요. 층고 × 층 수나 현장 실측값을 넣어 주세요.', input: 'VERTICAL' },
   NO_SCALE_EVIDENCE: { short: '축척 근거 없음', guide: '도면 축척 표기를 찾지 못해 길이를 확정할 수 없어요. 도면의 치수 표기나 현장 실측값으로 길이를 넣어 주세요.', input: 'LENGTH' },
@@ -53,7 +54,14 @@ const HOLD: Partial<Record<HoldCode | string, { short: string; guide: string; in
   AI_NO_RESPONSE: { short: 'AI 응답 없음', guide: '원본 위치를 보고 직접 입력하세요.', input: 'LENGTH' },
   AI_DISABLED: { short: 'AI 꺼짐 · 직접 입력', guide: 'AI 외부 전송이 꺼진 작업이에요. 원본 위치를 보고 직접 입력하세요.', input: 'LENGTH' },
 };
-export type InputKind = 'VERTICAL' | 'LENGTH' | 'DIAMETER';
+/** LINK: 배관 잇기로 보낸다(확정 불가) · FLOOR_HEIGHT: 레이어 역할 화면에서 층고를 넣고 다시 분석한다 */
+export type InputKind = 'VERTICAL' | 'LENGTH' | 'DIAMETER' | 'LINK' | 'FLOOR_HEIGHT';
+
+/** 이어지지 않은 계통의 보류 코드. 서버가 확정을 받지 않으니 [확정] 대신 [배관 잇기]로 안내한다 */
+export const LINK_CODES = ['CAD_DISCONNECTED', 'CAD_NO_OUTDOOR', 'CAD_CYCLE', 'CAD_MULTIPLE_OUTDOOR', 'CAD_UNKNOWN_UNIT_KIND', 'CAD_NOT_BINARY', 'CAD_TOO_DEEP'];
+export const needsLink = (code: string | null | undefined) => !!code && LINK_CODES.includes(code);
+/** 층고가 없어 보류(길이 · 고저차 둘 다 비어 있음). 직접 입력 대신 층고를 넣고 다시 분석한다 */
+export const needsFloorHeight = (code: string | null | undefined) => code === 'NEEDS_FLOOR_HEIGHT';
 
 /** 보류 이유 한 줄. 담당자 보류(USER_HELD)는 담당자가 쓴 이유를 함께, 모르는 코드는 "확인이 필요합니다" */
 export function holdText(code: string | null | undefined, reason?: string | null): string {

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Analysis } from '../src/api/contracts';
+import type { Analysis, ReviewAction } from '../src/api/contracts';
 import type { components } from '../src/api/generated/openapi';
 import { toReviewChanges } from '../src/lib/reviewChanges';
 import { loadAnalysis, shdExportBody } from '../src/api/real/loadAnalysis';
@@ -20,14 +20,15 @@ const analysis = {
 } as unknown as Analysis;
 
 test('A05 본문: reason은 비우지 않고, value는 값 전체, 관경 · 수직 값은 같은 구간 항목으로, actor는 보내지 않는다', () => {
-  const changes = toReviewChanges([
+  // 동작마다 따로 바꿔 본다(한 요청에 같은 항목이 여럿이면 합쳐지므로 아래 테스트에서 따로 본다)
+  const changes = ([
     { itemId: 'len-3', action: 'CONFIRM' },
     { itemId: 'eq-1', action: 'CONFIRM', reason: 'LG 모델로 변경', full: { valueType: 'EQUIPMENT', elementKind: 'INDOOR_UNIT', model: 'RNW072QT2S', capacityKw: 7.2 } },
     { itemId: 'len-3', action: 'HOLD' },
     { itemId: 'len-3', action: 'EDIT', value: 4.2, reason: '현장 실측' },
     { itemId: 'len-3', action: 'EDIT', diameter: 'Ø15.88/9.52', reason: '관경 표기' },
     { itemId: 'len-3', action: 'EDIT', valueKind: 'VERTICAL', value: 3.6, reason: '층고' },
-  ], analysis);
+  ] as ReviewAction[]).flatMap((o) => toReviewChanges([o], analysis));
   expect(changes).toEqual([
     { action: 'CONFIRM', itemId: 'len-3', reason: '확인' },
     { action: 'CONFIRM', itemId: 'eq-1', reason: 'LG 모델로 변경', value: { valueType: 'EQUIPMENT', elementKind: 'INDOOR_UNIT', model: 'RNW072QT2S', capacityKw: 7.2 } },
@@ -37,6 +38,75 @@ test('A05 본문: reason은 비우지 않고, value는 값 전체, 관경 · 수
     { action: 'EDIT', itemId: 'h-3', reason: '층고', value: { valueType: 'SEGMENT_HEIGHT', heightDiffM: 3.6 } },
   ]);
   expect(JSON.stringify(changes)).not.toContain('actor');
+});
+
+test('A05 본문: 값을 고쳐 확정하면 같은 itemId는 value를 실은 CONFIRM 하나만 간다', () => {
+  const changes = toReviewChanges([
+    { itemId: 'len-3', action: 'EDIT', valueKind: 'ADOPTED', value: 4.2, reason: '현장 실측값' },
+    { itemId: 'len-3', action: 'CONFIRM', reason: '현장 실측값' },
+    // 수직 값은 고저차 항목으로 가므로 구간 확정과 겹치지 않는다
+    { itemId: 'len-3', action: 'EDIT', valueKind: 'VERTICAL', value: -12, reason: '층고' },
+    { itemId: 'eq-1', action: 'CONFIRM', reason: '확인' },
+    { itemId: 'eq-1', action: 'CONFIRM', reason: '확인' },
+  ], analysis);
+  const ids = changes.map((c) => c.itemId);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(changes).toEqual([
+    { action: 'CONFIRM', itemId: 'len-3', reason: '현장 실측값', value: { valueType: 'SEGMENT_LENGTH', lengthKind: 'FIELD_INPUT', lengthM: 4.2, elbowCount: 2 } },
+    { action: 'EDIT', itemId: 'h-3', reason: '층고', value: { valueType: 'SEGMENT_HEIGHT', heightDiffM: -12 } },
+    { action: 'CONFIRM', itemId: 'eq-1', reason: '확인' },
+  ]);
+});
+
+test('400 알림: 필드 경로(items[0].itemId) 없이 errors[0].message만 보인다', async () => {
+  const { problemError } = await import('../src/api/real/problem');
+  const e = problemError(400, 'Bad Request', { detail: '요청이 올바르지 않습니다', errors: [{ field: 'items[0].itemId', message: '같은 항목이 두 번 있습니다' }] } as never);
+  expect(e.message).toBe('같은 항목이 두 번 있습니다');
+  expect(e.message).not.toContain('items[0]');
+});
+
+test('화면 이름: 긴 itemId 대신 elementId로 구간 · 분기 이름을 만든다', async () => {
+  const { elementName, itemName } = await import('../src/lib/names');
+  expect(elementName('seg-1')).toBe('구간 1');
+  expect(elementName('branch-1')).toBe('분기 1');
+  expect(elementName('seg-1-feed-1')).toBe('구간 1 연결관 1');
+  expect(itemName({ itemId: '20bf1b90-aff3-4a1b-b923-c4d5e6f70812', elementId: 'seg-12' })).toBe('구간 12');
+  expect(itemName({ itemId: '20bf1b90-aff3-4a1b-b923-c4d5e6f70812', elementId: null })).not.toContain('20bf1b90');
+  expect(itemName({ itemId: 'S-01' })).toBe('S-01'); // Mock
+});
+
+test('장비 모델: EQUIPMENT 항목의 adopted, 없으면 original, 그것도 없으면 모델 확인 필요', async () => {
+  const { equipmentModel } = await import('../src/lib/names');
+  const n = { id: 'idu-1', label: 'I-1', kind: 'IDU', x: 0, y: 0 } as const;
+  const a = (adopted: unknown, model: string | null) => ({ valueItems: [{ valueType: 'EQUIPMENT', elementId: 'idu-1', original: { valueType: 'EQUIPMENT', model }, adopted }] }) as unknown as Analysis;
+  expect(equipmentModel(a({ valueType: 'EQUIPMENT', model: 'RNW072' }, 'FXFQ71'), n)).toBe('RNW072');
+  expect(equipmentModel(a(null, 'FXFQ71'), n)).toBe('FXFQ71');
+  expect(equipmentModel(a(null, null), n)).toBe('모델 확인 필요');
+  expect(equipmentModel({ valueItems: [] } as unknown as Analysis, n)).toBe('모델 확인 필요');
+});
+
+test('검토 항목이 없는 PIPE_SEGMENT만 있는 계통도 배관을 그리고, 화면 맞춤에 넣는다', async () => {
+  const { fromAnalysisView } = await import('../src/api/real/analysisMapping');
+  const a = fromAnalysisView({
+    analysisId: 'an', projectId: 'p', state: 'REVIEW', reviewVersion: 1, compareVersion: 1, attemptNo: 1, maxAttempts: 3,
+    input: { drawingId: 'd', documentIds: [], pipingMode: 'NEW_ROUTE', scope: {} }, layers: [], reviewItems: [],
+    systems: [{ systemKey: 'X', segmentCount: 0, indoorUnitCount: 1, heldCount: 0, pendingCount: 0, shdRequiredUnconfirmedCount: 1, lengthSummaries: [] }],
+    preview: {
+      systemKey: 'X', hasBackground: false, bounds: { minX: 0, minY: 0, maxX: 1, maxY: 1 } as never,
+      elements: [
+        { elementId: 'ou-1', elementKind: 'OUTDOOR_UNIT', points: [[-500000, 1200000]] },
+        { elementId: 'seg-1', elementKind: 'PIPE_SEGMENT', points: [[-500000, 1200000], [-440000, 1200000], [-440000, 1150000]] },
+        { elementId: 'seg-1-feed-1', elementKind: 'PIPE_SEGMENT', fromNodeId: 'ou-1', toNodeId: 'ou-2' },
+        { elementId: 'ou-2', elementKind: 'OUTDOOR_UNIT', points: [[-500500, 1200000]] },
+      ],
+    },
+  } as unknown as View, 'X');
+  expect(a.reviewItems).toHaveLength(0);
+  expect(a.pipes?.map((p) => p.elementId)).toEqual(['seg-1', 'seg-1-feed-1']);
+  for (const p of a.pipes!.flatMap((x) => x.points)) {
+    expect(p[0]).toBeGreaterThanOrEqual(30); expect(p[0]).toBeLessThanOrEqual(970);
+    expect(p[1]).toBeGreaterThanOrEqual(30); expect(p[1]).toBeLessThanOrEqual(670);
+  }
 });
 
 const view = (over: Partial<View>): View => ({
@@ -141,7 +211,7 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     // 고저차
     const h = page.locator('.vals-sec', { hasText: '고저차' });
     for (const input of await h.getByRole('textbox').all()) await input.fill('3.6');
-    for (const btn of await h.getByRole('button', { name: '확정' }).all()) { await btn.click(); await expect(page.locator('#toast')).toContainText('고저차 확정'); }
+    for (const btn of await h.getByRole('button', { name: '확정', exact: true }).all()) { await btn.click(); await expect(page.locator('#toast')).toContainText('고저차 확정'); }
 
     await expect(page.getByText('이 계통의 SHD 필수 항목을 모두 확정했습니다.')).toBeVisible();
 

@@ -14,12 +14,14 @@ export const ptKey = (x: number, y: number) => `${x}:${y}`;
 
 interface VB { x: number; y: number; w: number; h: number }
 
-export function TopologyViewer({ topology, hints, used, pick, focus, onPick, onSelectFragment }: {
+export function TopologyViewer({ topology, hints, used, pick, picks = [], focus, onPick, onSelectFragment }: {
   topology: Topology;
   hints: TopologyHints;
   /** 이미 이은 열린 끝(좌표 키). 다시 고르지 못한다 */
   used: Set<string>;
   pick: PickRef | null;
+  /** 함께 고른 장비(종류를 한 번에 정할 때). pick과 같은 고리로 표시한다 */
+  picks?: PickRef[];
   /** 이 묶음 자리로 확대(key가 바뀔 때마다) */
   focus: { f: number; key: number } | null;
   onPick: (p: PickRef) => void;
@@ -257,6 +259,12 @@ export function TopologyViewer({ topology, hints, used, pick, focus, onPick, onS
           return <rect key={i} x={x - R.unit * 1.3} y={y - R.unit * 1.3} width={R.unit * 2.6} height={R.unit * 2.6} rx={R.unit * 0.3} className={`tv-hint k-${h.kind}`} />;
         })}
         {pickPt && (() => { const [x, y] = L(pickPt.x, pickPt.y); return <circle cx={x} cy={y} r={R.ring} className="tv-ring" />; })()}
+        {picks.map((p) => {
+          const un = p.kind === 'unit' ? topology.fragments[p.f]?.units[p.i] : undefined;
+          if (!un) return null;
+          const [x, y] = L(un.x, un.y);
+          return <circle key={`m${p.f}:${p.i}`} cx={x} cy={y} r={R.ring} className="tv-ring" />;
+        })}
       </svg>
       <div className="tv-tools">
         <button type="button" onClick={() => zoomAt(0.75)} aria-label="확대" title="확대"><Icon name="i-zin" /></button>
