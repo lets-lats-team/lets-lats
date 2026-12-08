@@ -1,0 +1,312 @@
+package com.latser;
+
+import com.latser.common.Skeleton;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.contains;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** 출력 요청 검사(A06, T13)와 조회(A07). 워커가 할 일은 SQL로 대신한다 */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Import(TestcontainersConfiguration.class)
+class ExportTest {
+
+    static final JsonMapper JSON = JsonMapper.builder().build();
+    static final String SHA = "ab".repeat(32);
+    /** 실외기 → 분기 → (실내기 2, 실내기 1). 값은 모두 도면 판독값이라 확정값과 다르다 */
+    static final String GRAPH = """
+            {"system_name": "ODU-1", "outdoor": {"targetKey": "odu", "model": "AM080"}, "nodes": [], "pipes": [],
+             "root": {"type": "BRANCH", "targetKey": "branch-1", "segmentKey": "seg-1", "height_diff_m": -1.0,
+               "pipe": {"real_m": 1.0, "elbows": 0, "liquid_mm": 1.0, "gas_mm": 2.0}, "children": [
+                 {"type": "INDOOR", "targetKey": "idu-2", "segmentKey": "seg-3", "model": "AM072", "height_diff_m": -1.0,
+                  "pipe": {"real_m": 1.0, "elbows": 0, "liquid_mm": 1.0, "gas_mm": 2.0}},
+                 {"type": "INDOOR", "targetKey": "idu-1", "segmentKey": "seg-2", "model": "AM072", "height_diff_m": -1.0,
+                  "pipe": {"real_m": 1.0, "elbows": 0, "liquid_mm": 1.0, "gas_mm": 2.0}}]}}""";
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    PlatformTransactionManager transactions;
+
+    @Value("${s3.public-endpoint}")
+    String s3Endpoint;
+
+    UUID analysis;
+    UUID system;
+
+    /** 검토 버전 3이고 SHD 필수 항목을 모두 확정한 계통 */
+    @BeforeEach
+    void confirmedSystem() {
+        UUID project = UUID.randomUUID();
+        UUID drawing = UUID.randomUUID();
+        analysis = UUID.randomUUID();
+        jdbc.update("INSERT INTO project (id, owner_id, name) VALUES (?, ?, '출력 시험')", project, Skeleton.SEED_USER);
+        jdbc.update("""
+                INSERT INTO document (id, project_id, role, object_key, file_name, file_size, request_id, request_hash)
+                VALUES (?, ?, 'DRAWING', ?, 'a.dxf', 10, ?, 'h')""", drawing, project, "k/" + drawing, UUID.randomUUID());
+        jdbc.update("""
+                INSERT INTO analysis (id, project_id, drawing_id, input_json, request_id, request_hash, state, review_version)
+                VALUES (?, ?, ?, '{}', ?, 'h', 'REVIEW', 3)""", analysis, project, drawing, UUID.randomUUID());
+        system = system("ODU-1", GRAPH);
+        equipment("odu", "OUTDOOR_UNIT", "RPUW082X9V");
+        equipment("idu-1", "INDOOR_UNIT", "RNW072PA2S");
+        equipment("idu-2", "INDOOR_UNIT", "RNW100PA2S");
+        segment(1, "10.5", 3, "-6.1");
+        segment(2, "2.5", 1, "0.4");
+        segment(3, "3.25", 2, "-0.2");
+        // 액관과 가스관이 모두 확정된 구간만 관경을 쓴다
+        item("seg-1:diameter", false, "CONFIRMED", "{\"valueType\": \"SEGMENT_DIAMETER\", \"liquidMm\": 9.52, \"gasMm\": 19.05}");
+        item("seg-2:diameter", false, "CONFIRMED", "{\"valueType\": \"SEGMENT_DIAMETER\", \"liquidMm\": 6.35, \"gasMm\": null}");
+        item("seg-3:diameter", false, "PENDING", null);
+        item("unit", true, "CONFIRMED", "{\"valueType\": \"DRAWING_UNIT\", \"unit\": \"MM\", \"scale\": null}");
+    }
+
+    private UUID system(String key, String graph) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (?, ?, ?, ?::jsonb)", id, analysis, key, graph);
+        return id;
+    }
+
+    private void item(String target, boolean required, String status, String adopted) {
+        jdbc.update("""
+                INSERT INTO review_item (id, analysis_id, system_graph_id, target_key, kind, status, original_json, adopted_json, shd_required)
+                VALUES (?, ?, ?, ?, 'CAD_VALUE', ?, '{}', ?::jsonb, ?)""",
+                UUID.randomUUID(), analysis, system, "ODU-1:" + target, status, adopted, required);
+    }
+
+    private static String model(String kind, String model) {
+        return "{\"valueType\": \"EQUIPMENT\", \"elementKind\": \"%s\", \"tag\": null, \"model\": \"%s\", \"capacityKw\": null}".formatted(kind, model);
+    }
+
+    private void equipment(String target, String kind, String model) {
+        item(target, true, "CONFIRMED", model(kind, model));
+    }
+
+    private void segment(int no, String lengthM, int elbows, String heightDiffM) {
+        item("seg-" + no + ":length", true, "CONFIRMED", """
+                {"valueType": "SEGMENT_LENGTH", "lengthKind": "PLANAR", "lengthM": %s, "elbowCount": %d}""".formatted(lengthM, elbows));
+        item("seg-" + no + ":height", true, "CONFIRMED", "{\"valueType\": \"SEGMENT_HEIGHT\", \"heightDiffM\": %s}".formatted(heightDiffM));
+    }
+
+    private ResultActions export(String systemKey, int version, UUID requestId) throws Exception {
+        return mvc.perform(post("/api/analyses/" + analysis + "/exports").contentType(MediaType.APPLICATION_JSON).content("""
+                {"format": "SHD", "systemKey": "%s", "reviewVersion": %d, "targetVersion": "1.9.14.0", "requestId": "%s"}"""
+                .formatted(systemKey, version, requestId)));
+    }
+
+    private ResultActions export() throws Exception {
+        return export("ODU-1", 3, UUID.randomUUID());
+    }
+
+    private String exportId(ResultActions result) throws Exception {
+        return JSON.readTree(result.andReturn().getResponse().getContentAsString()).get("exportId").asString();
+    }
+
+    private void blocked(ResultActions result, int status, String code) throws Exception {
+        result.andExpect(status().is(status)).andExpect(jsonPath("$.code").value(code));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM export_run WHERE analysis_id = ?", Integer.class, analysis)).isZero();
+    }
+
+    @Test
+    void snapshotHasConfirmedValues() throws Exception {
+        String id = exportId(export().andExpect(status().isAccepted()).andExpect(jsonPath("$.state").value("QUEUED")));
+
+        JsonNode snapshot = JSON.readTree(jdbc.queryForObject("SELECT snapshot_json FROM export_run WHERE id = ?", String.class, UUID.fromString(id)));
+        // 높이는 실외기부터 더한다: -6.1, -6.1 - 0.2, -6.1 + 0.4
+        assertThat(snapshot).isEqualTo(JSON.readTree("""
+                {"system_name": "ODU-1", "outdoor": {"model": "RPUW082X9V"},
+                 "root": {"type": "BRANCH", "targetKey": "branch-1", "segmentKey": "seg-1", "height_diff_m": -6.1,
+                   "pipe": {"real_m": 10.5, "elbows": 3, "liquid_mm": 9.52, "gas_mm": 19.05}, "children": [
+                     {"type": "INDOOR", "targetKey": "idu-2", "segmentKey": "seg-3", "model": "RNW100PA2S", "height_diff_m": -6.3,
+                      "pipe": {"real_m": 3.25, "elbows": 2, "liquid_mm": null, "gas_mm": null}},
+                     {"type": "INDOOR", "targetKey": "idu-1", "segmentKey": "seg-2", "model": "RNW072PA2S", "height_diff_m": -5.7,
+                      "pipe": {"real_m": 2.5, "elbows": 1, "liquid_mm": null, "gas_mm": null}}]}}"""));
+    }
+
+    @Test
+    void unconfirmedRequiredItemsAreListed() throws Exception {
+        jdbc.update("UPDATE review_item SET status = 'HELD', hold_code = 'USER_HELD' WHERE analysis_id = ? AND target_key = 'ODU-1:seg-2:length'", analysis);
+        item("seg-10:length", true, "PENDING", null);
+        // 다른 계통의 미확정 항목은 이 계통의 출력을 막지 않는다
+        jdbc.update("""
+                INSERT INTO review_item (id, analysis_id, system_graph_id, target_key, kind, status, original_json, shd_required)
+                VALUES (?, ?, ?, 'ODU-2:odu', 'CAD_VALUE', 'PENDING', '{}', true)""", UUID.randomUUID(), analysis, system("ODU-2", GRAPH));
+
+        ResultActions result = export();
+        blocked(result, 422, "SHD_REQUIRED_UNCONFIRMED");
+        result.andExpect(jsonPath("$.items[*].targetKey", contains("ODU-1:seg-2:length", "ODU-1:seg-10:length")))
+                .andExpect(jsonPath("$.items[0].status").value("HELD"))
+                .andExpect(jsonPath("$.items[0].holdCode").value("USER_HELD"))
+                .andExpect(jsonPath("$.items[0].kind").value("CAD_VALUE"))
+                .andExpect(jsonPath("$.items[0].itemId").isNotEmpty());
+    }
+
+    /** A05가 이런 확정을 막지만 이미 확정되어 있어도 출력하지 않는다 */
+    @Test
+    void systemNotTracedToOutdoorIsBlocked() throws Exception {
+        jdbc.update("UPDATE system_graph SET graph_json = graph_json - 'root' WHERE id = ?", system);
+        jdbc.update("DELETE FROM review_item WHERE analysis_id = ? AND target_key <> 'ODU-1:odu'", analysis);
+
+        ResultActions result = export();
+        blocked(result, 422, "SHD_REQUIRED_UNCONFIRMED");
+        result.andExpect(jsonPath("$.items[*].targetKey", contains("ODU-1:odu")));
+    }
+
+    /** 목록 밖 모델, 다른 계열, 실외기 모델을 실내기에 채택, 실내기 모델을 실외기에 채택 */
+    @ParameterizedTest
+    @CsvSource({"idu-1,INDOOR_UNIT,AM072JNGDBH1", "odu,OUTDOOR_UNIT,ARUM140LTE5", "idu-1,INDOOR_UNIT,RPUW082X9V", "odu,OUTDOOR_UNIT,RNW072PA2S"})
+    void modelOutsideCatalogIsBlocked(String target, String kind, String model) throws Exception {
+        jdbc.update("UPDATE review_item SET adopted_json = ?::jsonb WHERE analysis_id = ? AND target_key = ?", model(kind, model), analysis, "ODU-1:" + target);
+
+        ResultActions result = export();
+        blocked(result, 422, "SHD_MODEL_UNSUPPORTED");
+        result.andExpect(jsonPath("$.items[*].targetKey", contains("ODU-1:" + target)));
+    }
+
+    @Test
+    void staleVersionUnknownSystemAndUnreadyAnalysisAreBlocked() throws Exception {
+        ResultActions stale = export("ODU-1", 2, UUID.randomUUID());
+        blocked(stale, 409, "REVIEW_VERSION_CONFLICT");
+        stale.andExpect(jsonPath("$.currentReviewVersion").value(3));
+        blocked(export("ODU-9", 3, UUID.randomUUID()), 404, "NOT_FOUND");
+
+        // 계통 판독 전에 만든 분석의 고정 계통은 확정할 항목이 없다
+        system("SKELETON-1", GRAPH);
+        blocked(export("SKELETON-1", 3, UUID.randomUUID()), 409, "ANALYSIS_NOT_READY");
+
+        jdbc.update("UPDATE analysis SET stage = 'LAYER_ROLES' WHERE id = ?", analysis);
+        blocked(export(), 409, "ANALYSIS_NOT_READY");
+        jdbc.update("UPDATE analysis SET stage = NULL, state = 'RUNNING' WHERE id = ?", analysis);
+        ResultActions running = export();
+        blocked(running, 409, "ANALYSIS_NOT_READY");
+        running.andExpect(jsonPath("$.currentState").value("RUNNING"));
+    }
+
+    @Test
+    void otherLatsVersionIsBlocked() throws Exception {
+        ResultActions result = mvc.perform(post("/api/analyses/" + analysis + "/exports").contentType(MediaType.APPLICATION_JSON).content("""
+                {"format": "SHD", "systemKey": "ODU-1", "reviewVersion": 3, "targetVersion": "1.9.14.O", "requestId": "%s"}"""
+                .formatted(UUID.randomUUID())));
+        blocked(result, 400, "VALIDATION_FAILED");
+        result.andExpect(jsonPath("$.errors[0].field").value("targetVersion"));
+    }
+
+    @Test
+    void resentRequestGetsSameExportEvenAfterReviewChanged() throws Exception {
+        UUID requestId = UUID.randomUUID();
+        String first = exportId(export("ODU-1", 3, requestId).andExpect(status().isAccepted()));
+        jdbc.update("UPDATE analysis SET review_version = 4 WHERE id = ?", analysis);
+
+        assertThat(exportId(export("ODU-1", 3, requestId).andExpect(status().isAccepted()))).isEqualTo(first);
+        export("ODU-1", 4, requestId).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+    }
+
+    @Test
+    void sameRequestAtOnceMakesOneExport() throws Exception {
+        UUID requestId = UUID.randomUUID();
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<String>> calls = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                calls.add(pool.submit(() -> {
+                    start.await();
+                    return exportId(export("ODU-1", 3, requestId).andExpect(status().isAccepted()));
+                }));
+            }
+            start.countDown();
+            Set<String> ids = new HashSet<>();
+            for (Future<String> call : calls) {
+                ids.add(call.get());
+            }
+            assertThat(ids).hasSize(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** 검토 저장(A05)이 끝나기를 기다렸다가 새 버전으로 판정한다 */
+    @Test
+    void waitsForReviewBeingSaved() throws Exception {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<ResultActions> call = new TransactionTemplate(transactions).execute(tx -> {
+                jdbc.update("UPDATE analysis SET review_version = 4 WHERE id = ?", analysis);
+                Future<ResultActions> waiting = pool.submit(() -> export());
+                assertThatThrownBy(() -> waiting.get(1, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+                return waiting;
+            });
+            blocked(call.get(), 409, "REVIEW_VERSION_CONFLICT");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private String readyExport() throws Exception {
+        String id = exportId(export());
+        jdbc.update("UPDATE export_run SET state = 'READY', object_key = ?, checksum_sha256 = ? WHERE id = ?", "exports/" + id + ".shd", SHA, UUID.fromString(id));
+        return id;
+    }
+
+    @Test
+    void readyExportGivesSignedDownload() throws Exception {
+        String queued = exportId(export());
+        mvc.perform(get("/api/exports/" + queued)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.exportId").value(queued))
+                .andExpect(jsonPath("$.analysisId").value(analysis.toString()))
+                .andExpect(jsonPath("$.format").value("SHD"))
+                .andExpect(jsonPath("$.state").value("QUEUED"))
+                .andExpect(jsonPath("$.systemKey").value("ODU-1"))
+                .andExpect(jsonPath("$.reviewVersion").value(3))
+                .andExpect(jsonPath("$.targetVersion").value("1.9.14.0"))
+                .andExpect(jsonPath("$.downloadUrl").doesNotExist())
+                .andExpect(jsonPath("$.createdAt").isNotEmpty());
+
+        String id = readyExport();
+        JsonNode ready = JSON.readTree(mvc.perform(get("/api/exports/" + id))
+                .andExpect(jsonPath("$.state").value("READY"))
+                .andExpect(jsonPath("$.fileName").value("ODU-1_v3.shd"))
+                .andExpect(jsonPath("$.sha256").value(SHA))
+                .andExpect(jsonPath("$.downloadExpiresAt").isNotEmpty()).andReturn().getResponse().getContentAsString());
+        assertThat(ready.get("downloadUrl").asString()).startsWith(s3Endpoint + "/latser-test/exports/" + id + ".shd?")
+                .contains("response-content-disposition=attachment", "X-Amz-Signature=");
+    }
+}

@@ -682,7 +682,7 @@ export interface components {
             role: components["schemas"]["DocumentRole"];
             scope?: components["schemas"]["Scope"] | (null);
         };
-        /** @description A06 출력 요청. format으로 구분한다. SHD는 그 계통의 SHD 필수 항목이 모두 CONFIRMED여야 하고 아니면 422 SHD_REQUIRED_UNCONFIRMED. 같은 requestId에 같은 입력이면 기존 출력을 돌려준다 */
+        /** @description A06 출력 요청. format으로 구분한다. SHD는 그 계통의 SHD 필수 항목이 모두 CONFIRMED여야 하고 아니면 422 SHD_REQUIRED_UNCONFIRMED. 장비 모델은 A17 목록에 있고 종류가 같아야 하며 아니면 422 SHD_MODEL_UNSUPPORTED. 같은 requestId에 같은 입력이면 기존 출력을 돌려준다 */
         CreateExportRequest: components["schemas"]["ShdExportRequest"] | components["schemas"]["CsvExportRequest"] | components["schemas"]["PdfExportRequest"];
         /** @description A08 LATS 실물 검증 기록(VERIFIER). SHD 출력이 READY여야 한다 */
         CreateLatsCheckRequest: {
@@ -1460,7 +1460,7 @@ export interface components {
              */
             toNodeId?: string | null;
         };
-        /** @description 오류 응답. 화면은 code로 분기한다. 확장 필드는 해당 code일 때만 있다. errors는 VALIDATION_FAILED의 잘못된 필드, items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이다. */
+        /** @description 오류 응답. 화면은 code로 분기한다. 확장 필드는 해당 code일 때만 있다. errors는 VALIDATION_FAILED의 잘못된 필드, items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이나 SHD_MODEL_UNSUPPORTED의 모델을 다시 골라야 하는 장비 항목이다. */
         Problem: {
             /**
              * @description UNSUPPORTED_MEDIA_TYPE: 허용 확장자
@@ -1471,7 +1471,7 @@ export interface components {
              */
             allowedExtensions?: string[] | null;
             /**
-             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.
+             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.
              * @example REVIEW_VERSION_CONFLICT
              */
             code: string;
@@ -1846,7 +1846,7 @@ export interface components {
             /** @example OAC-5-1 */
             systemKey: string;
         };
-        /** @description 확정하지 않은 SHD 필수 항목 */
+        /** @description SHD 출력을 막은 검토 항목 */
         UnconfirmedItem: {
             /** @example USER_HELD */
             holdCode?: string | null;

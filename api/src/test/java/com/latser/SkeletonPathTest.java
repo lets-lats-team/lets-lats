@@ -34,7 +34,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * MS 골격 경로(개발 계획 v1.0 7장)의 API 부분. 워커가 할 일(REVIEW 전환, 레이어와 계통 저장, READY)은 SQL로 대신한다.
+ * MS 골격 경로(개발 계획 v1.0 7장)의 API 부분. 워커가 할 일(REVIEW 전환, 레이어와 계통 저장)은 SQL로 대신한다. 출력은 ExportTest가 본다.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -61,7 +61,7 @@ class SkeletonPathTest {
     String s3Endpoint;
 
     @Test
-    void walksSkeletonPathFromProjectToDownload() throws Exception {
+    void walksSkeletonPathFromProjectToFirstReview() throws Exception {
         String projectId = body(postJson("/api/projects", "{\"name\": \"골격 시험\"}").andExpect(status().isCreated()))
                 .get("projectId").asString();
 
@@ -216,43 +216,6 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.suggestedInputs.floorCount.evidenceText").value("1층, 2층, 3층, 지붕층"))
                 .andExpect(jsonPath("$.suggestedInputs.floorCount.sourceRefId").value(nullValue()))
                 .andExpect(jsonPath("$.suggestedInputs.pipingMode").value(nullValue()));
-
-        String exportRequest = """
-                {"format": "SHD", "systemKey": "SKELETON-1", "reviewVersion": 0, "targetVersion": "1.9.14.0", "requestId": "%s"}"""
-                .formatted(UUID.randomUUID());
-        String exportId = body(postJson("/api/analyses/" + analysisId + "/exports", exportRequest)
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.state").value("QUEUED"))).get("exportId").asString();
-        postJson("/api/analyses/" + analysisId + "/exports", exportRequest).andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.exportId").value(exportId));
-        assertThat(jdbc.queryForObject("SELECT snapshot_json->'outdoor'->>'model' FROM export_run WHERE id = ?",
-                String.class, UUID.fromString(exportId))).isEqualTo("RPUW082X9V");
-
-        mvc.perform(get("/api/exports/" + exportId))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.exportId").value(exportId))
-                .andExpect(jsonPath("$.format").value("SHD"))
-                .andExpect(jsonPath("$.reviewVersion").value(0))
-                .andExpect(jsonPath("$.state").value("QUEUED"))
-                .andExpect(jsonPath("$.analysisId").value(analysisId))
-                .andExpect(jsonPath("$.systemKey").value("SKELETON-1"))
-                .andExpect(jsonPath("$.targetVersion").value("1.9.14.0"))
-                .andExpect(jsonPath("$.downloadUrl").doesNotExist())
-                .andExpect(jsonPath("$.latsChecks").isEmpty())
-                .andExpect(jsonPath("$.createdAt").isNotEmpty());
-
-        // 워커 대신: 출력을 끝낸다
-        jdbc.update("UPDATE export_run SET state = 'READY', object_key = ?, checksum_sha256 = 'ab12' WHERE id = ?",
-                "exports/" + exportId + ".shd", UUID.fromString(exportId));
-        JsonNode ready = body(mvc.perform(get("/api/exports/" + exportId))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.state").value("READY"))
-                .andExpect(jsonPath("$.fileName").value("SKELETON-1_v0.shd"))
-                .andExpect(jsonPath("$.sha256").value("ab12"))
-                .andExpect(jsonPath("$.downloadExpiresAt").isNotEmpty()));
-        assertThat(ready.get("downloadUrl").asString())
-                .startsWith(s3Endpoint + "/latser-test/exports/" + exportId + ".shd?")
-                .contains("response-content-disposition=attachment", "X-Amz-Signature=");
     }
 
     @Test
@@ -274,13 +237,8 @@ class SkeletonPathTest {
     }
 
     @Test
-    void unknownSystemKeyIsNotFoundAndCsvIsNotImplemented() throws Exception {
+    void csvExportIsNotImplemented() throws Exception {
         String analysisId = queuedAnalysis();
-        postJson("/api/analyses/" + analysisId + "/exports", """
-                {"format": "SHD", "systemKey": "NO-SUCH", "reviewVersion": 0, "targetVersion": "1.9.14.0", "requestId": "%s"}"""
-                .formatted(UUID.randomUUID()))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
         postJson("/api/analyses/" + analysisId + "/exports", """
                 {"format": "CSV", "systemKey": "SKELETON-1", "reviewVersion": 0, "requestId": "%s"}"""
                 .formatted(UUID.randomUUID()))

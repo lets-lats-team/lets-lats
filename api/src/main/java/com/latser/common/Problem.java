@@ -12,7 +12,7 @@ import java.util.UUID;
  * 확장 필드는 해당 code일 때만 있다.
  */
 @Schema(description = "오류 응답. 화면은 code로 분기한다. 확장 필드는 해당 code일 때만 있다. errors는 VALIDATION_FAILED의 잘못된 필드, "
-        + "items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이다.")
+        + "items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이나 SHD_MODEL_UNSUPPORTED의 모델을 다시 골라야 하는 장비 항목이다.")
 public record Problem(
         @Schema(description = "오류 종류 URI", example = "about:blank") String type,
         @Schema(description = "상태 코드 이름", example = "Conflict") String title,
@@ -34,7 +34,7 @@ public record Problem(
             @Schema(description = "설명", example = "EDIT에는 value가 필요합니다.") String message) {
     }
 
-    @Schema(description = "확정하지 않은 SHD 필수 항목")
+    @Schema(description = "SHD 출력을 막은 검토 항목")
     public record UnconfirmedItem(
             @Schema(example = Examples.REVIEW_ITEM_ID) UUID itemId,
             @Schema(example = "OAC-1:seg-12:length") String targetKey,

@@ -23,6 +23,7 @@ public enum ErrorCode {
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "이 문서 역할에서 받지 않는 파일 형식입니다."),
     UNSUPPORTED_CONTENT_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "요청 본문은 application/json이어야 합니다."),
     SHD_REQUIRED_UNCONFIRMED(HttpStatus.UNPROCESSABLE_CONTENT, "SHD에 필요한 항목 가운데 확정하지 않은 항목이 있습니다."),
+    SHD_MODEL_UNSUPPORTED(HttpStatus.UNPROCESSABLE_CONTENT, "LATS에서 고를 수 없는 장비 모델이 있습니다. 모델 목록에서 다시 골라 확정하세요."),
     STORAGE_DELETE_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "파일을 지우지 못했습니다. 잠시 뒤 다시 시도하세요."),
     /** 이번 판의 컨트롤러 껍데기 전용. openapi.json에는 넣지 않는다. */
     NOT_IMPLEMENTED(HttpStatus.NOT_IMPLEMENTED, "아직 구현하지 않은 API입니다.");

@@ -544,6 +544,25 @@
             "content" : {
               "application/problem+json" : {
                 "examples" : {
+                  "SHD_MODEL_UNSUPPORTED" : {
+                    "summary" : "LATS에서 고를 수 없는 장비 모델이 있습니다. 모델 목록에서 다시 골라 확정하세요.",
+                    "value" : {
+                      "code" : "SHD_MODEL_UNSUPPORTED",
+                      "detail" : "LATS에서 고를 수 없는 장비 모델이 있습니다. 모델 목록에서 다시 골라 확정하세요.",
+                      "instance" : "/api/analyses/3f0c2a4e-8d1b-4c3e-9a57-2b6d8e1f4a90/exports",
+                      "items" : [
+                        {
+                          "itemId" : "4a1b3c5d-6e7f-4801-b923-c4d5e6f70812",
+                          "kind" : "CAD_VALUE",
+                          "status" : "CONFIRMED",
+                          "targetKey" : "OAC-5-1:idu-1"
+                        }
+                      ],
+                      "status" : 422,
+                      "title" : "Unprocessable Content",
+                      "type" : "about:blank"
+                    }
+                  },
                   "SHD_REQUIRED_UNCONFIRMED" : {
                     "summary" : "SHD에 필요한 항목 가운데 확정하지 않은 항목이 있습니다.",
                     "value" : {
@@ -3339,7 +3358,7 @@
       },
       "CreateExportRequest" : {
         "type" : "object",
-        "description" : "A06 출력 요청. format으로 구분한다. SHD는 그 계통의 SHD 필수 항목이 모두 CONFIRMED여야 하고 아니면 422 SHD_REQUIRED_UNCONFIRMED. 같은 requestId에 같은 입력이면 기존 출력을 돌려준다",
+        "description" : "A06 출력 요청. format으로 구분한다. SHD는 그 계통의 SHD 필수 항목이 모두 CONFIRMED여야 하고 아니면 422 SHD_REQUIRED_UNCONFIRMED. 장비 모델은 A17 목록에 있고 종류가 같아야 하며 아니면 422 SHD_MODEL_UNSUPPORTED. 같은 requestId에 같은 입력이면 기존 출력을 돌려준다",
         "discriminator" : {
           "mapping" : {
             "CSV" : "#/components/schemas/CsvExportRequest",
@@ -4961,7 +4980,7 @@
       },
       "Problem" : {
         "type" : "object",
-        "description" : "오류 응답. 화면은 code로 분기한다. 확장 필드는 해당 code일 때만 있다. errors는 VALIDATION_FAILED의 잘못된 필드, items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이다.",
+        "description" : "오류 응답. 화면은 code로 분기한다. 확장 필드는 해당 code일 때만 있다. errors는 VALIDATION_FAILED의 잘못된 필드, items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이나 SHD_MODEL_UNSUPPORTED의 모델을 다시 골라야 하는 장비 항목이다.",
         "properties" : {
           "allowedExtensions" : {
             "type" : "array",
@@ -4979,7 +4998,7 @@
           },
           "code" : {
             "type" : "string",
-            "description" : "오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.",
+            "description" : "오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.",
             "example" : "REVIEW_VERSION_CONFLICT"
           },
           "currentReviewVersion" : {
@@ -5790,7 +5809,7 @@
       },
       "UnconfirmedItem" : {
         "type" : "object",
-        "description" : "확정하지 않은 SHD 필수 항목",
+        "description" : "SHD 출력을 막은 검토 항목",
         "properties" : {
           "holdCode" : {
             "type" : "string",

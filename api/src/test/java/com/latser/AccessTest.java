@@ -67,14 +67,16 @@ class AccessTest {
         jdbc.update("UPDATE analysis SET state = 'REVIEW', stage = 'LAYER_ROLES', attempt_no = 1 WHERE id = ?", aid);
         jdbc.update("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (?, ?, 'SKELETON-1', '{}'::jsonb)",
                 graph, aid);
-        shdExport = "/api/exports/" + read(post(analysis + "/exports"), """
-                {"format": "SHD", "systemKey": "SKELETON-1", "reviewVersion": 0, "targetVersion": "1.9.14.0", "requestId": "%s"}"""
-                .formatted(UUID.randomUUID()), "exportId");
-        UUID csv = UUID.randomUUID();
+        shdExport = export(aid, graph, "SHD");
+        csvExport = export(aid, graph, "CSV");
+    }
+
+    private String export(UUID aid, UUID graph, String format) {
+        UUID id = UUID.randomUUID();
         jdbc.update("""
-                INSERT INTO export_run (id, analysis_id, system_graph_id, review_version, request_id, request_hash, format, state, snapshot_json)
-                VALUES (?, ?, ?, 0, ?, 'h', 'CSV', 'QUEUED', '{}'::jsonb)""", csv, aid, graph, UUID.randomUUID());
-        csvExport = "/api/exports/" + csv;
+                INSERT INTO export_run (id, analysis_id, system_graph_id, review_version, request_id, request_hash, format, state, snapshot_json, target_version)
+                VALUES (?, ?, ?, 0, ?, 'h', ?, 'QUEUED', '{}'::jsonb, '1.9.14.0')""", id, aid, graph, UUID.randomUUID(), format);
+        return "/api/exports/" + id;
     }
 
     private LoginUser user(Role role) {
