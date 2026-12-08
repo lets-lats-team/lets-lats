@@ -7,6 +7,7 @@ import { go } from '../../lib/router';
 import { useUi } from '../../store/uiStore';
 import { counts, useReviewReady } from '../review/ReviewPage';
 import { currentSystem } from '../../lib/system';
+import { equipmentModel, itemName } from '../../lib/names';
 
 type Tab = 'seg' | 'eq' | 'log';
 
@@ -24,7 +25,7 @@ export function PipeTablePage() {
     select(id);
     go('review', projectId);
   };
-  const log = a.reviewItems.flatMap((it) => it.history.filter((h) => h.who !== 'Python Worker' && h.who !== 'Agent 검산').map((h) => ({ ...h, id: it.itemId }))).reverse();
+  const log = a.reviewItems.flatMap((it) => it.history.filter((h) => h.who !== 'Python Worker' && h.who !== 'Agent 검산').map((h) => ({ ...h, id: it.itemId, name: itemName(it) }))).reverse();
 
   return (
     <section className="view">
@@ -59,7 +60,7 @@ export function PipeTablePage() {
               <tbody>
                 {rows.map((it) => (
                   <tr key={it.itemId} onClick={() => open(it.itemId)}>
-                    <td className="num"><b>{it.itemId}</b></td>
+                    <td className="num"><b>{itemName(it)}</b></td>
                     <td>{nodes[it.from]?.label} → {nodes[it.to]?.label}</td>
                     <td className="num">Ø{it.diameterMm}</td>
                     <td className="r num">{it.planLengthM.toFixed(2)}</td>
@@ -76,7 +77,7 @@ export function PipeTablePage() {
           <div className="mcards show-m">
             {rows.map((it) => (
               <button key={it.itemId} className="mcard" onClick={() => open(it.itemId)}>
-                <span className="mcard-h"><b className="num">{it.itemId} · {nodes[it.from]?.label} → {nodes[it.to]?.label}</b><Badge s={it.status} /></span>
+                <span className="mcard-h"><b className="num">{itemName(it)} · {nodes[it.from]?.label} → {nodes[it.to]?.label}</b><Badge s={it.status} /></span>
                 <span className="mkv">
                   <span>관경<b className="num">Ø{it.diameterMm}</b></span>
                   <span>평면<b className="num">{it.planLengthM.toFixed(2)} m</b></span>
@@ -97,9 +98,9 @@ export function PipeTablePage() {
               {a.nodes.filter((n) => n.kind !== 'BRANCH').map((n) => (
                 <tr key={n.id}>
                   <td className="num"><b>{n.label}</b></td><td>{n.kind === 'OU' ? '실외기' : '실내기'}</td>
-                  <td className="mut13">{n.model ?? (n.kind === 'OU' ? '모델 확인 필요' : '4WAY 카세트 (가상)')}</td>
+                  <td className="mut13">{equipmentModel(a, n)}</td>
                   <td className="r num">1</td>
-                  <td className="num">{a.reviewItems.filter((s) => s.from === n.id || s.to === n.id).map((s) => s.itemId).join(', ')}</td>
+                  <td className="num">{a.reviewItems.filter((s) => s.from === n.id || s.to === n.id).map((s) => itemName(s)).join(', ')}</td>
                 </tr>
               ))}
             </tbody>
@@ -111,7 +112,7 @@ export function PipeTablePage() {
           {log.length ? (
             <table className="t">
               <thead><tr><th>구간</th><th>행동</th><th>담당</th><th>시각</th></tr></thead>
-              <tbody>{log.map((l, i) => <tr key={i} onClick={() => open(l.id)}><td className="num">{l.id}</td><td>{l.what}</td><td>{l.who}</td><td className="num">{l.at}</td></tr>)}</tbody>
+              <tbody>{log.map((l, i) => <tr key={i} onClick={() => open(l.id)}><td className="num">{l.name}</td><td>{l.what}</td><td>{l.who}</td><td className="num">{l.at}</td></tr>)}</tbody>
             </table>
           ) : <div className="mut13" style={{ padding: 18 }}>아직 변경 이력이 없습니다. 구간을 수정 · 확정 · 보류하면 버전과 함께 기록됩니다.</div>}
         </div>

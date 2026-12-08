@@ -13,6 +13,7 @@ import { reanalysisBody } from '../../lib/reanalysis';
 import { holdLabel, linkSummary } from '../../lib/topology';
 import { useUi } from '../../store/uiStore';
 import { ptKey, TopologyViewer, type PickRef } from './TopologyViewer';
+import { confirmedCount } from '../../lib/names';
 
 const EMPTY: TopologyHints = { links: [], units: [] };
 
@@ -31,6 +32,8 @@ export function PipeLinkPage() {
 
   const [hints, setHints] = useState<TopologyHints>(EMPTY);
   const [pick, setPick] = useState<PickRef | null>(null);
+  /** 종류를 모르는 장비를 여러 대 골라 한 번에 정한다. 장비를 누를 때마다 넣고 빼며, 끝을 고르면 비운다 */
+  const [unitPicks, setUnitPicks] = useState<PickRef[]>([]);
   const [focus, setFocus] = useState<{ f: number; key: number } | null>(null);
   /** 층 수를 물어볼 잇기 */
   const [ask, setAsk] = useState<{ from: Point; to: Point; toOutdoor: boolean; label: string } | null>(null);
@@ -44,10 +47,11 @@ export function PipeLinkPage() {
   useEffect(() => {
     setHints({ links: [...(applied?.links ?? [])], units: [...(applied?.units ?? [])] });
     setPick(null);
+    setUnitPicks([]);
   }, [a?.analysisId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !ask && !confirm) setPick(null); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !ask && !confirm) { setPick(null); setUnitPicks([]); } };
     addEventListener('keydown', k);
     return () => removeEventListener('keydown', k);
   }, [ask, confirm]);
@@ -116,7 +120,14 @@ export function PipeLinkPage() {
     if (!fr) return;
     if (p.kind === 'unit') {
       const un = fr.units[p.i];
-      if (un.kind === 'UNIT') { setPick(p); return; }
+      if (un.kind === 'UNIT') {
+        // 같은 장비를 다시 누르면 뺀다. 끝을 고른 중이었으면 그 고름을 버리고 장비 고르기로 바꾼다
+        const on = unitPicks.some((x) => x.f === p.f && x.i === p.i);
+        const next = on ? unitPicks.filter((x) => !(x.f === p.f && x.i === p.i)) : [...(pick?.kind === 'terminal' ? [] : unitPicks), p];
+        setUnitPicks(next);
+        setPick(next[next.length - 1] ?? null);
+        return;
+      }
       // 실외기는 두 번째로만 고른다(이어질 상대)
       if (!pick || pick.kind !== 'terminal') return notify('먼저 이을 열린 끝을 누르세요.');
       const from = frags[pick.f].terminals[pick.i];
@@ -125,7 +136,7 @@ export function PipeLinkPage() {
     }
     const term = fr.terminals[p.i];
     if (term.kind !== 'OPEN' || used.has(ptKey(term.x, term.y))) return;
-    if (!pick || pick.kind !== 'terminal') { setPick(p); return; }
+    if (!pick || pick.kind !== 'terminal') { setPick(p); setUnitPicks([]); return; }
     if (pick.f === p.f && pick.i === p.i) { setPick(null); return; } // 같은 끝을 다시 누르면 취소
     const from = frags[pick.f].terminals[pick.i];
     setAsk({ from: [from.x, from.y], to: [term.x, term.y], toOutdoor: false, label: `${frags[pick.f].systemKey} 끝 → ${fr.systemKey} 끝` });
@@ -142,11 +153,15 @@ export function PipeLinkPage() {
     setHints({ ...hints, units: [...hints.units, { x: term.x, y: term.y, kind: 'OUTDOOR' }] });
     setPick(null);
   };
+  /** 고른 장비 모두에 같은 종류를 정한다 */
   const unitKind = (kind: 'OUTDOOR' | 'INDOOR') => {
-    if (!pick || pick.kind !== 'unit') return;
-    const un = frags[pick.f].units[pick.i];
-    setHints({ ...hints, units: [...hints.units.filter((h) => ptKey(h.x, h.y) !== ptKey(un.x, un.y)), { x: un.x, y: un.y, kind }] });
+    const sel = unitPicks.length ? unitPicks : pick?.kind === 'unit' ? [pick] : [];
+    const uns = sel.map((p) => frags[p.f]?.units[p.i]).filter(Boolean);
+    if (!uns.length) return;
+    const keys = new Set(uns.map((un) => ptKey(un.x, un.y)));
+    setHints({ ...hints, units: [...hints.units.filter((h) => !keys.has(ptKey(h.x, h.y))), ...uns.map((un) => ({ x: un.x, y: un.y, kind }))] });
     setPick(null);
+    setUnitPicks([]);
   };
   const focusOn = (f: number) => { setFocus({ f, key: Date.now() }); setMtab('draw'); };
 
@@ -219,13 +234,15 @@ export function PipeLinkPage() {
                 <button type="button" className="btn b-sec sm" onClick={outdoorHere}>여기에 실외기</button>
                 <button type="button" className="btn b-ghost sm" onClick={() => setPick(null)}>취소 (Esc)</button>
               </> : <>
-                <span><b>{picked.fr.systemKey}</b>의 종류를 모르는 장비입니다. 무엇인가요?</span>
-                <button type="button" className="btn b-sec sm" onClick={() => unitKind('OUTDOOR')}>실외기</button>
-                <button type="button" className="btn b-sec sm" onClick={() => unitKind('INDOOR')}>실내기</button>
-                <button type="button" className="btn b-ghost sm" onClick={() => setPick(null)}>취소 (Esc)</button>
+                {unitPicks.length > 1
+                  ? <span>종류를 모르는 장비 <b className="num">{unitPicks.length}</b>대를 골랐습니다. 모두 무엇인가요? <span className="mut12">다른 장비를 누르면 더하고, 다시 누르면 뺍니다.</span></span>
+                  : <span><b>{picked.fr.systemKey}</b>의 종류를 모르는 장비입니다. 무엇인가요? <span className="mut12">다른 장비를 더 누르면 함께 정합니다.</span></span>}
+                <button type="button" className="btn b-sec sm" onClick={() => unitKind('OUTDOOR')}>{unitPicks.length > 1 ? `${unitPicks.length}대 모두 ` : ''}실외기</button>
+                <button type="button" className="btn b-sec sm" onClick={() => unitKind('INDOOR')}>{unitPicks.length > 1 ? `${unitPicks.length}대 모두 ` : ''}실내기</button>
+                <button type="button" className="btn b-ghost sm" onClick={() => { setPick(null); setUnitPicks([]); }}>취소 (Esc)</button>
               </>}
           </div>
-          <TopologyViewer topology={t} hints={hints} used={used} pick={pick} focus={focus} onPick={onPick} onSelectFragment={(f) => setFocus({ f, key: Date.now() })} />
+          <TopologyViewer topology={t} hints={hints} used={used} pick={pick} picks={unitPicks} focus={focus} onPick={onPick} onSelectFragment={(f) => setFocus({ f, key: Date.now() })} />
         </div>
 
         <aside className="lk-hints card" aria-label="지정한 목록">
@@ -254,6 +271,7 @@ export function PipeLinkPage() {
         <h2>배관 잇기를 적용할까요?</h2>
         <p><b>이은 곳 {hints.links.length}개, 실외기 · 장비 지정 {hints.units.length}개</b>를 모두 보내 새 분석을 시작합니다.</p>
         <p className="mut13">DWG 변환부터 다시 하므로 시간이 걸립니다. 이전 분석은 그대로 남고, 레이어 역할이 확정된 분석이라 AI는 다시 부르지 않습니다.</p>
+        {confirmedCount(a) > 0 && <p className="info warn" role="note">지금까지 확정한 값은 새 분석으로 이어지지 않습니다. 다시 확정해야 합니다.</p>}
         <div className="mact">
           <button className="btn b-ghost sm" onClick={() => setConfirm(false)} disabled={busy}>취소</button>
           <button className="btn b-pri sm" onClick={submit} disabled={busy}>{busy ? <BusyLabel>요청 중</BusyLabel> : '적용'}</button>

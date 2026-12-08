@@ -15,6 +15,7 @@ import { useReviewReady } from '../review/ReviewPage';
 import { DeleteProjectData } from '../projects/DeleteProjectData';
 import { SystemSelect } from '../review/SystemSelect';
 import { currentSystem, shdBlockers } from '../../lib/system';
+import { nameOfId } from '../../lib/names';
 
 /** 실제 서버에는 SHD만 보낸다(시연). SHDX는 Mock에서만 고를 수 있다 */
 const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['SHDX', api.mode === 'mock' ? 'P0 · 실물 확인 전' : '준비 중', api.mode === 'mock'], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
@@ -109,7 +110,7 @@ export function ExportsPage() {
               <div className="stack4">
                 {list.map((m) => (
                   <div key={m.itemId} className="row fs13">
-                    <b className="num">{m.itemId}</b><Badge s={m.status} /><span className="mut13" style={{ flex: 1 }}>{m.reason}</span>
+                    <b className="num">{nameOfId(a, m.itemId)}</b><Badge s={m.status} /><span className="mut13" style={{ flex: 1 }}>{m.reason}</span>
                     <button className="btn b-ghost sm" style={{ minHeight: 30 }} onClick={() => goItem(m.itemId)}>{valueIds.has(m.itemId) ? 'SHD 값 확인으로' : '구간으로 이동'}</button>
                   </div>
                 ))}

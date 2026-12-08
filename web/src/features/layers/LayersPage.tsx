@@ -14,6 +14,7 @@ import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { parseFloorCount, parseFloorHeight } from '../../lib/floorInputs';
 import { candidateLabel, candidateOf, disagreedOf, groupOf, holdText, initialRoleOf, needsCheck, type LayerGroup } from '../../lib/layerRoles';
 import { useUi } from '../../store/uiStore';
+import { confirmedCount } from '../../lib/names';
 
 const ROLES = Object.keys(LAYER_ROLE_LABEL) as LayerRole[];
 
@@ -335,6 +336,7 @@ export function LayersPage() {
             ? `층 수 ${count.value} · 층고 ${height.value} m로 수직 구간을 계산합니다.`
             : '층 수와 층고가 모두 있지 않아 수직 구간은 보류됩니다.'}</p>
         <p className="mut12">이전 분석 <span className="num">{a.analysisId}</span>은 그대로 두고 새 분석을 만듭니다.</p>
+        {confirmedCount(a) > 0 && <p className="info warn" role="note">지금까지 확정한 값은 새 분석으로 이어지지 않습니다. 다시 확정해야 합니다.</p>}
         <div className="mact">
           <button className="btn b-ghost sm" onClick={() => setConfirm(false)} disabled={busy}>취소</button>
           <button className="btn b-pri sm" onClick={submit} disabled={busy}>{busy ? <BusyLabel>분석 요청 중</BusyLabel> : '새 분석 생성'}</button>

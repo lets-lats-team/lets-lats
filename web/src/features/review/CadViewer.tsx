@@ -3,6 +3,7 @@ import type { Analysis, PlanNode, ReviewItem } from '../../api/contracts';
 import { Icon } from '../../components/Sprite';
 import { safeStorage } from '../../lib/util';
 import { useTheme } from '../../lib/theme';
+import { elementName, itemName } from '../../lib/names';
 
 /** 배관 흐름 애니메이션 켜기/끄기. 눈이 피로할 수 있어 사용자가 끌 수 있고, 모든 도면 화면에서 같은 값을 쓴다 */
 const flowStore = safeStorage<boolean>('letslats-cad-flow', true);
@@ -167,6 +168,10 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
         {/* 예시 건물 · 타 계통 선은 Mock 교육용 도면에서만. 실제 도면은 건축 배경(A04A)이 아직 없어 배관과 장비만 그린다 */}
         {layers.arch && analysis.isDemo && <Arch sample={sample} />}
         {layers.other && analysis.isDemo && <g className="other"><line x1="760" y1="60" x2="760" y2="640" /></g>}
+        {/* 검토 항목이 없는 배관(이어지지 않은 계통 · 연결관): 누를 수 없는 선 */}
+        {layers.pipe && analysis.pipes?.map((pp) => (
+          <polyline key={pp.elementId} className="seg plain" points={pp.points.map((a) => a.join(',')).join(' ')}><title>{`${elementName(pp.elementId)} · 검토 항목 없음`}</title></polyline>
+        ))}
         {layers.pipe && analysis.reviewItems.map((it) => {
           const p = segPoints(it, nodes).map((a) => a.join(',')).join(' ');
           const on = it.itemId === selected;
@@ -175,7 +180,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
               {on && <polyline className="halo" points={p} />}
               <polyline className={`seg ${it.status} ${on ? 'on' : ''}`} points={p} />
               {flow && <polyline className="flow" points={p} />}
-              <polyline className="hit" data-id={it.itemId} points={p}><title>{`${it.itemId} · ${nodes[it.from]?.label} → ${nodes[it.to]?.label}`}</title></polyline>
+              <polyline className="hit" data-id={it.itemId} points={p}><title>{`${itemName(it)} · ${nodes[it.from]?.label ?? '?'} → ${nodes[it.to]?.label ?? '?'}`}</title></polyline>
             </g>
           );
         })}
@@ -207,7 +212,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
             <g key={id} className={`mark ${t} ${id === selected ? 'on' : ''}`} data-id={id} transform={`translate(${x} ${y})`}>
               <circle r={id === selected ? 17 : 13} />
               <text y="5" textAnchor="middle">{t === 'missing' ? '!' : '?'}</text>
-              <title>{`${it.itemId} · ${t === 'missing' ? '필수 누락' : '검토 필요'}`}</title>
+              <title>{`${itemName(it)} · ${t === 'missing' ? '필수 누락' : '검토 필요'}`}</title>
             </g>
           );
         })}
@@ -219,7 +224,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
           return (
             <g transform={`translate(${x} ${y - 34})`}>
               <rect x="-58" y="-16" width="116" height="28" rx="7" fill="var(--cad-sel)" />
-              <text x="0" y="3" textAnchor="middle" style={{ font: '700 14px Inter', fill: '#fff' }}>{sel.itemId} · {(sel.adoptedLengthM ?? sel.planLengthM).toFixed(2)} m</text>
+              <text x="0" y="3" textAnchor="middle" style={{ font: '700 14px Inter', fill: '#fff' }}>{itemName(sel)} · {(sel.adoptedLengthM ?? sel.planLengthM).toFixed(2)} m</text>
             </g>
           );
         })()}

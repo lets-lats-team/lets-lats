@@ -121,6 +121,7 @@ export interface Layer {
   /** AI를 켠 작업의 L1 후보. AI를 껐거나 개체가 없거나 작업 전체가 막히면 null */
   aiCandidate: LayerAiCandidate | null;
 }
+export interface PlainPipe { elementId: string; points: [number, number][] }
 export interface PlanNode { id: string; label: string; kind: 'OU' | 'BRANCH' | 'IDU'; x: number; y: number; model?: string }
 export interface SystemSummary {
   systemId: string;
@@ -232,6 +233,11 @@ export interface Analysis {
   valueItems?: ValueItem[];
   nodes: PlanNode[];
   reviewItems: ReviewItem[];
+  /**
+   * 검토 항목이 없는 배관 구간(A04 preview의 PIPE_SEGMENT). 이어지지 않은 계통 · 모듈형 실외기 연결관(seg-1-feed-1) 등.
+   * 누를 수 없는 선으로 그리기만 한다. 좌표는 nodes와 같은 뷰어 좌표
+   */
+  pipes?: PlainPipe[];
   reviewVersion: number;
   compareVersion: number;
   reference: ReferenceTotals | null;

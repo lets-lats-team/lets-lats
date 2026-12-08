@@ -1,6 +1,6 @@
 import type { components } from '../generated/openapi';
 import type {
-  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlanNode, ReviewItem, SourceRef, SystemSummary, TopologyHints, ValueItem, ModelCandidate,
+  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlainPipe, PlanNode, ReviewItem, SourceRef, SystemSummary, TopologyHints, ValueItem, ModelCandidate,
 } from '../contracts';
 
 /**
@@ -141,6 +141,26 @@ function toReviewItems(v: View): ReviewItem[] {
   });
 }
 
+/**
+ * 검토 항목이 없는 배관 구간도 그린다(누를 수 없는 선). 이어지지 않은 계통은 구간 항목이 없어
+ * 이걸 그리지 않으면 빈 화면이 된다. 점이 없으면 양 끝 장비 위치로 잇는다
+ */
+function toPipes(v: View, items: ReviewItem[]): PlainPipe[] {
+  const reviewed = new Set(items.map((i) => i.elementId).filter(Boolean));
+  const elements = v.preview?.elements ?? [];
+  const at = new Map(elements.map((e) => [e.elementId, e.points?.[0]]));
+  return elements.flatMap((e): PlainPipe[] => {
+    if (e.elementKind !== 'PIPE_SEGMENT' || reviewed.has(e.elementId)) return [];
+    let pts = (e.points ?? []).filter((p) => p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])).map(([x, y]) => [x, y] as [number, number]);
+    if (pts.length < 2) {
+      const a = e.fromNodeId ? at.get(e.fromNodeId) : undefined;
+      const b = e.toNodeId ? at.get(e.toNodeId) : undefined;
+      pts = a && b ? [[a[0], a[1]], [b[0], b[1]]] : [];
+    }
+    return pts.length >= 2 ? [{ elementId: e.elementId, points: pts }] : [];
+  });
+}
+
 /** A04 응답 → 화면 Analysis */
 export function fromAnalysisView(v: View, systemKey: string | null = null): Analysis {
   // stage는 LAYER_ROLES일 때만 온다. 그 뒤의 검토 단계는 화면 값 SYSTEM_REVIEW로 둔다
@@ -159,7 +179,7 @@ export function fromAnalysisView(v: View, systemKey: string | null = null): Anal
     systems: (v.systems ?? []).map(toSystem),
     systemKey,
     valueItems: toValueItems(v),
-    ...fitToViewer(toNodes(v.preview), toReviewItems(v)),
+    ...(() => { const items = toReviewItems(v); return fitToViewer(toNodes(v.preview), items, toPipes(v, items)); })(),
     reviewVersion: v.reviewVersion,
     compareVersion: v.compareVersion,
     reference: null,
@@ -192,9 +212,9 @@ function toInput(i: View['input'] | undefined): Analysis['input'] {
  * 비율을 지키고 여백 30을 두며, 큰 값을 그대로 SVG에 넣으면 확대할 때 선이 떨리므로 옮겨서 넣는다.
  * 원본 위치(sourceRef)는 바꾸지 않는다
  */
-export function fitToViewer(nodes: PlanNode[], items: ReviewItem[]): { nodes: PlanNode[]; reviewItems: ReviewItem[] } {
-  const pts: [number, number][] = [...nodes.map((n) => [n.x, n.y] as [number, number]), ...items.flatMap((i) => i.points ?? [])];
-  if (!pts.length) return { nodes, reviewItems: items };
+export function fitToViewer(nodes: PlanNode[], items: ReviewItem[], pipes: PlainPipe[] = []): { nodes: PlanNode[]; reviewItems: ReviewItem[]; pipes: PlainPipe[] } {
+  const pts: [number, number][] = [...nodes.map((n) => [n.x, n.y] as [number, number]), ...items.flatMap((i) => i.points ?? []), ...pipes.flatMap((p) => p.points)];
+  if (!pts.length) return { nodes, reviewItems: items, pipes };
   const xs = pts.map((p) => p[0]);
   const ys = pts.map((p) => p[1]);
   const minX = Math.min(...xs);
@@ -208,5 +228,6 @@ export function fitToViewer(nodes: PlanNode[], items: ReviewItem[]): { nodes: Pl
   return {
     nodes: nodes.map((n) => { const [x, y] = f([n.x, n.y]); return { ...n, x, y }; }),
     reviewItems: items.map((i) => (i.points ? { ...i, points: i.points.map(f) } : i)),
+    pipes: pipes.map((p) => ({ ...p, points: p.points.map(f) })),
   };
 }

@@ -18,6 +18,8 @@ import { CadViewer } from './CadViewer';
 import { LinkBanner } from '../link/LinkBanner';
 import { SystemSelect } from './SystemSelect';
 import { currentSystem, shdBlockers } from '../../lib/system';
+import { equipmentModel, itemName, nameOfId } from '../../lib/names';
+import { needsFloorHeight, needsLink } from '../../lib/triage';
 
 type Filter = 'ALL' | ReviewStatus;
 const FILTERS: [Filter, string][] = [['ALL', '전체'], ['PENDING', '미확인'], ['HELD', '보류'], ['CONFIRMED', '확정']];
@@ -75,7 +77,7 @@ export function ReviewPage() {
   if (block || !a) return <section className="view"><Guide view="review" />{block}</section>;
 
   const c = counts(a.reviewItems);
-  const items = a.reviewItems.filter((it) => (filter === 'ALL' || it.status === filter) && (!q || `${it.itemId}${nodes[it.from]?.label}${nodes[it.to]?.label}`.toUpperCase().includes(q.toUpperCase())));
+  const items = a.reviewItems.filter((it) => (filter === 'ALL' || it.status === filter) && (!q || `${itemName(it)}${nodes[it.from]?.label}${nodes[it.to]?.label}`.toUpperCase().includes(q.toUpperCase())));
   const pick = (id: string, move: boolean) => {
     select(id);
     if (move) setFocusKey((k) => k + 1);
@@ -147,7 +149,7 @@ export function ReviewPage() {
             {items.length ? items.map((it) => (
               <button key={it.itemId} className={`ti ${selectedItemId === it.itemId ? 'sel' : ''}`} onClick={() => { pick(it.itemId, true); if (innerWidth < 980) setMtab('detail'); }}>
                 <span>
-                  <b>{it.itemId}</b> <span style={{ display: 'inline', color: 'var(--t2)' }}>{nodes[it.from]?.label} → {nodes[it.to]?.label}</span>
+                  <b>{itemName(it)}</b> <span style={{ display: 'inline', color: 'var(--t2)' }}>{nodes[it.from]?.label} → {nodes[it.to]?.label}</span>
                   <span>Ø{it.diameterMm} · {(it.adoptedLengthM ?? it.planLengthM).toFixed(2)} m · {it.lengthType}</span>
                 </span>
                 <span title={it.status}><i className="dot" style={{ background: DOT[it.status] }} /></span>
@@ -156,7 +158,7 @@ export function ReviewPage() {
             <div className="grp">장비</div>
             {a.nodes.filter((n) => n.kind !== 'BRANCH').map((n) => (
               <button key={n.id} className="ti" onClick={() => { const s = a.reviewItems.find((i) => i.to === n.id); if (s) pick(s.itemId, true); }}>
-                <span><b>{n.label}</b><span>{n.kind === 'OU' ? '실외기 · 모델 확인 필요' : '실내기 · 4WAY 카세트 (가상)'} · 수량 1</span></span><span />
+                <span><b>{n.label}</b><span>{n.kind === 'OU' ? '실외기' : '실내기'} · {equipmentModel(a, n)} · 수량 1</span></span><span />
               </button>
             ))}
           </div>
@@ -177,7 +179,7 @@ export function ReviewPage() {
             <p>서버 최신 버전은 <b className="num">v{conflict.latest.reviewVersion}</b>입니다. 최신값을 다시 불러왔고, 내 미저장 수정은 그대로 남아 있어요.</p>
             <div className="cmp">
               <div><small>서버 최신 · v{conflict.latest.reviewVersion}</small><b>{conflict.latest.reviewItems.find((i) => i.itemId === conflict.ops[0].itemId)?.history.slice(-1)[0]?.what ?? '—'}</b></div>
-              <div className="ad"><small>내 변경 · 미저장</small><b>{conflict.label}</b><div className="mut12">{conflict.ops.map((o) => o.itemId).join(', ')}</div></div>
+              <div className="ad"><small>내 변경 · 미저장</small><b>{conflict.label}</b><div className="mut12">{conflict.ops.map((o) => nameOfId(a, o.itemId)).join(', ')}</div></div>
             </div>
             <div className="mact">
               <button className="btn b-ghost sm" onClick={() => { setConflict(null); notify('최신값 유지 · 내 변경은 취소했습니다'); }}>최신값 유지</button>
@@ -218,7 +220,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
     <>
       <div className="sec">
         <div className="row" style={{ marginBottom: 6 }}>
-          <b className="num" style={{ fontSize: 18, flex: 1 }}>{it.itemId} · {nodes[it.from]?.label} → {nodes[it.to]?.label}</b>
+          <b className="num" style={{ fontSize: 18, flex: 1 }}>{itemName(it)} · {nodes[it.from]?.label} → {nodes[it.to]?.label}</b>
           <Badge s={it.status} />
         </div>
         <div className="mut12">계통 {currentSystem(a)?.name} · review_version v{a.reviewVersion} · shd_required {String(it.shdRequired)}</div>
@@ -260,7 +262,9 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
         <div className="acts">
           <button className="btn b-ghost sm" onClick={() => setMode(mode === 'EDIT' ? null : 'EDIT')}>수정</button>
           <button className="btn b-sec sm" onClick={() => setMode(mode === 'HOLD' ? null : 'HOLD')}>{it.status === 'HELD' ? '보류 유지' : '보류'}</button>
-          <button className="btn b-pri sm" disabled={!canConfirm || it.status === 'CONFIRMED' || busy} title={canConfirm ? '' : '근거 입력 후 확정 가능'} onClick={() => onSave([{ itemId: it.itemId, action: 'CONFIRM' }], '확정')}>{busy ? <BusyLabel>저장 중</BusyLabel> : '확정'}</button>
+          {needsLink(it.holdCode) ? <button className="btn b-pri sm" onClick={() => go('link', a.projectId)}>배관 잇기</button>
+            : needsFloorHeight(it.holdCode) ? <button className="btn b-pri sm" onClick={() => go('layers', a.projectId)}>층고 입력하러 가기</button>
+              : <button className="btn b-pri sm" disabled={!canConfirm || it.status === 'CONFIRMED' || busy} title={canConfirm ? '' : '근거 입력 후 확정 가능'} onClick={() => onSave([{ itemId: it.itemId, action: 'CONFIRM' }], '확정')}>{busy ? <BusyLabel>저장 중</BusyLabel> : '확정'}</button>}
         </div>
         {!canConfirm && <div className="mut12" style={{ marginTop: 8 }}>근거가 없어 확정할 수 없습니다. [수정]에서 값과 근거를 입력하세요.</div>}
         {mode && (
@@ -306,8 +310,8 @@ function BulkModal({ open, onClose, a, nodes, onConfirm }: { open: boolean; onCl
         <div className="kpi neu"><small>이미 확정</small><b className="num">{a.reviewItems.length - tgt.length - held.length}</b></div>
       </div>
       <div className="bulklist">
-        {tgt.map((i) => <div key={i.itemId}><b className="num">{i.itemId}</b><span>{nodes[i.from]?.label} → {nodes[i.to]?.label}</span><em className="okc">확정 예정</em></div>)}
-        {held.map((i) => <div key={i.itemId}><b className="num">{i.itemId}</b><span>{i.holdReason}</span><em className="warnc">제외</em></div>)}
+        {tgt.map((i) => <div key={i.itemId}><b className="num">{itemName(i)}</b><span>{nodes[i.from]?.label} → {nodes[i.to]?.label}</span><em className="okc">확정 예정</em></div>)}
+        {held.map((i) => <div key={i.itemId}><b className="num">{itemName(i)}</b><span>{i.holdReason}</span><em className="warnc">제외</em></div>)}
       </div>
       <div className="mact">
         <button className="btn b-ghost sm" onClick={onClose}>취소</button>

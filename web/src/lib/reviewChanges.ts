@@ -25,7 +25,7 @@ export function toReviewChanges(actions: ReviewAction[], a: Analysis | undefined
     const el = rows.get(itemId)?.elementId;
     return el ? values.find((v) => v.elementId === el && v.valueType === type) : undefined;
   };
-  return actions.map((o): ReviewChange => {
+  return mergeSameItem(actions.map((o): ReviewChange => {
     const reason = [o.reason?.trim(), o.evidence?.trim()].filter(Boolean).join(' · ') || DEFAULT_REASON[o.action];
     if (o.action === 'HOLD') return { action: 'HOLD', itemId: o.itemId, reason };
     if (o.action === 'CONFIRM') return { action: 'CONFIRM', itemId: o.itemId, reason, ...(o.full ? { value: o.full } : {}) };
@@ -46,5 +46,30 @@ export function toReviewChanges(actions: ReviewAction[], a: Analysis | undefined
       action: 'EDIT', itemId: o.itemId, reason,
       value: { valueType: 'SEGMENT_LENGTH', lengthKind: 'FIELD_INPUT', lengthM: o.value ?? null, elbowCount: row?.elbowCount ?? null },
     };
-  });
+  }));
+}
+
+/**
+ * 서버는 한 요청에 같은 itemId가 두 번 있으면 400을 준다. 같은 항목의 변경을 하나로 합친다.
+ * - EDIT(값) + CONFIRM → value를 실은 CONFIRM 하나
+ * - 그 밖에는 뒤의 변경이 이긴다
+ */
+export function mergeSameItem(changes: ReviewChange[]): ReviewChange[] {
+  const out: ReviewChange[] = [];
+  const at = new Map<string, number>();
+  for (const c of changes) {
+    const i = at.get(c.itemId);
+    if (i == null) {
+      at.set(c.itemId, out.length);
+      out.push(c);
+      continue;
+    }
+    const prev = out[i];
+    if (prev.action === 'CONFIRM' || c.action === 'CONFIRM') {
+      const value = ('value' in c && c.value) || ('value' in prev && prev.value) || undefined;
+      const reason = prev.action === 'EDIT' ? prev.reason : c.reason;
+      out[i] = { action: 'CONFIRM', itemId: c.itemId, reason, ...(value ? { value } : {}) };
+    } else out[i] = c;
+  }
+  return out;
 }
