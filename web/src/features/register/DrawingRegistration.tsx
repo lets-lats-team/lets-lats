@@ -33,15 +33,14 @@ export function DrawingRegistration() {
   useEffect(() => {
     if (opened && opened !== projectId) {
       setProjectId(opened); uploader.clear();
-      setFile(null); setObjectKey(''); setDocumentId(''); setAnalysisId(''); setExportId('');
+      setFile(null); setObjectKey(''); setDocumentId(''); setAnalysisId('');
     }
   }, [opened]); // eslint-disable-line react-hooks/exhaustive-deps
   const [objectKey, setObjectKey] = useState('');
   /** 등록된 도면의 documentId. 이것이 있으면 문서를 올리고 판독을 요청할 수 있다 */
   const [documentId, setDocumentId] = useState('');
   const [analysisId, setAnalysisId] = useState('');
-  const [exportId, setExportId] = useState('');
-  const [requestIds, setRequestIds] = useState(() => ({ document: newRequestId(), output: newRequestId() }));
+  const [requestIds, setRequestIds] = useState(() => ({ document: newRequestId() }));
   /**
    * A03 requestId와 그 요청 본문. 서버는 같은 requestId에 다른 본문이면 409(PR 10 이전에는 처음 분석을 돌려준다)라서
    * 본문(도면 · 문서 ID)이 바뀌거나 판독이 실패하면 새로 만든다
@@ -64,13 +63,6 @@ export function DrawingRegistration() {
     refetchInterval: ({ state }) =>
       state.status !== 'error' && (!state.data || ['QUEUED', 'RUNNING'].includes(state.data.state)) ? pollMs : false,
   });
-  const output = useQuery({
-    queryKey: ['drawing-output', exportId],
-    queryFn: ({ signal }) => drawingApi.exportJob(exportId, signal),
-    enabled: !!exportId,
-    refetchInterval: ({ state }) =>
-      state.status !== 'error' && (!state.data || ['QUEUED', 'RUNNING'].includes(state.data.state)) ? pollMs : false,
-  });
   const review = analysis.data?.state === 'REVIEW' && analysis.data.stage === 'LAYER_ROLES' ? analysis.data : null;
 
   /** 판독에 넣을 문서: 작업 상세(A11)에 등록된 문서와 이 화면에서 등록을 마친 문서. 실패했거나 올리는 중인 문서는 빠진다 */
@@ -84,8 +76,7 @@ export function DrawingRegistration() {
     setObjectKey('');
     setDocumentId('');
     setAnalysisId('');
-    setExportId('');
-    setRequestIds({ document: newRequestId(), output: newRequestId() });
+    setRequestIds({ document: newRequestId() });
     const problem = next && uploadProblem(next.name, next.size, 'DRAWING');
     if (problem) {
       setFile(null);
@@ -151,29 +142,7 @@ export function DrawingRegistration() {
     }
   }
 
-  async function exportShd() {
-    const system = review?.systems[0];
-    if (!review || !system || busy) return;
-    setBusy('SHD 출력 요청 중');
-    setError(null);
-    try {
-      const id = output.data?.state === 'FAILED' ? newRequestId() : requestIds.output;
-      if (output.data?.state === 'FAILED') setExportId('');
-      setRequestIds((prev) => ({ ...prev, output: id }));
-      const accepted = await drawingApi.requestShd(analysisId, {
-        format: 'SHD', systemKey: system.systemKey, reviewVersion: review.reviewVersion,
-        targetVersion: '1.9.14.0', requestId: id,
-      });
-      setExportId(accepted.exportId);
-    } catch (cause) {
-      setError(cause as Error);
-    } finally {
-      setBusy('');
-    }
-  }
-
   const canStart = !analysisId || analysis.data?.state === 'FAILED';
-  const artifact = output.data;
   return (
     <section className="view">
       <div className="vh"><h1>도면 등록</h1></div>
@@ -235,24 +204,7 @@ export function DrawingRegistration() {
             })}</ul> : <p>도면에서 찾은 레이어가 없습니다.</p>}
             {api.mode === 'real' && <button className="btn b-sec sm" type="button" onClick={() => go('layers', projectId)}>
               레이어 역할 지정으로 →</button>}
-            {!review.systems.length && <Info kind="warn">출력할 계통이 없습니다.</Info>}
-            {(!exportId || artifact?.state === 'FAILED') && <button className="btn b-pri sm" type="button"
-              onClick={exportShd} disabled={!!busy || !review.systems.length}>{busy ? <BusyLabel>요청 중</BusyLabel> : 'SHD 출력'}</button>}
           </>}
-        </div>}
-        {output.error && <ErrorBox error={output.error} onRetry={() => void output.refetch()} />}
-        {exportId && <div className="card pad20 stack14">
-          <h2>SHD 출력 상태</h2>
-          <div role="status">{artifact ? <Badge s={artifact.state} /> : '조회 중'}</div>
-          {(!artifact || ['QUEUED', 'RUNNING'].includes(artifact.state)) && !output.error &&
-            <Loading label="SHD 파일 만드는 중" hint="완료되면 내려받기 버튼이 나타납니다" />}
-          {artifact?.state === 'FAILED' && <Info kind="err">{artifact.errorCode || '출력에 실패했습니다.'}</Info>}
-          {artifact?.state === 'READY' && artifact.downloadUrl &&
-            <a className="btn b-sec sm" href={artifact.downloadUrl} download={artifact.fileName || true}>
-              {artifact.fileName || 'SHD'} 내려받기
-            </a>}
-          {artifact?.state === 'READY' && <button className="btn b-ghost sm" type="button"
-            disabled={output.isFetching} onClick={() => void output.refetch()}>{output.isFetching ? <BusyLabel>갱신 중</BusyLabel> : '내려받기 링크 갱신'}</button>}
         </div>}
       </div>
     </section>

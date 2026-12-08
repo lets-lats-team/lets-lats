@@ -45,16 +45,15 @@ export interface ApiAdapter {
   /** A05 — 버전 충돌이면 ApiError(409, details.latest) */
   /** A05. 응답은 새 reviewVersion뿐이라 저장 뒤 A04를 다시 불러온다. current는 계약 모양으로 바꿀 때 쓰는 지금 분석 */
   saveReviews(analysisId: string, body: ReviewPatchBody, current?: Analysis): Promise<ReviewSaved>;
-  /** A06 — SHD/SHDX 필수 항목 미확정이면 ApiError(422, details.missing) */
+  /** A06 — 422 SHD_REQUIRED_UNCONFIRMED(필수 항목 미확정) · SHD_MODEL_UNSUPPORTED(목록에 없는 모델). 둘 다 details.missing */
   createExport(analysisId: string, body: CreateExportBody): Promise<{ exportId: string }>;
   /** A07 */
   getExport(exportId: string, signal?: AbortSignal): Promise<ExportJob>;
-  /** A07A (VERIFIER) */
-  listVerifierExports(): Promise<ExportJob[]>;
-  /** A08A (VERIFIER) */
-  requestEvidenceUpload(exportId: string, fileName: string): Promise<UploadTicket>;
-  /** A08 (VERIFIER) */
-  submitLatsCheck(exportId: string, body: LatsCheckBody): Promise<ExportJob>;
+  /**
+   * A08 (VERIFIER). 응답은 latsCheckId뿐이라 등록한 뒤 A07을 다시 불러온다.
+   * 검증 대상 목록(A07A)과 근거 파일 올리기(A08A)는 서버에 없다: 검증 담당자는 출력 ID로 A07을 연다
+   */
+  submitLatsCheck(exportId: string, body: LatsCheckBody): Promise<{ latsCheckId: string }>;
   /** A09 — 실패해도 업무는 계속 */
   sendEvent(event: AppEvent): Promise<void>;
 }

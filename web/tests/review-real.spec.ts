@@ -4,6 +4,7 @@ import type { components } from '../src/api/generated/openapi';
 import { toReviewChanges } from '../src/lib/reviewChanges';
 import { loadAnalysis, shdExportBody } from '../src/api/real/loadAnalysis';
 import { fromExportView } from '../src/api/real/exportMapping';
+import { latsCheckBody, overallResult } from '../src/lib/latsCheck';
 import { holdText } from '../src/lib/triage';
 import { reanalysisBody } from '../src/lib/reanalysis';
 
@@ -171,7 +172,37 @@ test('A07: ExportView를 화면용으로 바꾼다 — latsChecks가 비면 UNVE
   });
   const done = fromExportView({ ...view, latsChecks: [check('FAIL', '2026-12-08T02:00:00Z'), check('PASS', '2026-12-07T02:00:00Z')] });
   expect(done.latsCheck.status).toBe('FAIL');
-  expect(done.latsCheck.steps).toEqual({ importCad: true, saveReopen: false, systemCheck: null });
+  // valueMatch가 없는 기록은 그 단계가 빠진다(미실행)
+  expect(done.latsCheck.steps).toEqual({
+    shdImport: { result: 'PASS', note: null }, hvcReopen: { result: 'FAIL', note: null }, systemCheck: { result: 'SKIPPED', note: null },
+  });
+});
+
+test('A08 본문: 네 단계를 모두 보내고, 모두 PASS일 때만 PASS · 하지 않은 단계가 있으면 FAIL · 원인은 실패한 단계에만', () => {
+  const pass = { result: 'PASS' } as const;
+  const all = { shdImport: pass, valueMatch: pass, hvcReopen: pass, systemCheck: pass };
+  expect(overallResult(all)).toBe('PASS');
+  expect(overallResult({ ...all, valueMatch: { result: 'SKIPPED' } })).toBe('FAIL');
+  const body = latsCheckBody(' 1.9.14.0 ', 'ab', { ...all, hvcReopen: { result: 'PASS', note: '남은 메모' }, systemCheck: { result: 'FAIL', note: ' 경고 3건 ' } });
+  expect(body).toEqual({
+    appVersion: '1.9.14.0', sha256: 'ab', result: 'FAIL',
+    checks: { shdImport: pass, valueMatch: pass, hvcReopen: pass, systemCheck: { result: 'FAIL', note: '경고 3건' } },
+  });
+});
+
+test('422 SHD_MODEL_UNSUPPORTED: code와 detail을 그대로, 항목은 targetKey로 실내기 1처럼 부른다', async () => {
+  const { problemError } = await import('../src/api/real/problem');
+  const { targetName } = await import('../src/lib/names');
+  const e = problemError(422, '', {
+    code: 'SHD_MODEL_UNSUPPORTED', detail: 'LATS에서 고를 수 없는 장비 모델이 있습니다. 모델 목록에서 다시 골라 확정하세요.',
+    items: [{ itemId: '4a1b3c5d-6e7f-4801-b923-c4d5e6f70812', kind: 'CAD_VALUE', status: 'CONFIRMED', targetKey: 'OAC-5-1:idu-1' }],
+  });
+  expect(e.code).toBe('SHD_MODEL_UNSUPPORTED');
+  expect(e.message).toBe('LATS에서 고를 수 없는 장비 모델이 있습니다. 모델 목록에서 다시 골라 확정하세요.');
+  expect(targetName(e.details?.missing?.[0].targetKey)).toBe('실내기 1');
+  expect(targetName('OAC-5-1:odu-2')).toBe('실외기 2');
+  expect(targetName('OAC-5-1:seg-12:length')).toBe('구간 12 길이');
+  expect(targetName(undefined)).toBeNull();
 });
 
 /* ---------- 화면 (Mock) ---------- */
@@ -258,8 +289,85 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
       if (again) await page.reload();
       await expect(page.getByText('준비 완료')).toBeVisible({ timeout: 15_000 });
       await expect(page.getByText('LATS 실물 검증', { exact: true })).toBeVisible();
-      await expect(page.getByText('Import CAD미실행')).toBeVisible();
+      await expect(page.getByText('SHD 파일 열기미실행')).toBeVisible();
     }
+  });
+
+  /** 기본 계정(123)을 검증 담당자로 바꾼다. 목 모드에는 검증 담당 계정이 따로 없다 */
+  async function becomeVerifier(page: Page) {
+    await page.evaluate(() => new Promise<void>((done, fail) => {
+      const req = indexedDB.open('lets-lats-auth-mock');
+      req.onerror = () => fail(req.error);
+      req.onsuccess = () => {
+        const store = req.result.transaction('users', 'readwrite').objectStore('users');
+        const get = store.get('123');
+        get.onsuccess = () => { store.put({ ...get.result, account: { ...get.result.account, role: 'VERIFIER' } }, '123').onsuccess = () => done(); };
+      };
+    }));
+    await page.reload();
+  }
+
+  test('목록에 없는 모델이면 미확정 필수 항목이 아니라 서버 문구와 [SHD 값 확인으로]가 보인다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 시험');
+    await login(page);
+    // 예시 "완료" 작업(모두 확정)에서 실내기 하나의 확정 모델을 목록에 없는 모델로 바꾼다. 값 항목은 처음 열 때 만들어진다
+    // 값 항목은 처음 저장할 때 저장소에 남으므로, 실내기 한 줄을 그대로 다시 확정해 둔다
+    await page.goto('/#values?p=p_done');
+    const only = page.getByLabel('확정하지 않은 항목만 보기');
+    if (await only.isChecked()) await only.uncheck();
+    await page.locator('.vals-eq', { hasText: '실내기' }).first().getByRole('button', { name: '확정', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some((k) => k.includes('letslats-mock-db-v3:') &&
+      Object.values(JSON.parse(localStorage.getItem(k)!).analyses as Record<string, { values?: unknown[] }>).some((x) => x.values?.length)))).toBe(true);
+    await page.goto('/#exports?p=p_done');
+    await expect(page.getByRole('button', { name: /출력 생성/ })).toBeVisible();
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((k) => k.includes('letslats-mock-db-v3:'))!;
+      const db = JSON.parse(localStorage.getItem(key)!);
+      // 값 항목이 저장된 분석은 방금 다시 확정한 이 작업 하나뿐이다
+      const sa = Object.values(db.analyses as Record<string, { values?: { valueType: string; status: string; adopted: unknown; original: { elementKind?: string } }[] }>)
+        .find((x) => x.values?.length)!;
+      const eq = sa.values!.find((v) => v.valueType === 'EQUIPMENT' && v.original.elementKind === 'INDOOR_UNIT')!;
+      eq.adopted = { ...eq.original, model: 'XX-NOT-IN-LIST' };
+      eq.status = 'CONFIRMED';
+      localStorage.setItem(key, JSON.stringify(db));
+    });
+    await page.reload();
+    await page.getByRole('button', { name: /출력 생성/ }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'LATS에서 고를 수 없는 장비 모델이 있습니다.' })).toBeVisible();
+    await expect(page.getByText(/미확정 필수 항목/)).toHaveCount(0);
+    await expect(page.getByRole('alert').getByText(/^실내기 /)).toBeVisible();
+    await page.getByRole('button', { name: 'SHD 값 확인으로' }).click();
+    await expect(page).toHaveURL(/#values/);
+  });
+
+  test('검증 담당자는 출력 ID로 출력을 열고, 네 단계를 등록하면 산출물 화면에 결과가 보인다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 시험');
+    await login(page);
+    await page.goto('/#exports?p=p_done');
+    await page.getByRole('button', { name: /출력 생성/ }).click();
+    await expect(page.getByText('준비 완료')).toBeVisible({ timeout: 15_000 });
+    const exportId = (await page.locator('dt:has-text("exportId") + dd').textContent())!.trim();
+
+    await becomeVerifier(page);
+    await page.evaluate(() => localStorage.removeItem('letslats-last-export'));
+    await page.reload();
+    await page.getByLabel('출력 ID').fill(exportId);
+    await page.getByRole('button', { name: '열기', exact: true }).click();
+    await page.getByRole('button', { name: '결과 등록' }).click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByLabel('근거 파일')).toHaveCount(0);
+    await dialog.getByLabel('값 대조', { exact: true }).selectOption('SKIPPED');
+    await dialog.getByLabel('System Check', { exact: true }).selectOption('FAIL');
+    // System Check 실패면 원인을 받기 전에는 등록할 수 없다
+    await expect(dialog.getByRole('button', { name: /등록/ })).toBeDisabled();
+    await dialog.getByLabel('System Check 실패 원인').fill('경고 3건');
+    await dialog.getByRole('button', { name: /등록/ }).click();
+
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText('SHD 파일 열기통과')).toBeVisible();
+    await expect(page.getByText('값 대조하지 않음')).toBeVisible();
+    await expect(page.getByText('System Check실패 · 경고 3건')).toBeVisible();
   });
 
   test('고저차를 고치고 [확정]하지 않았으면 일괄 확정을 막고, 고친 값은 줄의 [확정]으로 저장된다', async ({ page, isMobile }) => {

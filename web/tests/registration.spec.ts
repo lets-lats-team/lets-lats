@@ -1,7 +1,5 @@
 import { expect, test } from '@playwright/test';
 import { signupAndLogin } from './account';
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 
 const dxf = [
   '0','SECTION','2','HEADER','9','$ACADVER','1','AC1009','0','ENDSEC',
@@ -9,7 +7,7 @@ const dxf = [
   '10','0','20','0','30','0','11','1000','21','500','31','0','0','ENDSEC','0','EOF','',
 ].join('\n');
 
-test('새 작업에서 도면을 등록하고 레이어와 출력 파일을 확인한다', async ({ page }) => {
+test('새 작업에서 도면을 등록하고 레이어를 확인한다. 레이어 역할 전에는 SHD를 출력하지 않는다', async ({ page }) => {
   const real = !!process.env.PLAYWRIGHT_BASE_URL;
   await page.goto('/#projects');
   if (!real) { await signupAndLogin(page); await page.goto('/#projects'); }
@@ -22,21 +20,8 @@ test('새 작업에서 도면을 등록하고 레이어와 출력 파일을 확�
   await page.getByRole('button', { name: '판독 시작' }).click();
   await expect(page.getByRole('heading', { name: '레이어 목록' })).toBeVisible();
   await expect(page.getByRole('listitem').filter({ hasText: 'REFRIGERANT' })).toBeVisible();
-  const ready = page.waitForResponse(async (response) =>
-    response.url().includes('/api/exports/') && response.ok() && (await response.json()).state === 'READY');
-  await page.getByRole('button', { name: 'SHD 출력', exact: true }).click();
-  const result = await (await ready).json();
-  const link = page.getByRole('link', { name: /내려받기/ });
-  await expect(link).toHaveAttribute('href', result.downloadUrl);
-  const downloaded = page.waitForEvent('download');
-  await link.click();
-  const file = await downloaded;
-  expect(file.suggestedFilename()).toBe(result.fileName);
-  const bytes = await readFile((await file.path())!);
-  if (real) {
-    expect(file.suggestedFilename()).toMatch(/\.shd$/i);
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe(result.sha256);
-  } else {
-    expect(bytes.toString()).toContain('목 서버');
-  }
+  // 서버가 레이어 역할 전 출력을 409로 막으므로 [SHD 출력]과 출력 상태 카드가 없다
+  await expect(page.getByRole('button', { name: 'SHD 출력', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'SHD 출력 상태' })).toHaveCount(0);
+  if (real) await expect(page.getByRole('button', { name: /레이어 역할 지정으로/ })).toBeVisible();
 });

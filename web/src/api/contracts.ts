@@ -349,11 +349,19 @@ export interface ReviewSaved { reviewVersion: number }
 /** A06. 계약은 systemKey(화면의 SystemSummary.systemId와 같은 값)와 SHD만 받는다 */
 export interface CreateExportBody { systemKey: string; reviewVersion: number; format: ExportFormat; targetVersion: string; requestId: string } // A06
 
+/** A08 단계 결과. 하지 않은 단계는 SKIPPED */
+export type CheckStepResult = 'PASS' | 'FAIL' | 'SKIPPED';
+export interface CheckStep { result: CheckStepResult; note?: string | null }
+/** 검증 단계: SHD 파일 열기 → 값 대조 → 저장 후 다시 열기 → System Check */
+export const LATS_STEPS = ['shdImport', 'valueMatch', 'hvcReopen', 'systemCheck'] as const;
+export type LatsStep = typeof LATS_STEPS[number];
+
 export interface LatsCheckRecord {
   status: LatsCheckStatus;
   appVersion?: string;
   sha256?: string;
-  steps?: { importCad: boolean | null; saveReopen: boolean | null; systemCheck: boolean | null };
+  /** 기록에 없는 단계는 빠진다(미실행으로 보인다) */
+  steps?: Partial<Record<LatsStep, CheckStep>>;
   evidenceKey?: string;
   checkedAt?: string;
 }
@@ -373,11 +381,13 @@ export interface ExportJob {
   createdAt: string;
 }
 
-export interface LatsCheckBody { appVersion: string; sha256: string; steps: NonNullable<LatsCheckRecord['steps']>; evidenceKey?: string } // A08
+/** A08 본문. 네 단계를 모두 보내고, result는 네 단계가 모두 PASS면 PASS, 아니면 FAIL */
+export interface LatsCheckBody { appVersion: string; sha256: string; result: 'PASS' | 'FAIL'; checks: Record<LatsStep, CheckStep> } // A08
 export interface AppEvent { name: string; projectId?: string; analysisId?: string; at: string; props?: Record<string, string | number | boolean> } // A09
 
 /* ---------- 오류 ---------- */
-export interface MissingRequiredItem { itemId: string; status: ReviewStatus; reason: string }
+/** 422 items. targetKey(OAC-5-1:idu-1)는 서버 응답에만 있다 */
+export interface MissingRequiredItem { itemId: string; status: ReviewStatus; reason: string; targetKey?: string }
 
 export class ApiError extends Error {
   constructor(

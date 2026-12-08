@@ -1,5 +1,6 @@
 import { ApiError, HTTP_GUIDE } from '../contracts';
 import type { components } from '../generated/openapi';
+import { holdText } from '../../lib/triage';
 
 export type Problem = components['schemas']['Problem'];
 
@@ -14,6 +15,6 @@ export function problemError(status: number, statusText: string, p: Partial<Prob
   const message = field?.message?.trim() || base;
   return new ApiError(status, p.code ?? `HTTP_${status}`, message, {
     ...p,
-    missing: p.items?.map((i) => ({ itemId: i.itemId, status: i.status, reason: i.targetKey })) as never,
+    missing: p.items?.map((i) => ({ itemId: i.itemId, status: i.status, reason: holdText(i.holdCode), targetKey: i.targetKey })) as never,
   });
 }
