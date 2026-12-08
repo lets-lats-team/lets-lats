@@ -6,6 +6,7 @@ import {
 } from '../contracts';
 import type { components } from '../generated/openapi';
 import { loadAnalysis, shdExportBody } from './loadAnalysis';
+import { fromExportView } from './exportMapping';
 import { problemError, type Problem } from './problem';
 import { a03Body } from '../../lib/reanalysis';
 import { toReviewChanges } from '../../lib/reviewChanges';
@@ -133,8 +134,9 @@ export class RealApiAdapter implements ApiAdapter {
     const r = await http<CatalogModel[] | { items?: CatalogModel[]; models?: CatalogModel[] }>('GET', '/api/catalog/models');
     return (Array.isArray(r) ? r : r.items ?? r.models ?? []).filter((m) => m && m.model);
   }
-  getExport(exportId: string, signal?: AbortSignal) {
-    return http<ExportJob>('GET', `/api/exports/${exportId}`, undefined, signal);
+  /** A07. 계약의 ExportView(latsChecks 목록)를 화면용 ExportJob으로 바꾼다 */
+  async getExport(exportId: string, signal?: AbortSignal): Promise<ExportJob> {
+    return fromExportView(await http<components['schemas']['ExportView']>('GET', `/api/exports/${exportId}`, undefined, signal));
   }
   /** A07A: 계약에 없음(시연 뒤). 검증자 화면은 W4까지 목 전용 */
   async listVerifierExports(): Promise<ExportJob[]> {

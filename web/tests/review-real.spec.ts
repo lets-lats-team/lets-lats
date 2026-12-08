@@ -3,6 +3,7 @@ import type { Analysis, ReviewAction } from '../src/api/contracts';
 import type { components } from '../src/api/generated/openapi';
 import { toReviewChanges } from '../src/lib/reviewChanges';
 import { loadAnalysis, shdExportBody } from '../src/api/real/loadAnalysis';
+import { fromExportView } from '../src/api/real/exportMapping';
 import { holdText } from '../src/lib/triage';
 import { reanalysisBody } from '../src/lib/reanalysis';
 
@@ -154,6 +155,25 @@ test('A06 본문: systemKey와 SHD만 보낸다 · 보류 문구 · 단위(자�
   expect(reanalysisBody(a, p, { unit: null }).unit).toBeUndefined();
 });
 
+test('A07: ExportView를 화면용으로 바꾼다 — latsChecks가 비면 UNVERIFIED, 있으면 latsChecks[0]의 result와 단계', () => {
+  const view: components['schemas']['ExportView'] = {
+    exportId: 'e1', analysisId: 'a1', systemKey: 'SYS-2', format: 'SHD', reviewVersion: 3, targetVersion: '1.9.14.0',
+    state: 'READY', sha256: 'ab'.repeat(32), downloadUrl: 'https://x/y.shd', createdAt: '2026-12-08T00:00:00Z', latsChecks: [],
+  };
+  const empty = fromExportView(view);
+  expect(empty).toMatchObject({ systemId: 'SYS-2', isDemo: false, downloadUrl: 'https://x/y.shd', latsCheck: { status: 'UNVERIFIED' } });
+  expect(empty.latsCheck.steps).toBeUndefined();
+
+  const check = (result: 'PASS' | 'FAIL', at: string): components['schemas']['LatsCheckView'] => ({
+    latsCheckId: at, appVersion: '1.9.14.0', checkedAt: at, checkedBy: { userId: 'u1', displayName: '검증자' } as components['schemas']['UserRef'],
+    result, sha256: 'ab'.repeat(32),
+    checks: { shdImport: { result: 'PASS' }, hvcReopen: { result: result === 'PASS' ? 'PASS' : 'FAIL' }, systemCheck: { result: 'SKIPPED' }, extra: {} },
+  });
+  const done = fromExportView({ ...view, latsChecks: [check('FAIL', '2026-12-08T02:00:00Z'), check('PASS', '2026-12-07T02:00:00Z')] });
+  expect(done.latsCheck.status).toBe('FAIL');
+  expect(done.latsCheck.steps).toEqual({ importCad: true, saveReopen: false, systemCheck: null });
+});
+
 /* ---------- 화면 (Mock) ---------- */
 
 test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
@@ -233,6 +253,13 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     await expect(page.getByLabel('targetVersion')).toHaveValue('1.9.14.0');
     await page.getByRole('button', { name: /출력 생성/ }).click();
     await expect(page.getByText('미확정 필수 항목')).toHaveCount(0);
+    // 응답은 서버와 같은 latsChecks: [](latsCheck 없음): 화면이 하얗게 되지 않고 준비 완료 · 검증 전이 보인다. 새로고침해도 같다
+    for (const again of [false, true]) {
+      if (again) await page.reload();
+      await expect(page.getByText('준비 완료')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText('LATS 실물 검증', { exact: true })).toBeVisible();
+      await expect(page.getByText('Import CAD미실행')).toBeVisible();
+    }
   });
 
   test('고저차를 고치고 [확정]하지 않았으면 일괄 확정을 막고, 고친 값은 줄의 [확정]으로 저장된다', async ({ page, isMobile }) => {

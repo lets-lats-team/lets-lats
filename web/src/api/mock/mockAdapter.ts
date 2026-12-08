@@ -7,6 +7,7 @@ import {
   type RegisterDocumentBody, type ReviewItem, type ReviewPatchBody, type StartAnalysisBody, type UploadRequestBody,
   type UploadTicket, type AnalysisScope, type Topology, type TopologyHints, type ValueItem, type CatalogModel, type ReviewSaved,
 } from '../contracts';
+import { fromExportView } from '../real/exportMapping';
 import { BIG_DRAWING, buildPlan, SAMPLE_DRAWING } from './data';
 import { brokenTopology, completeTopology } from './topology';
 import { defaultValues, MOCK_MODELS, secondSystem, unitItem } from './reviewValues';
@@ -531,8 +532,14 @@ export class MockApiAdapter implements ApiAdapter {
     if (!e) throw new ApiError(404, 'NOT_FOUND', '출력을 찾을 수 없습니다.');
     const el = Date.now() - e.startedAt;
     const state = el < 900 ? 'QUEUED' : el < EXPORT_READY_MS ? 'RUNNING' : 'READY';
-    const { startedAt: _s, sha, ...rest } = e;
-    return { ...rest, state, sha256: state === 'READY' ? sha : null };
+    // 서버와 같은 모양(ExportView, 검증 기록은 latsChecks 목록)으로 만들어 실제 모드와 같은 변환을 거친다
+    return {
+      ...fromExportView({
+        exportId: e.exportId, analysisId: e.analysisId, systemKey: e.systemId, format: e.format as Parameters<typeof fromExportView>[0]['format'], reviewVersion: e.reviewVersion,
+        targetVersion: e.targetVersion, state, sha256: state === 'READY' ? e.sha : null, downloadUrl: e.downloadUrl, createdAt: e.createdAt, latsChecks: [],
+      }),
+      isDemo: true,
+    };
   }
   async listVerifierExports() {
     await latency();
