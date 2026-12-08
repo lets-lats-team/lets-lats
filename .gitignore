@@ -89,3 +89,5 @@ node_modules/
 Thumbs.db
 .DS_Store
 /docs_2/공유파일/
+# 저장소 맨 위에서 npm을 실행하면 생기는 빈 잠금 파일. 실제 잠금 파일은 web/package-lock.json
+/package-lock.json
