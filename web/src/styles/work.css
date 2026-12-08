@@ -12,8 +12,8 @@
 .wb-text b { font-size: 21px; line-height: 1.3; letter-spacing: -.02em; }
 .wb-text span { color: var(--t2); font-size: 13px; }
 .hero-art { width: 100%; height: auto; max-height: 170px; }
-.ha-bldg { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
-.ha-slab { stroke: var(--line); stroke-width: 1.5; }
+.ha-bldg { fill: var(--card); stroke: #E0245E; stroke-width: 2; }
+.ha-slab { stroke: #E0245E; stroke-opacity: .45; stroke-width: 1.5; }
 .ha-ou { fill: var(--t1); }
 .ha-fan { fill: none; stroke: var(--card); stroke-width: 2; }
 .ha-tag, .ha-fl, .ha-note { font: 600 8px var(--n); fill: var(--t2); }

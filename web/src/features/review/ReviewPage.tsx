@@ -90,7 +90,7 @@ export function ReviewPage() {
     }
     try {
       const next = await save.mutateAsync({ reviewVersion: version, items: ops, actor: actorName });
-      notify(`${label} 저장 · review_version v${next.reviewVersion}`);
+      notify(`${label} 저장 · review_version v${next.reviewVersion}`, 'ok');
       void api.sendEvent({ name: 'review_saved', projectId: projectId!, analysisId: a.analysisId, at: new Date().toISOString(), props: { count: ops.length } });
       return true;
     } catch (e) {

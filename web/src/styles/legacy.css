@@ -237,7 +237,9 @@ label.f{display:grid;gap:6px;font-size:13px;font-weight:700}label.f em{font-styl
 .modal{position:fixed;inset:0;z-index:90;background:#120d147a;display:grid;place-items:center;padding:20px}.modal[hidden]{display:none}
 .mbox{background:var(--card);border-radius:20px;max-width:520px;width:100%;padding:24px;max-height:90vh;overflow:auto}.mbox h2{font-size:20px;margin:0 0 8px}.mbox p{color:var(--t2);font-size:14px;margin:0 0 16px}
 .mact{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
-#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--t1);color:#fff;padding:12px 18px;border-radius:12px;font-size:14px;z-index:95;transition:.3s;pointer-events:none;max-width:90vw}#toast.on{opacity:1;transform:translateX(-50%)}
+/* 라이트 · 다크 모두 불투명한 차콜 바탕에 흰 글씨(테마 변수를 쓰지 않아 다크 모드에서도 같다). 해낸 일은 앞에 초록 체크 */
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;background:#2b2e33;color:#fff;border:1px solid #ffffff2e;box-shadow:0 12px 32px -8px #000a;display:flex;align-items:center;gap:10px;padding:12px 18px;border-radius:12px;font-size:14px;font-weight:600;line-height:1.45;z-index:95;transition:.3s;pointer-events:none;width:max-content;max-width:min(90vw,560px)}
+#toast .toast-ok{flex:none;width:22px;height:22px}#toast .toast-ok circle{fill:#22c55e}#toast .toast-ok path{fill:none;stroke:#fff;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}#toast.on{opacity:1;transform:translateX(-50%)}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 @media(max-width:760px){.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
 .drop{border:1.5px dashed #cfc6ca;border-radius:14px;padding:18px;display:flex;gap:14px;align-items:center;background:var(--card);transition:border-color .2s,background .2s}.drop.over{border-color:var(--brand);background:var(--tint)}
