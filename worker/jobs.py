@@ -1,7 +1,6 @@
-"""분석 큐와 출력 큐에서 작업 한 건을 집어 처리한다 (개발 계획 v1.0 PR 6B, PR 10).
+"""분석 큐와 출력 큐에서 작업 한 건을 집어 처리한다 (개발 계획 v1.0 PR 6B, PR 10, PR 15).
 
-분석은 lease와 실행 번호(attempt_no)로 선점하고 같은 실행 번호일 때만 저장한다(DB 설계 2.4, 4장).
-shortcut: 출력 큐는 아직 폴링과 FOR UPDATE SKIP LOCKED뿐이다. lease와 실행 번호는 PR 15에서 넣는다.
+분석과 출력 모두 lease와 실행 번호(attempt_no)로 선점하고 같은 실행 번호일 때만 저장한다(DB 설계 2.4, 4장).
 """
 import hashlib
 import json
@@ -20,30 +19,46 @@ from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
 from .export import skeleton
+from .export.catalog import load_export_catalog, validate_snapshot_models
+from .export.shd_archive import read_shd, verify_tree, write_shd
+from .export.shd_tree import SnapshotError, build_tree
 from .gateway.context import WorkerContext
 from .gateway.routing import Routing
 from .gateway.run import run_role
 from .roles import registry
 from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
-from .export.shd_archive import read_shd, write_shd
-from .export.shd_tree import build_tree
 
 log = logging.getLogger("worker")
 
 PARSER_VERSION = f"s2-attrib1 floor1 s3s4-3 s9-1 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통, 모델 후보 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
-MODULE_VERSION = "skeleton-s8 1"
+MODULE_VERSION = "shd-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
 RETRY_DELAY = "5 seconds"       # 짧은 S3 장애 동안 세 번을 한꺼번에 쓰지 않게 다음 선점을 미룬다
+EXPORT_UPLOAD_MIN_LEASE = "1 minute"  # 출력 S3 업로드 진입 전 clock_timestamp() 기준 최소 남은 lease 여유
 
 
-def render_export(snapshot: dict) -> bytes:
-    """스냅샷 → `.shd`. 같은 규칙으로 다시 읽지 못하면 출력하지 않는다(T13 워커 부분)."""
-    data = write_shd(build_tree(snapshot))
+def render_export(snapshot: dict, *, target_version: str | None = None, catalog=None) -> bytes:
+    """스냅샷 → 카탈로그 재검사 → `.shd` → 형식 확인과 값 대조 역읽기(T13 워커 부분)."""
+    cat = catalog if catalog is not None else load_export_catalog()
+    if target_version is not None and target_version != cat.lats_version:
+        raise JobError("TARGET_VERSION_MISMATCH", f"지원하지 않는 LATS 버전: {target_version}")
     try:
-        read_shd(data)
+        validate_snapshot_models(snapshot, cat)
+        tree = build_tree(snapshot)
+        data = write_shd(tree)
+    except JobError:
+        raise
+    except (SnapshotError, ValueError) as e:
+        raise JobError("SHD_INVALID_SNAPSHOT", str(e)) from None
+    try:
+        back = read_shd(data)
     except ValueError as e:
-        raise JobError("SHD_READBACK_MISMATCH", str(e)) from None
+        raise JobError("SHD_READBACK_MISMATCH", f"형식 확인 실패: {e}") from None
+    try:
+        verify_tree(tree, back)
+    except ValueError as e:
+        raise JobError("SHD_READBACK_MISMATCH", f"값 대조 실패: {e}") from None
     return data
 
 
@@ -229,19 +244,23 @@ def handle_analysis(db, storage, job: dict) -> None:
 
 
 def handle_export(db, storage, job: dict) -> None:
-    data = render_export(job["snapshot_json"])
-    key = f"exports/{job['id']}.shd"
-    storage.upload(key, data)
-    db.finish_export(job["id"], key, hashlib.sha256(data).hexdigest(), MODULE_VERSION)
+    if job["format"] != "SHD":
+        raise JobError("UNSUPPORTED_EXPORT_FORMAT", f"지원하지 않는 출력 형식: {job['format']}")
+    data = render_export(job["snapshot_json"], target_version=job.get("target_version"))
+    key = f"exports/{job['id']}/attempt-{job['attempt']}.shd"
+    sha = hashlib.sha256(data).hexdigest()
+    if not db.finish_export(job["id"], job["attempt"], key, sha, MODULE_VERSION, lambda: storage.upload(key, data)):
+        log.warning("export_run %s 실행 %d은 오래된 실행이거나 남은 lease가 부족해 저장하지 않음", job["id"], job["attempt"])
 
 
 def run_once(db, storage) -> bool:
-    """시도를 다 쓴 분석을 정리하고 두 큐에서 각각 최대 한 건씩 처리한다. 작업이 있었으면 True. 분석이 몰려도 출력이 밀리지 않는다.
+    """시도를 다 쓴 분석과 출력을 정리하고 두 큐에서 각각 최대 한 건씩 처리한다. 작업이 있었으면 True. 분석이 몰려도 출력이 밀리지 않는다.
 
-    분석: 도면 파일 오류(JobError)는 다시 돌려도 같으니 바로 FAILED, 그 밖의 예외는 lease를 풀어 다시 돌린다(D-056).
+    결정적 실패(JobError)는 다시 돌려도 같으니 바로 FAILED, 그 밖의 예외는 lease를 5초 뒤로 당겨 다시 돌린다(D-056).
     선점 커밋 뒤 DB 연결이 끊겨 실패 기록도 못 하면 lease가 지난 뒤 다시 선점된다.
     """
     db.expire_analyses()
+    db.expire_exports()
     worked = False
     job = db.claim_analysis()
     if job is not None:
@@ -260,11 +279,13 @@ def run_once(db, storage) -> bool:
         worked = True
         try:
             handle_export(db, storage, job)
-            log.info("export_run %s 끝", job["id"])
-        except Exception as e:  # noqa: BLE001 - 어떤 실패든 행을 RUNNING에 남기지 않는다
-            code = e.code if isinstance(e, JobError) else "WORKER_ERROR"
-            log.exception("export_run %s 실패 (%s)", job["id"], code)
-            db.fail_export(job["id"], code)
+            log.info("export_run %s 실행 %d 끝", job["id"], job["attempt"])
+        except JobError as e:
+            log.exception("export_run %s 실행 %d 실패 (%s): %s", job["id"], job["attempt"], e.code, e)
+            db.fail_export(job["id"], job["attempt"], e.code)
+        except Exception:  # noqa: BLE001 - 어떤 실패든 행을 lease 끝까지 묶어 두지 않는다
+            log.exception("export_run %s 실행 %d 실패, 다시 돌림 (WORKER_ERROR)", job["id"], job["attempt"])
+            db.release_export(job["id"], job["attempt"], "WORKER_ERROR")
     return worked
 
 
@@ -292,6 +313,15 @@ class Db:
                 UPDATE analysis SET state = 'FAILED', error_code = COALESCE(error_code, 'RETRY_EXHAUSTED'),
                        lease_until = NULL, finished_at = now()
                 WHERE id IN (SELECT id FROM analysis WHERE {self.EXPIRED} AND attempt_no >= {MAX_ATTEMPTS}
+                             FOR UPDATE SKIP LOCKED)""")
+
+    def expire_exports(self) -> None:
+        """출력 시도 소진 정리(DLQ 대체). 잠긴 행은 건너뛰어 다음 루프에서 정리한다"""
+        with self.conn.transaction():
+            self.conn.execute(f"""
+                UPDATE export_run SET state = 'FAILED', error_code = COALESCE(error_code, 'RETRY_EXHAUSTED'),
+                       lease_until = NULL, finished_at = now()
+                WHERE id IN (SELECT id FROM export_run WHERE {self.EXPIRED} AND attempt_no >= {MAX_ATTEMPTS}
                              FOR UPDATE SKIP LOCKED)""")
 
     CLAIM_ANALYSIS = f"""
@@ -331,11 +361,22 @@ class Db:
                 raise JobError("SOURCE_CHANGED", "등록 뒤 원본 파일이 바뀜")
         return True
 
+    CLAIM_EXPORT = f"""
+        UPDATE export_run SET state = 'RUNNING', attempt_no = attempt_no + 1,
+               lease_until = now() + interval '{LEASE}', started_at = now()
+        WHERE id = (SELECT id FROM export_run
+                    WHERE (state = 'QUEUED' OR {EXPIRED}) AND attempt_no < {MAX_ATTEMPTS}
+                    ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+        RETURNING id, attempt_no AS attempt, format, target_version, snapshot_json"""
+
     def claim_export(self) -> dict | None:
-        return self._claim("""
-            UPDATE export_run SET state = 'RUNNING', attempt_no = attempt_no + 1, started_at = now()
-            WHERE id = (SELECT id FROM export_run WHERE state = 'QUEUED' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-            RETURNING id, snapshot_json""")
+        return self._claim(self.CLAIM_EXPORT)
+
+    def _own_export(self, export_id, attempt, assignments: str, params: tuple = ()) -> bool:
+        """같은 실행 번호이고 RUNNING일 때만 export_run을 고친다."""
+        cur = self.conn.execute(f"UPDATE export_run SET {assignments} WHERE id = %s AND attempt_no = %s AND state = 'RUNNING'",
+                                (*params, export_id, attempt))
+        return cur.rowcount == 1
 
     def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None) -> bool:
         """정상 완료. 레이어, 계통(graph: cad_graph.build 결과 모양), 검토 항목을 한 트랜잭션에 쓴다.
@@ -398,17 +439,40 @@ class Db:
         with self.conn.transaction():
             return self._own(analysis_id, attempt, f"lease_until = now() + interval '{RETRY_DELAY}', error_code = %s", (code,))
 
-    def finish_export(self, export_id, object_key, sha256, module_version) -> None:
+    def finish_export(self, export_id, attempt, object_key, sha256, module_version, upload) -> bool:
+        """행 잠금과 clock_timestamp() 기준 1분 초과 lease 여유를 확인한 뒤 S3 업로드와 READY 갱신을 함께 마친다."""
         with self.conn.transaction():
-            self.conn.execute("""
-                UPDATE export_run SET state = 'READY', object_key = %s, checksum_sha256 = %s, module_version = %s,
-                       finished_at = now() WHERE id = %s""", (object_key, sha256, module_version, export_id))
+            if self.conn.execute(
+                "SELECT 1 FROM export_run WHERE id = %s AND attempt_no = %s AND state = 'RUNNING' FOR UPDATE",
+                (export_id, attempt),
+            ).fetchone() is None:
+                return False
+            if self.conn.execute(
+                f"SELECT 1 FROM export_run WHERE id = %s AND attempt_no = %s AND state = 'RUNNING'"
+                f" AND lease_until > clock_timestamp() + interval '{EXPORT_UPLOAD_MIN_LEASE}'",
+                (export_id, attempt),
+            ).fetchone() is None:
+                return False
+            upload()
+            return self._own_export(
+                export_id, attempt,
+                "state = 'READY', object_key = %s, checksum_sha256 = %s, module_version = %s, "
+                "lease_until = NULL, error_code = NULL, finished_at = now()",
+                (object_key, sha256, module_version),
+            )
 
-    def fail_export(self, job_id, code: str) -> None:
+    def fail_export(self, job_id, attempt, code: str) -> bool:
         self.conn.rollback()        # 실패한 트랜잭션에 이어 쓰지 않는다
         with self.conn.transaction():
-            self.conn.execute("UPDATE export_run SET state = 'FAILED', error_code = %s, finished_at = now() WHERE id = %s",
-                              (code, job_id))
+            return self._own_export(job_id, attempt,
+                                    "state = 'FAILED', error_code = %s, lease_until = NULL, finished_at = now()", (code,))
+
+    def release_export(self, job_id, attempt, code: str) -> bool:
+        """잡은 예외: RUNNING은 그대로 두고 lease만 5초 뒤로 당겨 다음 선점이 다시 돌린다"""
+        self.conn.rollback()
+        with self.conn.transaction():
+            return self._own_export(job_id, attempt,
+                                    f"lease_until = now() + interval '{RETRY_DELAY}', error_code = %s", (code,))
 
 
 class Storage:
@@ -420,13 +484,19 @@ class Storage:
         endpoint = os.environ.get("S3_ENDPOINT") or None
         key, secret = os.environ.get("S3_ACCESS_KEY"), os.environ.get("S3_SECRET_KEY")
         self.bucket = os.environ["S3_BUCKET"]
+        s3_cfg = {"s3": {"addressing_style": "path"}} if endpoint else {}
         self.client = boto3.client(
             "s3", endpoint_url=endpoint, region_name=os.environ.get("S3_REGION") or None,
             aws_access_key_id=key or None, aws_secret_access_key=secret or None,
-            config=Config(s3={"addressing_style": "path"}) if endpoint else None)
+            config=Config(**s3_cfg) if s3_cfg else None)
+        # 출력 업로드는 DB FOR UPDATE 잠금 안에서 호출하므로 SDK 재시도를 끄고 대기를 줄인다(재시도는 워커 큐 3회)
+        self.upload_client = boto3.client(
+            "s3", endpoint_url=endpoint, region_name=os.environ.get("S3_REGION") or None,
+            aws_access_key_id=key or None, aws_secret_access_key=secret or None,
+            config=Config(connect_timeout=10, read_timeout=30, retries={"total_max_attempts": 1}, **s3_cfg))
 
     def download(self, key: str, path: Path) -> None:
         self.client.download_file(self.bucket, key, str(path))
 
     def upload(self, key: str, data: bytes) -> None:
-        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType="application/octet-stream")
+        self.upload_client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType="application/octet-stream")
