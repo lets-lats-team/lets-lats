@@ -63,7 +63,7 @@ export function ProjectsPage() {
   const trashProject = useTrash((s) => s.trashProject);
   const toTrash = (p: Project) => {
     trashProject(userKey, { projectId: p.projectId, name: p.name });
-    notify('휴지통으로 옮겼습니다. 위쪽 휴지통 아이콘에서 되돌릴 수 있습니다.');
+    notify('휴지통으로 옮겼습니다. 위쪽 휴지통 아이콘에서 되돌릴 수 있습니다.', 'ok');
   };
   const all = (q.data ?? []).filter((p) => !trashed.some((t) => t.projectId === p.projectId));
   const count = (t: Tab) => (t === 'all' ? all.length : all.filter((p) => tabOf(p) === t).length);

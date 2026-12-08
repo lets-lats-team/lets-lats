@@ -176,7 +176,7 @@ export function PipeLinkPage() {
       setConfirm(false);
       await qc.invalidateQueries({ queryKey: qk.project(projectId) });
       await qc.invalidateQueries({ queryKey: qk.projects });
-      notify('새 분석을 시작했습니다. 끝나면 결과가 이 화면에 나옵니다.');
+      notify('새 분석을 시작했습니다. 끝나면 결과가 이 화면에 나옵니다.', 'ok');
     } catch (e) {
       setErr(e);
     } finally {

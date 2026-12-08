@@ -61,8 +61,11 @@ export function Toast() {
     return () => clearTimeout(h);
   }, [t]);
   return (
-    <div id="toast" role="status" aria-live="polite" className={on ? 'on' : ''}>
-      {t?.text}
+    <div id="toast" role="status" aria-live="polite" className={`${on ? 'on' : ''} ${t?.kind ?? ''}`}>
+      {t?.kind === 'ok' && (
+        <svg className="toast-ok" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" /><path d="M7 12.5l3.2 3.2L17 9" /></svg>
+      )}
+      <span>{t?.text}</span>
     </div>
   );
 }

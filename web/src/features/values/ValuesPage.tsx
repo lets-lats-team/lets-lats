@@ -49,7 +49,7 @@ function Values({ a }: { a: Analysis }) {
   const submit = async (ops: ReviewAction[], what: string) => {
     try {
       const next = await save.mutateAsync({ reviewVersion: a.reviewVersion, items: ops, actor });
-      notify(`${what} · 검토 v${next.reviewVersion}`);
+      notify(`${what} · 검토 v${next.reviewVersion}`, 'ok');
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) notify('다른 곳에서 먼저 고쳤습니다. 최신 값을 다시 불러왔으니 확인하고 다시 저장해 주세요.');

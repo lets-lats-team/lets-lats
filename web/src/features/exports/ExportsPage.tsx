@@ -189,7 +189,7 @@ function VerifyModal({ exportId, sha, onClose }: { exportId: string | null; sha:
         setSending('검증 결과 등록 중');
       }
       await api.submitLatsCheck(exportId, { appVersion: app, sha256: sha, steps, evidenceKey }); // A08
-      notify('검증 결과를 등록했습니다');
+      notify('검증 결과를 등록했습니다', 'ok');
       onClose();
     } catch (e) {
       setErr((e as Error).message);

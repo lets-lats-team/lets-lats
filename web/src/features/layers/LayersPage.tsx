@@ -160,7 +160,7 @@ export function LayersPage() {
   const removePicked = () => {
     if (!picked.size) return;
     hideLayers(projectId, [...picked]);
-    notify(`레이어 ${picked.size}개를 지웠습니다. 해당 없음으로 보내고, 휴지통이나 [지운 레이어]에서 되돌릴 수 있습니다.`);
+    notify(`레이어 ${picked.size}개를 지웠습니다. 해당 없음으로 보내고, 휴지통이나 [지운 레이어]에서 되돌릴 수 있습니다.`, 'ok');
     setPicked(new Set());
     setSelecting(false);
   };
@@ -198,7 +198,7 @@ export function LayersPage() {
       setConfirm(false);
       await qc.invalidateQueries({ queryKey: qk.project(projectId) });
       await qc.invalidateQueries({ queryKey: qk.projects });
-      notify(`새 analysisId ${r.analysisId} · 계통 분석을 시작했습니다`);
+      notify(`새 analysisId ${r.analysisId} · 계통 분석을 시작했습니다`, 'ok');
       go('review', projectId);
     } catch (e) {
       setErr(e);

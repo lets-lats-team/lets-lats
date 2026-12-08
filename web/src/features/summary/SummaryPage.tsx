@@ -58,7 +58,7 @@ export function SummaryPage() {
   const submit = async (ops: ReviewAction[], what: string) => {
     try {
       const next = await save.mutateAsync({ reviewVersion: a.reviewVersion, items: ops, actor });
-      notify(`${what} · 검토 v${next.reviewVersion}`);
+      notify(`${what} · 검토 v${next.reviewVersion}`, 'ok');
       void api.sendEvent({ name: 'review_changed', projectId: projectId!, analysisId: a.analysisId, at: new Date().toISOString(), props: { count: ops.length } });
       return true;
     } catch (e) {

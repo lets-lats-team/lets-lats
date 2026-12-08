@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
+export type ToastKind = 'ok' | 'info';
+
 /**
  * 클라이언트 전용 UI 상태 (Zustand).
  * 서버 데이터(작업 · 분석 · 출력)는 TanStack Query가 관리하고 여기에는 두지 않습니다.
@@ -18,7 +20,8 @@ interface UiState {
   guideClosed: Record<string, boolean>;
   /** 작업 등록 폼에 저장하지 않은 변경이 있는지 */
   dirty: boolean;
-  toast: { id: number; text: string } | null;
+  /** ok: 저장 · 확정 · 삭제처럼 해낸 일(앞에 초록 체크). info: 그 밖의 안내 · 실패 */
+  toast: { id: number; text: string; kind: ToastKind } | null;
   /** userId → 마지막 작업 화면 (랜딩의 [내 작업]이 여기로 이동) */
   lastWork: Record<string, LastWork>;
 
@@ -27,7 +30,8 @@ interface UiState {
   toggleRail: () => void;
   setGuide: (view: string, closed: boolean) => void;
   setDirty: (d: boolean) => void;
-  notify: (text: string) => void;
+  /** 알림. 해낸 일이면 kind를 'ok'로 넘긴다(기본 info) */
+  notify: (text: string, kind?: ToastKind) => void;
   setLastWork: (userKey: string, work: LastWork) => void;
   /** 지운 작업을 열린 작업과 [이어서 할 작업]에서 뺀다 */
   forgetProject: (projectId: string) => void;
@@ -50,7 +54,7 @@ export const useUi = create<UiState>()(
       toggleRail: () => set((s) => ({ railCollapsed: !s.railCollapsed })),
       setGuide: (view, closed) => set((s) => ({ guideClosed: { ...s.guideClosed, [view]: closed } })),
       setDirty: (dirty) => set({ dirty }),
-      notify: (text) => set({ toast: { id: Date.now(), text } }),
+      notify: (text, kind = 'info') => set({ toast: { id: Date.now(), text, kind } }),
       setLastWork: (userKey, work) => set((s) => ({ lastWork: { ...s.lastWork, [userKey]: work } })),
       forgetProject: (projectId) => set((s) => ({
         currentProjectId: s.currentProjectId === projectId ? null : s.currentProjectId,

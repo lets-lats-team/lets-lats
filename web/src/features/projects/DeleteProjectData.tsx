@@ -59,7 +59,7 @@ export function DeleteProjectData({ projectId, projectName, onDeleted }: { proje
     if (failed) return setError(failed);
     onDeleted?.();
     setOpen(false);
-    notify('삭제했습니다.');
+    notify('삭제했습니다.', 'ok');
     go('projects');
   }
 

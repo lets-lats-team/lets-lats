@@ -52,14 +52,14 @@ function TrashBin({ current, onClose }: { current?: { projectId: string; name: s
   const moveCurrent = () => {
     if (!current) return;
     trashProject(userKey, current);
-    notify('휴지통으로 옮겼습니다. 휴지통에서 되돌릴 수 있습니다.');
+    notify('휴지통으로 옮겼습니다. 휴지통에서 되돌릴 수 있습니다.', 'ok');
     onClose();
     go('projects');
   };
   const restore = (projectId: string, name: string) => {
     untrashProject(userKey, projectId);
     void qc.invalidateQueries({ queryKey: qk.projects });
-    notify(`${name || '작업'}을(를) 되돌렸습니다.`);
+    notify(`${name || '작업'}을(를) 되돌렸습니다.`, 'ok');
   };
   const purge = async (projectId: string) => {
     setBusy(projectId);
@@ -70,7 +70,7 @@ function TrashBin({ current, onClose }: { current?: { projectId: string; name: s
     if (failed) return setError(failed);
     untrashProject(userKey, projectId);
     if (mock) setSeeds(mock.missingSeedProjects());
-    notify('영구 삭제했습니다.');
+    notify('영구 삭제했습니다.', 'ok');
     if (current?.projectId === projectId) { onClose(); go('projects'); }
   };
   const restoreSeeds = async (ids: string[]) => {
@@ -80,7 +80,7 @@ function TrashBin({ current, onClose }: { current?: { projectId: string; name: s
     await qc.invalidateQueries({ queryKey: qk.projects });
     setSeeds(mock.missingSeedProjects());
     setBusy(null);
-    notify(`예시 작업 ${ids.length}개를 되돌렸습니다.`);
+    notify(`예시 작업 ${ids.length}개를 되돌렸습니다.`, 'ok');
   };
 
   return (

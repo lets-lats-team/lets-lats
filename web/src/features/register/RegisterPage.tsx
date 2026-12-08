@@ -75,7 +75,7 @@ export function RegisterPage() {
       await api.updateProject(projectId, { ...form, name: form.name.trim() });
       await refresh();
       setDirty(false);
-      notify('저장했어요 · 상단 작업명과 작업 목록에 반영했습니다');
+      notify('저장했어요 · 상단 작업명과 작업 목록에 반영했습니다', 'ok');
       return true;
     } catch (e) {
       setErr(e);
