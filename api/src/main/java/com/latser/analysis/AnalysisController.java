@@ -84,6 +84,12 @@ class AnalysisController {
                                     @Valid @RequestBody CreateAnalysisRequest request,
                                     @AuthenticationPrincipal LoginUser user) {
         access.requireProjectOwner(projectId, user);
+        if (request.topologyHints() != null) {
+            request.topologyHints().requireFiniteCoordinates();
+            if (request.layerRoles() == null && request.topologyHints().hasAny()) {
+                throw new InvalidRequestException("topologyHints", "레이어 역할을 정한 분석에서만 배관 잇기 지정을 보낼 수 있습니다.");
+            }
+        }
         String requestHash = requestHash(request);
         // 다시 보낸 요청은 도면과 문서 확인 없이 판정한다. 같은 내용이면 기존 분석이고 다르면 409다
         var existing = analyses.findByRequest(projectId, request.requestId());
@@ -95,11 +101,12 @@ class AnalysisController {
             throw new NotFoundException();
         }
         // 저장 입력은 A04가 그대로 돌려주므로 계약의 필수 값을 기본값으로 채운다
+        TopologyHints topologyHints = request.topologyHints() == null ? null : request.topologyHints().normalizedOrNull();
         AnalysisInput input = new AnalysisInput(request.drawingId(), documentIds,
                 request.scope() == null ? new Scope(null, null) : request.scope(),
                 request.unit(), request.scale(),
                 request.pipingMode() == null ? PipingMode.NEW_ROUTE : request.pipingMode(),
-                request.floorCount(), request.floorHeightM(), request.layerRoles());
+                request.floorCount(), request.floorHeightM(), request.layerRoles(), topologyHints);
         analyses.insertIfAbsent(projectId, request.drawingId(), json.writeValueAsString(input), request.requestId(), requestHash);
         // 같은 requestId가 동시에 들어와 INSERT가 밀렸어도 해시를 다시 비교한다. 행이 없으면 그 사이 프로젝트가 지워졌다
         return replayed(analyses.findByRequest(projectId, request.requestId()).orElseThrow(NotFoundException::new), requestHash);
@@ -273,6 +280,22 @@ class AnalysisController {
         for (JsonNode child : node.path("children")) {
             count(child, counts);
         }
+    }
+
+    @Operation(summary = "A04B 배관 잇기 정보 조회", description = "역할 확정 분석이 끝난 뒤 배관 묶음과 열린 끝, 장비 좌표를 mm 단위로 돌려준다.")
+    @GetMapping("/api/analyses/{analysisId}/topology")
+    @ErrorResponses({UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, ANALYSIS_NOT_READY})
+    TopologyView getTopology(@Parameter(example = Examples.ANALYSIS_ID) @PathVariable UUID analysisId,
+                             @AuthenticationPrincipal LoginUser user) {
+        AnalysisRepository.TopologySnapshot snapshot = analyses.readTopology(analysisId, user.id());
+        AnalysisRepository.Row row = snapshot.analysis();
+        JsonNode meta = row.topologyMetaJson() == null ? null : json.readTree(row.topologyMetaJson());
+        int unmatchedLinks = meta == null ? 0 : meta.path("unmatchedLinkHints").asInt(0);
+        int unmatchedUnits = meta == null ? 0 : meta.path("unmatchedUnitHints").asInt(0);
+        List<TopologyBuilder.GraphEntry> entries = snapshot.graphs().stream()
+                .map(g -> new TopologyBuilder.GraphEntry(g.systemKey(), json.readTree(g.graphJson())))
+                .toList();
+        return TopologyBuilder.build(entries, unmatchedLinks, unmatchedUnits);
     }
 
     @Operation(summary = "A04A 미리보기 배경(건축 선)", description = "preview.hasBackground가 false면 부르지 않는다.")

@@ -62,6 +62,23 @@ class OpenApiContractTest {
     }
 
     @Test
+    void topologyHintsInputAllowsOptionalAndOutputRequiresArrays() {
+        JsonNode input = schemas.path("TopologyHintsInput");
+        assertThat(strings(input.path("required"))).doesNotContain("links", "units");
+        assertThat(isNullable(prop("TopologyHintsInput", "links"))).isTrue();
+        assertThat(isNullable(prop("TopologyHintsInput", "units"))).isTrue();
+
+        JsonNode output = schemas.path("TopologyHints");
+        assertThat(strings(output.path("required"))).contains("links", "units");
+        assertThat(isNullable(prop("TopologyHints", "links"))).isFalse();
+        assertThat(isNullable(prop("TopologyHints", "units"))).isFalse();
+
+        JsonNode pointItem = prop("TopologyPipe", "points").path("items");
+        assertThat(number(pointItem, "minItems")).isEqualTo(2);
+        assertThat(number(pointItem, "maxItems")).isEqualTo(2);
+    }
+
+    @Test
     void fileUsesLfOnly() throws Exception {
         assertThat(Files.readString(CONTRACT_FILE, StandardCharsets.UTF_8)).doesNotContain("\r");
     }
@@ -77,6 +94,7 @@ class OpenApiContractTest {
                 Map.entry("POST /api/projects/{projectId}/documents", Set.of("201", "400", "401", "403", "404", "409", "415")),
                 Map.entry("POST /api/projects/{projectId}/analyses", Set.of("202", "400", "401", "403", "404", "409", "415")),
                 Map.entry("GET /api/analyses/{analysisId}", Set.of("200", "400", "401", "403", "404")),
+                Map.entry("GET /api/analyses/{analysisId}/topology", Set.of("200", "401", "403", "404", "409")),
                 Map.entry("GET /api/analyses/{analysisId}/background", Set.of("200", "401", "403", "404", "409")),
                 Map.entry("PATCH /api/analyses/{analysisId}/reviews", Set.of("200", "400", "401", "403", "404", "409", "415")),
                 Map.entry("POST /api/analyses/{analysisId}/exports", Set.of("202", "400", "401", "403", "404", "409", "415", "422")),
@@ -130,6 +148,8 @@ class OpenApiContractTest {
                 Map.entry("POST /api/projects/{projectId}/analyses", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
                         "NOT_FOUND", "IDEMPOTENCY_CONFLICT", body, csrf)),
                 Map.entry("GET /api/analyses/{analysisId}", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
+                Map.entry("GET /api/analyses/{analysisId}/topology", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND",
+                        "ANALYSIS_NOT_READY")),
                 Map.entry("GET /api/analyses/{analysisId}/background", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND",
                         "BACKGROUND_NOT_FOUND", "ANALYSIS_NOT_READY")),
                 Map.entry("PATCH /api/analyses/{analysisId}/reviews", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
@@ -303,7 +323,13 @@ class OpenApiContractTest {
                 Set.of("externalRef"));
         assertShape("AnalysisInput",
                 Set.of("drawingId", "documentIds", "scope", "pipingMode"),
-                Set.of("unit", "scale", "floorCount", "floorHeightM", "layerRoles"));
+                Set.of("unit", "scale", "floorCount", "floorHeightM", "layerRoles", "topologyHints"));
+        assertShape("TopologyView",
+                Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments"),
+                Set.of());
+        assertShape("TopologyFragment",
+                Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units"),
+                Set.of("holdReason"));
         assertShape("Layer", Set.of("name", "entityCounts", "textSamples"), Set.of("role", "aiCandidate"));
         assertShape("LayerAiCandidate", Set.of("role", "evidenceSamples"), Set.of("status", "reason", "holdCode", "disagreedRoles"));
         assertShape("ManualSourceRef", Set.of("kind", "sourceRefId", "documentId", "note"), Set.of("documentId", "measuredAt"));

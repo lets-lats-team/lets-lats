@@ -30,5 +30,6 @@ public record CreateAnalysisRequest(
         @Schema(description = "층고(m)", example = "3.6") @Nullable
         @DecimalMin(value = "0", inclusive = false) Double floorHeightM,
         @Nullable Map<@NotBlank String, @NotNull LayerRole> layerRoles,
+        @Nullable @Valid TopologyHintsInput topologyHints,
         @Schema(example = Examples.REQUEST_ID) @NotNull UUID requestId) {
 }
