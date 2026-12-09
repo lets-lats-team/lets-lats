@@ -1,6 +1,7 @@
 """MS 골격 워커: S2 레이어 요약, 고정 계통 출력, 작업 한 건 처리의 성공과 실패 (개발 계획 v1.0 PR 6B)."""
 import hashlib
 import uuid
+from pathlib import Path
 
 import ezdxf
 import pytest
@@ -178,9 +179,10 @@ class FakeDb:
         self.calls.append(("extend_lease", analysis_id, attempt))
         return self.lease_ok
 
-    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None):
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None, documents=None):
         self.calls.append(("finish_analysis", analysis_id, layers, graph, roles))
         self.suggested, self.candidates = suggested, candidates
+        self.documents = documents
         return True
 
     def finish_export(self, export_id, attempt, object_key, sha256, module_version, upload):
@@ -225,6 +227,98 @@ def test_analysis_job_saves_layers_and_fixed_system(dxf):
     assert graph == {"systems": [{"key": "SKELETON-1", "graph": skeleton.SNAPSHOT, "items": []}], "items": []}
     assert "DVM_PIPE" in by_name(layers)
     assert db.suggested is None             # 층 표기가 없는 도면
+
+
+def test_first_analysis_uses_only_selected_pdf_and_preserves_floor_suggestion(dxf, monkeypatch):
+    from uuid import uuid4
+
+    notice, boq = uuid4(), uuid4()
+    db = FakeDb(analysis={"id": "a1", "project_id": "p1", "object_key": "drawing.dxf", "ai_enabled": True,
+                          "input_json": {"documentIds": [str(notice), str(boq), str(notice)]}})
+    db.selected_documents = lambda project, ids: [
+        {"id": notice, "role": "NOTICE", "file_name": "notice.pdf", "object_key": "notice.pdf", "scope_json": {}},
+        {"id": boq, "role": "BOQ", "file_name": "boq.xlsx", "object_key": "boq.xlsx", "scope_json": {}},
+    ] if project == "p1" and set(ids) == {notice, boq} else []
+    storage = FakeStorage(dxf)
+    downloads = []
+    storage.download_optional = lambda key, path: (downloads.append(key), path.write_bytes(b"pdf"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(jobs, "suggest_inputs", lambda *_: {"floorCount": {"value": 2, "evidenceText": "1F, 2F"}})
+
+    def fake_suggestion(docs, ctx_factory, providers, budget, verifiers, **kwargs):
+        assert [doc["documentId"] for doc in docs] == [notice]
+        assert docs[0]["path"].read_bytes() == b"pdf"
+        assert set(providers) == {"L3"}
+        return {"pipingMode": {"value": "REUSE_PIPE", "evidenceText": "기존 배관", "sourceRef": {
+            "documentId": notice, "kind": "PDF", "location": {"page": 1}}}, "optionalDocFailed": False}
+
+    monkeypatch.setattr(jobs.analysis_docs.doc_pipeline, "suggest_from_docs", fake_suggestion)
+    assert jobs.run_once(db, storage)
+    assert downloads == ["notice.pdf"]
+    assert db.suggested["floorCount"]["value"] == 2
+    assert db.documents["pipingMode"]["value"] == "REUSE_PIPE"
+
+
+def test_selected_document_without_consent_stays_off(dxf):
+    from uuid import uuid4
+
+    db = FakeDb(analysis={"id": "a1", "object_key": "drawing.dxf", "input_json": {"documentIds": [str(uuid4())]}})
+    assert jobs.run_once(db, FakeStorage(dxf))
+    assert db.documents is None
+    assert [call[0] for call in db.calls] == ["record_source", "finish_analysis"]
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_first_analysis_keeps_floors_without_usable_piping_suggestion(dxf, tmp_path, monkeypatch, broken):
+    from uuid import uuid4
+
+    from worker.roles.l3_spec.tests.l3_minipdf import write_pdf
+
+    documents = []
+    replies = []
+    for i, (quote, mode) in enumerate((("Reuse existing pipe", "REUSE_PIPE"), ("Install new piping and route", "NEW_ROUTE"))):
+        path = tmp_path / f"notice-{i}.pdf"
+        if broken and i == 1:
+            path.write_bytes(b"bad pdf")
+        else:
+            write_pdf(path, [["1. Work", f"1) {quote}"]])
+            replies.append({"task": "SPEC_RULES", "rules": [{"clause_no": "1. 1)", "item": "piping",
+                            "attribute": "piping_mode", "operator": "=", "value": mode, "unit": "", "quote": quote}]})
+        documents.append({"id": uuid4(), "role": "NOTICE", "file_name": path.name, "object_key": str(path), "scope_json": {}})
+    db = FakeDb(analysis={"id": "a1", "project_id": "p1", "object_key": "drawing.dxf", "ai_enabled": True,
+                          "input_json": {"documentIds": [str(d["id"]) for d in documents], "pipingMode": "NEW_ROUTE"}})
+    db.selected_documents = lambda project, ids: documents
+    storage = FakeStorage(dxf)
+    storage.download_optional = lambda key, path: path.write_bytes(Path(key).read_bytes())
+    provider = FakeProvider(replies, name="claude-haiku-5-5")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(Routing, "provider", lambda self, role, name=None: provider)
+    monkeypatch.setattr(jobs, "suggest_inputs", lambda *_: {"floorCount": {"value": 2, "evidenceText": "1F, 2F"}})
+    assert jobs.run_once(db, storage)
+    assert db.suggested == {"floorCount": {"value": 2, "evidenceText": "1F, 2F"}}
+    assert db.documents["optionalDocFailed"] is broken
+    assert db.documents.get("pipingMode") is None
+    assert len(provider.requests) == (1 if broken else 2)
+
+
+@pytest.mark.parametrize("same_scope", [False, True])
+def test_scope_filter_runs_before_multiple_boq_hold(same_scope):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    first, second = uuid4(), uuid4()
+    rows = [{"id": first, "role": "BOQ", "scope_json": {"building": "Ａ", "floors": ["1층", "지하1층"]}},
+            {"id": second, "role": "BOQ", "scope_json": {"building": "A" if same_scope else "B", "floors": ["B1", "1F"]}}]
+    db = SimpleNamespace(selected_documents=lambda project, ids: rows)
+    job = {"ai_enabled": True, "project_id": "p1", "input_json": {"documentIds": [str(first), str(second)],
+           "scope": {"building": "a", "floors": ["B1", "1F"]}}}
+    selected, result = jobs.analysis_docs.select_documents(db, job, first=False)
+    assert [row["id"] for row in selected] == ([] if same_scope else [first])
+    [item] = result["items"]
+    assert item["targetKey"] == ("doc-hold:boq-multiple" if same_scope else f"doc-hold:scope:{second}")
+    assert not result["optionalDocFailed"]
 
 
 def test_analysis_job_saves_floor_count_suggestion(tmp_path):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections import Counter
 from pathlib import Path
 from uuid import UUID
@@ -14,6 +15,7 @@ from worker.roles.l3_spec.module import MODULE as L3
 
 _RULE_MODULES = {"SPEC": L3, "NOTICE": L3}
 _ORIGINAL_FIELDS = ("drawingValue", "documentValue", "unit", "difference", "kind", "model", "reason")
+log = logging.getLogger("worker")
 
 
 def _storable(value):
@@ -39,7 +41,11 @@ class _DocumentContext:
         return getattr(self._ctx, name)
 
 
-def _run_docs(docs, modules, ctx_factory, providers, budget, verifiers):
+class _CheckpointError(Exception):
+    """실행 소유권과 DB 오류를 문서 판독 예외 처리에 넘기지 않는다."""
+
+
+def _run_docs(docs, modules, ctx_factory, providers, budget, verifiers, checkpoint):
     refs = []
     paths = {}
     for doc in docs:
@@ -53,17 +59,36 @@ def _run_docs(docs, modules, ctx_factory, providers, budget, verifiers):
 
     completed, failed = [], False
     verifiers = verifiers or {}
+
+    def check_task():
+        try:
+            checkpoint()
+        except Exception as error:
+            raise _CheckpointError from error
+
+    options = {"checkpoint": check_task} if checkpoint is not None else {}
     for ref in refs:
         module = modules[ref.role]
         role = module.role
         ctx = _DocumentContext(ctx_factory(role), paths)
+        if checkpoint is not None:
+            checkpoint()
         try:
-            results = run_role(module, ctx, ref, providers[role], budget, verifiers.get(role))
-        except (RoleInputError, OSError):
+            results = run_role(module, ctx, ref, providers[role], budget, verifiers.get(role), **options)
+        except _CheckpointError as error:
+            raise error.__cause__ from None
+        except Exception as error:  # noqa: BLE001 - 한 문서의 처리 오류가 도면 저장을 막지 않게 한다.
+            log.warning("analysis %s document %s %s 판독 실패 %s", ctx.analysis_id, ref.id, ref.role,
+                        error.code if isinstance(error, RoleInputError) else type(error).__name__)
             failed = True
             continue
+        failed |= any(_task_failed(result) for result in results)
         completed.append((ref.role, results))
     return completed, failed
+
+
+def _task_failed(result):
+    return result.status == "HELD" and result.pair_key is None and not result.candidates
 
 
 def _source_ref(evidence: Evidence) -> dict:
@@ -135,9 +160,17 @@ def _comparison_items(boq_lines, rule_lines) -> list[dict]:
     return items
 
 
-def suggest_from_docs(docs, ctx_factory, providers, budget, verifiers=None) -> dict:
+def held_comparison(key, reason, *, hold_code=None, source_refs=()):
+    original = dict.fromkeys(_ORIGINAL_FIELDS)
+    original.update(valueType="COMPARISON", reason=reason)
+    return {"targetKey": key, "kind": "COMPARISON", "status": "HELD", "shdRequired": False,
+            "verdict": "NOT_COMPARABLE", "holdCode": hold_code, "original": original, "unitKeys": [],
+            "sourceRefs": list(source_refs)}
+
+
+def suggest_from_docs(docs, ctx_factory, providers, budget, verifiers=None, *, checkpoint=None) -> dict:
     """공고문과 시방서에서 공사 방식과 근거를 구한다."""
-    completed, failed = _run_docs(docs, _RULE_MODULES, ctx_factory, providers, budget, verifiers)
+    completed, failed = _run_docs(docs, _RULE_MODULES, ctx_factory, providers, budget, verifiers, checkpoint)
     rules = [{"role": role, "result": result} for role, results in completed for result in results]
     suggestion = doc_compare.suggest_piping_mode(rules)
     piping_mode = None
@@ -148,9 +181,11 @@ def suggest_from_docs(docs, ctx_factory, providers, budget, verifiers=None) -> d
     return _storable({"pipingMode": piping_mode, "optionalDocFailed": failed})
 
 
-def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None) -> dict:
+def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None, *, checkpoint=None,
+                    unknown_equipment=False) -> dict:
     """문서 대조 검토 항목과 문서 값을 구한다."""
-    completed, failed = _run_docs(docs, {"BOQ": L2, **_RULE_MODULES}, ctx_factory, providers, budget, verifiers)
+    completed, failed = _run_docs(docs, {"BOQ": L2, **_RULE_MODULES}, ctx_factory, providers, budget, verifiers,
+                                 checkpoint)
     boqs, rules, values = [], [], []
     boq_read = False
     for role, results in completed:
@@ -158,12 +193,20 @@ def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None)
             boq_read = True
             boqs.extend(results)
         else:
-            rules.extend({"role": role, "result": result} for result in results)
+            incomplete = any(_task_failed(result) for result in results)
+            rules.extend({"role": role, "result": result, "incomplete": incomplete} for result in results)
         for result in results:
             if (value := _document_value(result)) is not None:
                 values.append(value)
 
-    boq_lines = doc_compare.compare_boq(units, boqs) if boq_read else []
+    failed_boq = [r for r in boqs if _task_failed(r)]
+    boq_lines = doc_compare.compare_boq(units, boqs) if boq_read and not (failed_boq or unknown_equipment) else []
     rule_lines = doc_compare.check_rules(units, rules) if rules else []
-    return {"items": _storable(_comparison_items(boq_lines, rule_lines)), "documentValues": _storable(values),
-            "optionalDocFailed": failed}
+    items = _comparison_items(boq_lines, rule_lines)
+    if failed_boq:
+        hold = next((r.hold_code for r in failed_boq if r.source and r.hold_code), None)
+        items.append(held_comparison("doc-hold:boq-incomplete", "내역서 일부 묶음을 읽지 못해 전체 수량을 비교할 수 없음",
+                                     hold_code=hold, source_refs=[_source_ref(r.source) for r in failed_boq if r.source]))
+    elif boq_read and unknown_equipment:
+        items.append(held_comparison("doc-hold:boq-equipment", "도면에 종류를 확인하지 못한 장비가 있어 수량을 비교할 수 없음"))
+    return {"items": _storable(items), "documentValues": _storable(values), "optionalDocFailed": failed}

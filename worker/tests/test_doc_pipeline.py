@@ -172,15 +172,91 @@ def test_held_result_with_and_without_candidates(tmp_path, boq):
     reply = _spec_reply(_rule("outdoor_unit", "capacity_kw", ">=", "25", quote, "HP"))
     providers = {"L2": FakeProvider([]), "L3": FakeProvider([reply])}
     result = run_doc_compare(UNITS, [spec, boq], _ctx, providers, _budget(calls=2))
-    assert result["optionalDocFailed"] is False
+    assert result["optionalDocFailed"] is True
     assert providers["L2"].requests == []
-    assert {item["holdCode"] for item in result["items"]} == {"AI_BUDGET", "AI_OUT_OF_DOMAIN"}
+    assert {item["holdCode"] for item in result["items"]} == {None, "AI_OUT_OF_DOMAIN"}
     assert all(item["verdict"] == "NOT_COMPARABLE" and item["status"] == "HELD" and item["original"]["reason"]
                for item in result["items"])
     value, = result["documentValues"]
     assert value["rawValue"] == quote and value["valueKey"] == "spec:outdoor_unit:capacity_kw"
     assert value["condition"]["ai"]["status"] == "HELD"
     assert value["condition"]["ai"]["hold_code"] == "AI_OUT_OF_DOMAIN"
+
+
+def test_exhausted_before_reading_does_not_render_unlocated_holds(tmp_path, boq):
+    spec = _pdf_doc(tmp_path, "SPEC", "Indoor unit model XQ100AB01")
+    result = run_doc_compare(UNITS, [boq, spec], _ctx, {"L2": FakeProvider([]), "L3": FakeProvider([])}, _budget(calls=0))
+    assert result["optionalDocFailed"]
+    item, = result["items"]
+    assert item["targetKey"] == "doc-hold:boq-incomplete" and item["holdCode"] is None and item["sourceRefs"] == []
+
+
+def test_incomplete_model_allowlist_does_not_hide_independent_document_rule(tmp_path, monkeypatch):
+    spec = _pdf_doc(tmp_path, "SPEC", "Indoor unit model XQ100AB01")
+    notice = _pdf_doc(tmp_path, "NOTICE", "Outdoor unit capacity at least 25 kW")
+    spec_reply = _spec_reply(_rule("indoor_unit", "model", "=", "XQ100AB01", "Indoor unit model XQ100AB01"))
+    notice_reply = _spec_reply(_rule("outdoor_unit", "capacity_kw", ">=", "25", "Outdoor unit capacity at least 25 kW", "kW"))
+    prepare = L3.prepare
+
+    def split(ctx, doc):
+        task, = prepare(ctx, doc)
+        return [task, task.model_copy(update={"target_key": task.target_key + ":extra"})] if doc.role == "SPEC" else [task]
+
+    monkeypatch.setattr(L3, "prepare", split)
+    result = run_doc_compare(UNITS, [spec, notice], _ctx,
+                             {"L3": FakeProvider([spec_reply, None, None, notice_reply])}, _budget())
+    assert result["optionalDocFailed"]
+    assert {item["original"]["model"] for item in result["items"] if item["verdict"] == "CONDITION_UNMET"} == {"XQ200AB01"}
+    assert any(item["verdict"] == "NOT_COMPARABLE" and item["sourceRefs"] for item in result["items"])
+    assert len(result["documentValues"]) == 2
+
+
+def test_failed_boq_chunk_keeps_good_values_and_other_rules(tmp_path, boq, monkeypatch):
+    spec = _pdf_doc(tmp_path, "SPEC", "Outdoor unit capacity at least 25 kW")
+    reply = _spec_reply(_rule("outdoor_unit", "capacity_kw", ">=", "25", "Outdoor unit capacity at least 25 kW", "kW"))
+    prepare = L2.prepare
+
+    def split(ctx, doc):
+        task, = prepare(ctx, doc)
+        return [task, task.model_copy(update={"target_key": task.target_key + ":extra"})]
+
+    monkeypatch.setattr(L2, "prepare", split)
+    result = run_doc_compare(UNITS, [boq, spec], _ctx,
+                             {"L2": FakeProvider([BOQ_REPLY, None, None]), "L3": FakeProvider([reply])}, _budget())
+    assert result["optionalDocFailed"]
+    assert {value["sourceRef"]["kind"] for value in result["documentValues"]} == {"XLSX", "PDF"}
+    assert {item["verdict"] for item in result["items"]} == {"NOT_COMPARABLE", "CONDITION_UNMET"}
+    held = next(item for item in result["items"] if item["verdict"] == "NOT_COMPARABLE")
+    assert held["holdCode"] == "AI_NO_RESPONSE" and held["sourceRefs"][0]["kind"] == "XLSX"
+
+
+def test_document_postprocessing_exception_preserves_other_results(tmp_path, boq, monkeypatch):
+    spec = _pdf_doc(tmp_path, "SPEC", "Outdoor unit capacity at least 25 kW")
+
+    def invalid_response(*_):
+        raise ValueError("시험 후처리 실패")
+
+    monkeypatch.setattr(L3, "postprocess", invalid_response)
+    reply = _spec_reply(_rule("outdoor_unit", "capacity_kw", ">=", "25", "Outdoor unit capacity at least 25 kW", "kW"))
+    result = run_doc_compare(UNITS, [spec, boq], _ctx,
+                             {"L3": FakeProvider([reply]), "L2": FakeProvider([BOQ_REPLY])}, _budget())
+    assert result["optionalDocFailed"]
+    assert result["items"] and all(item["targetKey"].startswith("compare:boq:") for item in result["items"])
+
+
+def test_lease_checkpoint_exception_is_not_a_document_failure(boq):
+    from worker.analysis_docs import AnalysisLeaseLost
+
+    checks = iter([True, False])
+    provider = FakeProvider([BOQ_REPLY])
+
+    def checkpoint():
+        if not next(checks):
+            raise AnalysisLeaseLost
+
+    with pytest.raises(AnalysisLeaseLost):
+        run_doc_compare(UNITS, [boq], _ctx, {"L2": provider}, _budget(), checkpoint=checkpoint)
+    assert provider.requests == []
 
 
 def test_boq_value_uses_raw_row_when_quote_is_missing(boq):

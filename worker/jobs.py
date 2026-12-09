@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import cad_graph, model_match
+from . import analysis_docs, cad_graph, model_match
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -30,7 +30,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s2-attrib1 floor1 s3s4-4 s9-1 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통, 모델 후보 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
+PARSER_VERSION = f"s2-attrib1 floor1 s3s4-4 s9-1 doc1 ezdxf {ezdxf.__version__}"   # 판을 올리면 재사용 키가 바뀐다
 MODULE_VERSION = "shd-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -104,20 +104,21 @@ def storable(text: str) -> str:
     return text.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
 
 
-def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict | None:
+def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=None) -> dict | None:
     """L1 후보를 레이어 이름별로. 검사에 걸린 후보도 status HELD와 holdCode로 남겨 화면이 이유를 보이게 한다.
     작업 전체가 막힌 결과(pair_key 없음)는 레이어가 정해지지 않아 남기지 않는다. 실패해도 분석은 계속한다(suggest_inputs와 같다)."""
     try:
         doc = DocumentRef(id=job["document_id"], role="DRAWING", file_name=job["file_name"],
                           extension=Path(job["file_name"]).suffix.lstrip(".").lower())
-        budget = routing.budget()
+        budget = budget if budget is not None else routing.budget()
+        start_log, start_usd = len(budget.log), budget.usd
         results = run_role(module, WorkerContext(job["id"], layers, routing.limits("L1")), doc,
                            routing.provider("L1"), budget, routing.verifier_provider("L1"))
     except Exception:  # noqa: BLE001
         log.exception("analysis %s L1 실패, 레이어 역할 후보 없이 진행", job["id"])
         return None
     # 후보 0건 응답도 호출은 남도록 예산의 호출 목록을 쓴다. 도면 글자와 응답 원문은 남기지 않는다(AI 설계 16장)
-    log.info("analysis %s L1 호출 %s, $%.5f", job["id"], budget.log, budget.usd)
+    log.info("analysis %s L1 호출 %s, $%.5f", job["id"], budget.log[start_log:], budget.usd - start_usd)
     out = {}
     seen = Counter(r.pair_key for r in results if r.pair_key is not None)
     for r in results:
@@ -142,19 +143,21 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing) -> dict 
     return out
 
 
-def suggest_types(job: dict, texts: list[str], module, routing) -> dict:
+def suggest_types(job: dict, texts: list[str], module, routing, budget=None) -> dict:
     """L4: 도면의 실내기 형식 글자 → (카탈로그 형식 이름들, 두 모델이 같은지). 답이 다르면 둘 다 낸다(D-078).
     모델 하나로 돌렸으면 같은지는 None이다. 실패해도 분석은 계속한다."""
     try:
         doc = DocumentRef(id=job["document_id"], role="DRAWING", file_name=job["file_name"],
                           extension=Path(job["file_name"]).suffix.lstrip(".").lower())
-        budget, module = routing.budget(), type(module)(texts, model_match.indoor_types())
+        budget = budget if budget is not None else routing.budget()
+        start_log, start_usd = len(budget.log), budget.usd
+        module = type(module)(texts, model_match.indoor_types())
         results = run_role(module, WorkerContext(job["id"], [], routing.limits("L4")), doc,
                            routing.provider("L4"), budget, routing.verifier_provider("L4"))
     except Exception:  # noqa: BLE001
         log.exception("analysis %s L4 실패, 형식 후보 없이 진행", job["id"])
         return {}
-    log.info("analysis %s L4 호출 %s, $%.5f, 결과 %s", job["id"], budget.log, budget.usd,
+    log.info("analysis %s L4 호출 %s, $%.5f, 결과 %s", job["id"], budget.log[start_log:], budget.usd - start_usd,
              dict(Counter(r.hold_code or r.status for r in results)))
     out = {}
     for r in results:
@@ -165,7 +168,7 @@ def suggest_types(job: dict, texts: list[str], module, routing) -> dict:
     return out
 
 
-def fit_models(job: dict, graph: dict, plan) -> None:
+def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
     """S9: 장비 검토 항목에 도면 용량과 LG 모델 후보를 넣는다. 모델은 담당자가 고르므로 model 값은 바꾸지 않는다."""
     units = []
     for item in (i for s in graph["systems"] for i in s["items"]):
@@ -176,7 +179,8 @@ def fit_models(job: dict, graph: dict, plan) -> None:
             ask = fit["typeText"] and fit["candidates"] and all(c["reason"] == "TYPE_UNKNOWN" for c in fit["candidates"])
             units.append((v, fit, ask))
     unknown = sorted({fit["typeText"] for _, fit, ask in units if ask})
-    types = suggest_types(job, unknown, *plan) if plan and unknown else {}
+    options = {"budget": budget} if budget is not None else {}
+    types = suggest_types(job, unknown, *plan, **options) if plan and unknown else {}
     for v, fit, ask in units:
         models = fit["candidates"]
         if ask and (found := types.get(normalize_text(fit["typeText"]))):
@@ -203,17 +207,20 @@ def handle_analysis(db, storage, job: dict) -> None:
                  (time.perf_counter() - started) * 1000)
         inp = job["input_json"] or {}
         roles = inp.get("layerRoles")       # 키가 있고 null이 아니면 역할 확정 분석이다(빈 객체 포함)
-        # 첫 분석은 레이어 역할(L1), 담당자가 역할을 확정한 분석은 장비 형식(L4)만 AI에 묻는다
+        # 첫 분석은 레이어 역할(L1), 역할 확정 분석은 장비 형식(L4)을 구한다.
         ai_role = "L1" if roles is None else "L4"
         plan = ai_plan(job["ai_enabled"], ai_role)
+        selected, documents = analysis_docs.select_documents(db, job, roles is None)
+        doc_plans = {role: prepared for role in sorted({analysis_docs.ROLE_BY_DOCUMENT[row["role"]] for row in selected})
+                     if (prepared := ai_plan(True, role)) is not None}
         ai_config = {"aiEnabled": job["ai_enabled"]}
-        if plan:                        # 실제로 돌릴 때만 모델과 프롬프트 판을 적어 재사용 키에 넣는다
-            module, routing = plan
-            ai_config[ai_role] = {"model": routing.model(routing.primary(ai_role)), "promptVersion": module.prompt_version,
-                                  "effort": routing.config["roles"][ai_role].get("effort")}
-            if verifier := routing.verifier(ai_role):
-                ai_config[ai_role]["verifier"] = {"model": routing.model(verifier),
-                                                  "effort": routing.config["roles"][ai_role].get("verifierEffort")}
+        plans = ({ai_role: plan} if plan else {}) | doc_plans
+        for role, (module, routing) in plans.items():
+            ai_config[role] = {"model": routing.model(routing.primary(role)), "promptVersion": module.prompt_version,
+                               "effort": routing.config["roles"][role].get("effort")}
+            if verifier := routing.verifier(role):
+                ai_config[role]["verifier"] = {"model": routing.model(verifier),
+                                               "effort": routing.config["roles"][role].get("verifierEffort")}
         key = reuse_key(sha, PARSER_VERSION, job["input_json"], ai_config)
         if not db.record_source(job["id"], job["attempt"], job["document_id"], sha, PARSER_VERSION, ai_config, key):
             log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])
@@ -224,22 +231,39 @@ def handle_analysis(db, storage, job: dict) -> None:
         graph = SKELETON_GRAPH
         if roles is not None:
             started = time.perf_counter()
-            graph = cad_graph.build(doc, roles, inp)
+            graph = cad_graph.build(doc, roles, inp, collect_units=bool(doc_plans))
             log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], (time.perf_counter() - started) * 1000)
-    candidates = None
-    if plan:
-        # AI 단계 상한 480초가 변환 뒤 남은 lease를 넘을 수 있어 AI를 부르기 전에 lease를 다시 잡는다
-        if not db.extend_lease(job["id"], job["attempt"]):
-            log.warning("analysis %s 실행 %d은 오래된 실행이라 AI 전에 멈춤", job["id"], job["attempt"])
-            return
-        if roles is None:
-            candidates = suggest_layer_roles(job, layers, *plan)
-    if roles is not None:
+
+        def checkpoint():
+            if not db.extend_lease(job["id"], job["attempt"]):
+                raise analysis_docs.AnalysisLeaseLost
+
+        candidates = None
         try:
-            fit_models(job, graph, plan)
-        except Exception:  # noqa: BLE001 - 모델 후보는 선택 기능이라 실패해도 계통은 저장한다
-            log.exception("analysis %s LG 모델 후보 실패, 후보 없이 진행", job["id"])
-    if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, graph, candidates, roles):
+            docs = analysis_docs.download_documents(storage, selected, doc_plans, documents, Path(tmp), checkpoint, job["id"])
+            budget = None
+            if plan or docs:
+                checkpoint()  # CAD와 다운로드 뒤부터 해당 분석의 모델 예산과 lease를 계산한다.
+                budget = (plan or next(iter(doc_plans.values())))[1].budget()
+            if roles is None and plan:
+                candidates = suggest_layer_roles(job, layers, *plan, budget=budget)
+            if roles is not None:
+                try:
+                    options = {"budget": budget} if budget is not None else {}
+                    fit_models(job, graph, plan, **options)
+                except Exception:  # noqa: BLE001 - 모델 후보는 선택 기능이라 실패해도 계통은 저장한다
+                    log.exception("analysis %s LG 모델 후보 실패, 후보 없이 진행", job["id"])
+            if docs:
+                start_log, start_usd = len(budget.log), budget.usd
+                analysis_docs.compare_documents(job, layers, graph, docs, doc_plans, budget, checkpoint,
+                                                roles is None, documents)
+                log.info("analysis %s 문서 AI 호출 %s, $%.5f", job["id"], budget.log[start_log:], budget.usd - start_usd)
+                checkpoint()
+        except analysis_docs.AnalysisLeaseLost:
+            log.warning("analysis %s 실행 %d은 오래된 실행이라 문서 또는 AI 단계에서 멈춤", job["id"], job["attempt"])
+            return
+    options = {"documents": documents} if documents is not None else {}
+    if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, graph, candidates, roles, **options):
         log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])
 
 
@@ -333,21 +357,28 @@ class Db:
                       ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
           AND d.id = a.drawing_id AND p.id = a.project_id
         RETURNING a.id, a.attempt_no AS attempt, d.id AS document_id, d.object_key, d.file_name, a.input_json,
-                  p.ai_enabled"""
+                  p.ai_enabled, a.project_id"""
 
     def claim_analysis(self) -> dict | None:
         return self._claim(self.CLAIM_ANALYSIS)
 
-    def _own(self, analysis_id, attempt, assignments: str, params: tuple = ()) -> bool:
+    def selected_documents(self, project_id, ids):
+        with self.conn.transaction():
+            return self.conn.execute("""SELECT id, role, file_name, object_key, scope_json
+                                     FROM document WHERE project_id = %s AND id = ANY(%s) ORDER BY role, id""",
+                                     (project_id, ids)).fetchall()
+
+    def _own(self, analysis_id, attempt, assignments: str, params: tuple = (), *, live=False) -> bool:
         """같은 실행 번호이고 RUNNING일 때만 analysis를 고친다. 트랜잭션 안의 첫 문장으로 불러 analysis를 먼저 잠근다"""
-        cur = self.conn.execute(f"UPDATE analysis SET {assignments} WHERE id = %s AND attempt_no = %s AND state = 'RUNNING'",
+        lease = " AND lease_until > clock_timestamp()" if live else ""
+        cur = self.conn.execute(f"UPDATE analysis SET {assignments} WHERE id = %s AND attempt_no = %s AND state = 'RUNNING'{lease}",
                                 (*params, analysis_id, attempt))
         return cur.rowcount == 1
 
     def extend_lease(self, analysis_id, attempt) -> bool:
         """같은 실행 번호이고 RUNNING일 때만 lease를 지금부터 다시 잡는다. 오래된 실행이면 False"""
         with self.conn.transaction():
-            return self._own(analysis_id, attempt, f"lease_until = now() + interval '{LEASE}'")
+            return self._own(analysis_id, attempt, f"lease_until = clock_timestamp() + interval '{LEASE}'", live=True)
 
     def record_source(self, analysis_id, attempt, document_id, sha256, parser_version, ai_config, reuse) -> bool:
         """원본 해시, 파서 버전, AI 설정, 재사용 키. 문서에 다른 해시가 이미 있으면 되돌리고 SOURCE_CHANGED"""
@@ -378,13 +409,14 @@ class Db:
                                 (*params, export_id, attempt))
         return cur.rowcount == 1
 
-    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None) -> bool:
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None, *, documents=None) -> bool:
         """정상 완료. 레이어, 계통(graph: cad_graph.build 결과 모양), 검토 항목을 한 트랜잭션에 쓴다.
         앞선 시도가 남긴 error_code를 지운다. 오래된 실행이면 아무것도 쓰지 않고 False.
 
         제안과 L1 후보(candidates: 레이어 이름 → 후보)가 없으면 JSON null이 아니라 SQL NULL을 쓴다.
         역할(role)은 담당자가 확정한 roles만 쓴다(G7). 역할 확정 분석의 stage는 NULL이다(웹은 검토 단계로 본다)"""
         candidates = candidates or {}
+        optional_error = "OPTIONAL_DOC_FAILED" if documents and documents["optionalDocFailed"] else None
         role_of = {name.casefold(): role for name, role in (roles or {}).items() if role in LAYER_ROLES}
         stats = graph.get("stats") or {}
         topology_meta = None if roles is None else {
@@ -393,14 +425,22 @@ class Db:
         }
         with self.conn.transaction():
             if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = %s, lease_until = NULL,
-                             finished_at = now(), error_code = NULL, suggested_inputs_json = %s,
+                             finished_at = now(), error_code = %s, suggested_inputs_json = %s,
                              topology_meta_json = %s""",
-                             ("LAYER_ROLES" if roles is None else None,
+                             ("LAYER_ROLES" if roles is None else None, optional_error,
                               suggested and json.dumps(suggested, ensure_ascii=False),
-                              topology_meta and json.dumps(topology_meta, ensure_ascii=False))):
+                              topology_meta and json.dumps(topology_meta, ensure_ascii=False)), live=True):
                 return False
             items = [(None, item) for item in graph["items"]]
-            refs = {}                              # 같은 객체를 근거로 하는 항목(길이, 고저차, 관경)은 근거 행을 함께 쓴다
+            refs = {}                              # 같은 문서의 같은 위치를 가리키는 항목은 근거 행을 함께 쓴다.
+
+            def ref_id(ref):
+                doc_id = None if ref["kind"] == "CAD" else ref["documentId"]
+                key = (doc_id, ref["kind"], canonical_json(ref["location"]))
+                if key not in refs:
+                    refs[key] = uuid.uuid4()
+                return refs[key]
+
             with self.conn.cursor() as cur:
                 cur.executemany("""
                     INSERT INTO drawing_layer (analysis_id, layer_name, entity_counts, text_samples, role, ai_candidates)
@@ -414,21 +454,41 @@ class Db:
                     cur.execute("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (%s, %s, %s, %s)",
                                 (system_id, analysis_id, system["key"], json.dumps(system["graph"], ensure_ascii=False)))
                     items += [(system_id, item) for item in system["items"]]
-                for _, i in items:
-                    if i["evidence"]:
-                        refs.setdefault(json.dumps(i["evidence"], ensure_ascii=False), uuid.uuid4())
+                review_rows = []
+                for system_id, item in items:
+                    ref = item["evidence"]
+                    ids = [str(ref_id({"kind": "CAD", "location": ref}))] if ref else []
+                    review_rows.append((system_id, item, None, ids))
+                values = []
+                if documents:
+                    for item in documents["items"]:
+                        ids = list(dict.fromkeys(str(ref_id(ref)) for ref in item["sourceRefs"]))
+                        review_rows.append((None, item, item["verdict"], ids))
+                    for value in documents["documentValues"]:
+                        normalized, condition = (None if value[key] is None else canonical_json(value[key])
+                                                 for key in ("normalized", "condition"))
+                        values.append((uuid.uuid4(), analysis_id, ref_id(value["sourceRef"]), value["valueKey"], value["rawValue"],
+                                       normalized, condition))
+                    if piping := documents.get("pipingMode"):
+                        ref = piping["sourceRef"]
+                        suggested = {**(suggested or {}), "pipingMode": {"value": piping["value"],
+                                     "evidenceText": piping["evidenceText"], "sourceRefId": str(ref_id(ref)) if ref else None}}
+                        cur.execute("UPDATE analysis SET suggested_inputs_json = %s WHERE id = %s",
+                                    (json.dumps(suggested, ensure_ascii=False), analysis_id))
                 cur.executemany("""
                     INSERT INTO source_ref (id, document_id, kind, location_json)
-                    SELECT %s, drawing_id, 'CAD', %s FROM analysis WHERE id = %s""",
-                    [(ref, location, analysis_id) for location, ref in refs.items()])
+                    VALUES (%s, COALESCE(%s, (SELECT drawing_id FROM analysis WHERE id = %s)), %s, %s)""",
+                    [(ref, document_id, analysis_id, kind, location) for (document_id, kind, location), ref in refs.items()])
+                cur.executemany("""
+                    INSERT INTO document_value (id, analysis_id, source_ref_id, value_key, raw_value, normalized_json, condition_json)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)""", values)
                 cur.executemany("""
                     INSERT INTO review_item (id, analysis_id, system_graph_id, target_key, kind, status, original_json,
-                                             hold_code, shd_required, source_ref_ids)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                             hold_code, shd_required, source_ref_ids, verdict)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     [(uuid.uuid4(), analysis_id, system_id, i["targetKey"], i["kind"], i["status"],
-                      json.dumps(i["original"], ensure_ascii=False), i["holdCode"], i["shdRequired"],
-                      json.dumps([str(refs[json.dumps(i["evidence"], ensure_ascii=False)])] if i["evidence"] else []))
-                     for system_id, i in items])
+                      json.dumps(i["original"], ensure_ascii=False), i["holdCode"], i["shdRequired"], json.dumps(ids), verdict)
+                     for system_id, i, verdict, ids in review_rows])
         return True
 
     def fail_analysis(self, analysis_id, attempt, code: str) -> bool:
@@ -496,6 +556,10 @@ class Storage:
             "s3", endpoint_url=endpoint, region_name=os.environ.get("S3_REGION") or None,
             aws_access_key_id=key or None, aws_secret_access_key=secret or None,
             config=Config(**s3_cfg) if s3_cfg else None)
+        self.document_client = boto3.client(
+            "s3", endpoint_url=endpoint, region_name=os.environ.get("S3_REGION") or None,
+            aws_access_key_id=key or None, aws_secret_access_key=secret or None,
+            config=Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}, **s3_cfg))
         # 출력 업로드는 DB FOR UPDATE 잠금 안에서 호출하므로 SDK 재시도를 끄고 대기를 줄인다(재시도는 워커 큐 3회)
         self.upload_client = boto3.client(
             "s3", endpoint_url=endpoint, region_name=os.environ.get("S3_REGION") or None,
@@ -504,6 +568,25 @@ class Storage:
 
     def download(self, key: str, path: Path) -> None:
         self.client.download_file(self.bucket, key, str(path))
+
+    def download_optional(self, key: str, path: Path) -> None:
+        deadline = time.monotonic() + 60
+        response = self.document_client.get_object(Bucket=self.bucket, Key=key)
+        body = response["Body"]
+        bytes_left = response["ContentLength"]
+        with body, path.open("wb") as out:
+            while bytes_left:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("선택 문서 내려받기 시간 초과")
+                body.set_socket_timeout(min(15, remaining))
+                chunk = body.read(min(bytes_left, 256 * 1024))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("선택 문서 내려받기 시간 초과")
+                if not chunk:
+                    raise OSError("선택 문서가 끝까지 내려오지 않음")
+                out.write(chunk)
+                bytes_left -= len(chunk)
 
     def upload(self, key: str, data: bytes) -> None:
         self.upload_client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType="application/octet-stream")

@@ -554,6 +554,38 @@ def test_14_unpiped_units_are_counted():
     assert out["stats"]["isolatedIndoor"] == 2                  # 연결 요소 하나지만 두 대
 
 
+def test_comparison_counts_the_same_block_at_distinct_unpiped_positions():
+    doc = blank()
+    level = doc.blocks.new("FLOOR")
+    indoor = unit(level, (100, 200), MODEL="AM072BN4DBH1")
+    msp = doc.modelspace()
+    msp.add_blockref("FLOOR", (0, 0))
+    msp.add_blockref("FLOOR", (1000, 0))
+    unit(msp, (4000, 0), "OUTDOOR")
+    result = cg.build(doc, ROLES, {}, collect_units=True)
+
+    indoors = [item for item in result["comparisonUnits"] if item["kind"] == "INDOOR_UNIT"]
+    assert len({item["key"] for item in indoors}) == 2
+    assert {item["model"] for item in indoors} == {"AM072BN4DBH1"}
+    assert {item["location"]["handle"] for item in indoors} == {indoor.dxf.handle}
+    assert {item["location"]["x"] for item in indoors} == {100.0, 1100.0}
+    assert sum(item["kind"] == "OUTDOOR_UNIT" for item in result["comparisonUnits"]) == 1
+
+
+def test_comparison_ignores_model_labels_and_unrelated_symbol_xdata():
+    doc = blank()
+    doc.blocks.new("INDOOR_LABEL")
+    msp = doc.modelspace()
+    label = msp.add_blockref("INDOOR_LABEL", (0, 0), dxfattribs={"layer": "MARK"})
+    label.add_attrib("MNAME", "AM072BN4DBH1")
+    symbol = msp.add_blockref("UNITB", (1000, 0), dxfattribs={"layer": "MARK"})
+    xdata(symbol, SHEET_NOTE="note")
+
+    result = cg.build(doc, ROLES, {}, collect_units=True)
+    assert result["comparisonUnits"] == []
+    assert result["unknownComparisonUnits"] is False
+
+
 def test_15_n7_marks_need_both_sides_and_own_attributes_win():
     doc = blank()
     msp = doc.modelspace()

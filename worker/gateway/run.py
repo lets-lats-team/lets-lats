@@ -14,7 +14,7 @@ def _over_budget(module: RoleModule, task: AITask | None) -> AIResult:
 
 
 def run_role(module: RoleModule, ctx: RoleContext, doc: DocumentRef, provider, budget: Budget,
-             verifier=None) -> list[AIResult]:
+             verifier=None, *, checkpoint=None) -> list[AIResult]:
     """예산을 이미 다 썼으면 prepare를 부르지 않는다. 작업마다 부르기 전에 다시 보고 넘으면 그 작업은 모델 호출 없이 AI_BUDGET."""
     metered = [budget.wrap(p) for p in (provider, verifier) if p is not None]
     reserve = RESERVE * len(metered)
@@ -25,6 +25,8 @@ def run_role(module: RoleModule, ctx: RoleContext, doc: DocumentRef, provider, b
         if budget.exhausted(reserve):
             out.append(_over_budget(module, task))
             continue
+        if checkpoint is not None:
+            checkpoint()
         for m in metered:
             m.blocked = False
         results = harness.run_task(module, task, *metered)

@@ -1037,7 +1037,7 @@ def _geometry(g, verts, edges):
             "terminals": ends, "candidates": candidates}
 
 
-def build(doc, roles: dict, inp: dict) -> dict:
+def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
     """배관 성분마다 연결된 계통이나 담당자가 이어 볼 보류 계통을 돌려준다."""
     insunits = INPUT_UNIT.get(str(inp.get("unit") or "")) or str(doc.header.get("$INSUNITS", 0))
     if not insunits.isascii() or not insunits.isdigit() or len(insunits) > 4:
@@ -1125,7 +1125,7 @@ def build(doc, roles: dict, inp: dict) -> dict:
     for s in systems:
         s["graph"]["mmPerUnit"] = scale * 1000      # 미리보기가 도면 좌표를 mm로 바꾼다
         _finish_items(s, insunits)
-    return {"systems": [{"key": s["key"], "graph": s["graph"], "items": s["items"]} for s in systems], "items": items,
+    result = {"systems": [{"key": s["key"], "graph": s["graph"], "items": s["items"]} for s in systems], "items": items,
             "schedule": rows, "stats": {"systems": len(systems), "trees": sum("root" in s["graph"] for s in systems),
                       "indoor": [s["indoor"] for s in systems], "isolatedIndoor": isolated,
                       "unknownUnits": sum(n.kind == "UNIT" for n in reader.nodes) - len(g.inferred),
@@ -1133,6 +1133,24 @@ def build(doc, roles: dict, inp: dict) -> dict:
                       "indoorUnits": sum(k == "INDOOR" for k in g.kind.values()),
                       "pipes": raw_count, "nodes": len(reader.nodes), "skippedEntities": reader.skipped,
                       "unmatchedUnitHints": unmatched_units, "unmatchedLinkHints": unmatched_links}}
+    if collect_units:
+        units, unknown = [], False
+        for i, node in enumerate(reader.nodes):
+            vertex = ("n", i)
+            kind = g.kind.get(vertex, node.kind)
+            if node.role != "UNIT_LABEL" or any(k in node.xdata for k in ("OUTDOOR_HANDLE", "INDOOR_HANDLE")):
+                continue
+            hardware = bool(node.physical or node.bounds)
+            equipment_data = bool(geo.unit_kinds(str(node.xdata.get("OBJECT_TYPE", "")))
+                                  or node.xdata.keys() & {"OWNER_ID", "LATS_IDUEXDATA", "LATS_ODUTEMPERATURE", "MODEL"})
+            if kind in ("OUTDOOR", "INDOOR") and (hardware or equipment_data):
+                units.append({"key": f"drawing-unit:{i}", "kind": f"{kind}_UNIT", "model": _model(marks.get(i, {})),
+                              "location": {"handle": node.handle, "layer": node.layer, "x": round(node.at[0], 3),
+                                           "y": round(node.at[1], 3), "unit": UNIT_TEXT.get(int(insunits), "unknown")}})
+            elif kind == "UNIT" and hardware and (g.adj.get(vertex) or equipment_data):
+                unknown = True
+        result.update(comparisonUnits=units, unknownComparisonUnits=unknown)
+    return result
 
 
 def _read_text(doc, roles):
