@@ -125,7 +125,8 @@ def queued(raw, input_json=None, sha256=None, ai_enabled=False, ext="dxf"):
 
 def row(raw, analysis):
     return raw.execute("""SELECT state, stage, error_code, attempt_no, lease_until, lease_until - now() AS lease_left,
-                                 finished_at, parser_version, ai_config_json, reuse_key, suggested_inputs_json FROM analysis WHERE id = %s""",
+                                 finished_at, parser_version, ai_config_json, reuse_key, suggested_inputs_json,
+                                 topology_meta_json FROM analysis WHERE id = %s""",
                        (analysis,)).fetchone()
 
 
@@ -393,6 +394,29 @@ def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
     assert stored["location_json"] == {**{k: graph["graph_json"]["nodes"][0][k] for k in ("handle", "layer", "x", "y")}, "unit": "mm"}
     seg1 = next(i for i in items if i["target_key"] == "ODU-1:seg-1:length")
     assert (seg1["shd_required"], seg1["original_json"]["lengthKind"]) == (True, "FIELD_INPUT")
+    assert row(raw, analysis)["topology_meta_json"] == {"unmatchedLinkHints": 0, "unmatchedUnitHints": 0}
+    assert "s3s4-4" in row(raw, analysis)["parser_version"]
+
+
+def test_topology_meta_stores_unmatched_hints_and_is_null_on_first_analysis(db, raw, tmp_path):
+    """첫 분석은 topology_meta_json이 NULL이고, 역할 확정 분석은 미매칭 힌트 수를 저장한다"""
+    from .test_cad_graph import ROLES, drawing
+
+    path = tmp_path / "meta.dxf"
+    drawing().saveas(path)
+    first, _ = queued(raw, input_json={})
+    jobs.run_once(db, Storage(path))
+    assert row(raw, first)["topology_meta_json"] is None
+
+    second, _ = queued(raw, input_json={
+        "layerRoles": ROLES,
+        "topologyHints": {
+            "units": [{"x": 999999.0, "y": 999999.0, "kind": "OUTDOOR"}],
+            "links": [{"from": [999999.0, 999999.0], "to": [888888.0, 888888.0], "floors": 1}],
+        },
+    })
+    jobs.run_once(db, Storage(path))
+    assert row(raw, second)["topology_meta_json"] == {"unmatchedLinkHints": 1, "unmatchedUnitHints": 1}
 
 
 # ---------- 출력 큐 (PR 15, DB 설계 2.4와 4장, T13, T16) ----------
