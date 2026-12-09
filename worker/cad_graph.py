@@ -395,6 +395,7 @@ class _Graph:
         self.kind: dict = {}             # 꼭짓점 → OUTDOOR, INDOOR, UNIT, BRANCH, PASS, JOIN, OPEN
         self.at: dict = {}
         self.edges: list = []            # (u, v, ("pipe", i) | ("riser", 층 수))
+        self.directed_risers: set[int] = set()   # 수동 배관 잇기 간선 인덱스(u -> v가 +delta)
         self.adj: dict = defaultdict(list)
         tol, self.tie = PORT_MM / scale_mm, TIE_MM / scale_mm
         removed, blocks = cad_terminals.block_fittings(reader.pipes, reader.pipe_blocks, scale_mm)
@@ -432,8 +433,8 @@ class _Graph:
                 if v[0] != "n":
                     self.at[v] = p
         for i, n in enumerate(reader.nodes):
-            if n.kind in ("OUTDOOR", "INDOOR") and (n.xdata or n.own_mark):
-                self._vertex(("n", i))      # 배관이 없는 장비도 계통(보류)과 고립 실내기 수에 남긴다
+            if n.kind == "OUTDOOR" or (n.kind == "INDOOR" and (n.xdata or n.own_mark)):
+                self._vertex(("n", i))      # 배관이 없는 실외기(레이어명 판별 포함)와 실내기를 계통(보류)과 고립 수에 남긴다
         self.parallel = {}
         self.paired_lengths = {}
         self._parallel_runs(scale_mm)
@@ -682,12 +683,13 @@ class _Graph:
                 self.kind[v], self.at[v] = ("JOIN" if v[0] == "join" else "OPEN"), (0.0, 0.0)
         return v
 
-    def _edge(self, a, b, what) -> None:
+    def _edge(self, a, b, what) -> int:
         a, b = self._vertex(a), self._vertex(b)
         i = len(self.edges)
         self.edges.append((a, b, what))
         self.adj[a].append(i)
         self.adj[b].append(i)
+        return i
 
     def _risers(self) -> None:
         """입상: `PARENT_PITID`를 따라 올라가 뿌리 피트(부모 없음)에 닿는 피트들이 한 입상이다(대상 도면은 모든 층 피트가 지붕층 뿌리를 가리킨다).
@@ -774,7 +776,7 @@ def _hint_target(g, p, grid):
     return geo.nearest([(d, v) for v, d in distances.items()], tie=g.tie)
 
 
-def _unit_hints(g, rows, radius):
+def _unit_hints(g, rows, radius, mm_per_unit=1.0):
     if not isinstance(rows, list) or not rows:
         return 0
     unmatched = 0
@@ -803,10 +805,17 @@ def _unit_hints(g, rows, radius):
     for h in rows:
         try:
             kind, model = h["kind"], h.get("model")
-            point = _xy((h["x"], h["y"]))
+            raw = _xy((h["x"], h["y"]))
+            point = _xy((raw[0] / mm_per_unit, raw[1] / mm_per_unit))
             inside = bodies.near(point, 0)
-            v = next(iter(inside)) if len(inside) == 1 else None
-            if not inside:
+            if len(inside) == 1:
+                v = next(iter(inside))
+            elif len(inside) > 1:
+                # 외곽 상자가 겹치면 조회에 노출한 장비 좌표(n.at)와 유일하게 일치할 때만 선택한다
+                exact = [cand for cand in inside
+                         if math.hypot(r.nodes[cand[1]].at[0] - point[0], r.nodes[cand[1]].at[1] - point[1]) <= g.tie]
+                v = exact[0] if len(exact) == 1 else None
+            else:
                 v = _hint_target(g, point, targets)
             if v is None or kind not in ("OUTDOOR", "INDOOR") or (model is not None and not isinstance(model, str)):
                 raise ValueError
@@ -819,6 +828,7 @@ def _unit_hints(g, rows, radius):
         conflict = len(kinds) > 1 or len(models) > 1
         if conflict:
             unmatched += len(values)
+            continue
         if v[0] != "n":
             e, = g.adj.pop(v)
             a, b, what = g.edges[e]
@@ -831,53 +841,67 @@ def _unit_hints(g, rows, radius):
             del g.kind[v]
             v = nv
         n = r.nodes[v[1]]
-        n.hint = "UNIT" if conflict else next(iter(kinds))
-        if models and not conflict:
+        n.hint = next(iter(kinds))
+        if models:
             n.attribs["model"] = models.pop()
         g.kind[v], g.at[v] = n.kind, n.at
     return unmatched
 
 
-def _link_hints(g, rows, radius):
+def _link_hints(g, rows, radius, mm_per_unit=1.0):
     if not isinstance(rows, list) or not rows:
         return 0
     unmatched = 0
     ends = _Grid(radius)
     for v in g.kind:
         if (g.kind[v] in ("OPEN", "PASS") and (len(g.adj[v]) == 1 or g.auto_risers.intersection(g.adj[v])) or
-                g.kind[v] in ("OUTDOOR", "INDOOR", "UNIT")):
+                g.kind[v] == "OUTDOOR"):
             target = _outdoor_end(g, v) if g.kind[v] == "OUTDOOR" else v
             ends.add(g.at[v], target)
             if target != v:
                 for p in g.module_ports.get(v, ()):
                     ends.add(p, target)
+            # _geometry는 배관 끝 좌표를 OPEN/OUTDOOR 끝점으로 내므로 기준점과 500mm 넘게 떨어진 PIT/장비 끝점도 함께 등록한다
+            for e in g.adj[v]:
+                a, b, what = g.edges[e]
+                if what[0] == "pipe":
+                    pts = g.r.pipes[what[1]].points
+                    for node, pt in ((a, pts[0]), (b, pts[-1])):
+                        if node == v:
+                            ends.add(pt[:2], target)
     links = defaultdict(list)
     usage = Counter()
     for h in rows:
         try:
-            a, b = _hint_target(g, h["from"], ends), _hint_target(g, h["to"], ends)
+            fp, tp = _xy(h["from"]), _xy(h["to"])
+            a = _hint_target(g, _xy((fp[0] / mm_per_unit, fp[1] / mm_per_unit)), ends)
+            b = _hint_target(g, _xy((tp[0] / mm_per_unit, tp[1] / mm_per_unit)), ends)
             floors = h.get("floors", 0)
             if a is None or b is None or a == b or type(floors) != int or not math.isfinite(float(floors)):
                 raise ValueError
-            pair = tuple(sorted((a, b)))
+            u, v = (a, b) if a < b else (b, a)
+            # floors는 층(to) - 층(from). 정규화한 쌍 (u, v) 기준으로 층(v) - 층(u)을 저장한다
+            delta = floors if (a, b) == (u, v) else -floors
+            pair = (u, v)
             if pair not in links:
                 usage.update(pair)
-            links[pair].append(floors)
+            links[pair].append(delta)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
             unmatched += 1
-    for (a, b), floors in links.items():
-        if len(set(floors)) != 1 or max(usage[a], usage[b]) > 1:
-            unmatched += len(floors)
+    for (u, v), deltas in links.items():
+        if len(set(deltas)) != 1 or max(usage[u], usage[v]) > 1:
+            unmatched += len(deltas)
             continue
-        for old in g.auto_risers.intersection(g.adj[a] + g.adj[b]):
+        for old in g.auto_risers.intersection(g.adj[u] + g.adj[v]):
             x, y, _ = g.edges[old]
             g.adj[x].remove(old)
             g.adj[y].remove(old)
             g.auto_risers.remove(old)
-        for v in (a, b):
-            if g.kind[v] == "OPEN":
-                g.kind[v] = "PASS"
-        g._edge(a, b, ("riser", floors[0]))
+        for node in (u, v):
+            if g.kind[node] == "OPEN":
+                g.kind[node] = "PASS"
+        e = g._edge(u, v, ("riser", deltas[0]))
+        g.directed_risers.add(e)
     return unmatched
 
 
@@ -1001,7 +1025,12 @@ def _geometry(g, verts, edges):
         if what[0] == "pipe":
             p = g.r.pipes[what[1]]
             x, y, _ = p.points[0 if v == a else -1]
-            kind = g.kind[v] if g.kind[v] in ("OUTDOOR", "INDOOR", "UNIT") else "OPEN"
+            if g.kind[v] in ("OUTDOOR", "INDOOR", "UNIT"):
+                kind = g.kind[v]
+            elif g.kind[v] in ("OPEN", "PASS"):
+                kind = "OPEN"
+            else:
+                continue
             ends.append({"x": x, "y": y, "handle": p.handle, "kind": kind})
     return {"pipes": [{"handle": h, "layer": p.layer, "points": [list(v) for v in geo.samples(p.points)]}
                       for p in pipes for h in [p.handle, *p.duplicates]],
@@ -1030,11 +1059,12 @@ def build(doc, roles: dict, inp: dict) -> dict:
     for row in rows:
         if row.model and row.kind in ("OUTDOOR_UNIT", "INDOOR_UNIT"):
             schedule[row.model.casefold()].add(row.kind.removesuffix("_UNIT"))
-    g = _Graph(reader, scale * 1000)
+    mm_per_unit = scale * 1000
+    g = _Graph(reader, mm_per_unit)
     hints = inp.get("topologyHints")
     hints = hints if isinstance(hints, dict) else {}
-    radius = 500 / (scale * 1000)
-    unmatched_units = _unit_hints(g, hints.get("units"), radius)
+    radius = 500 / mm_per_unit
+    unmatched_units = _unit_hints(g, hints.get("units"), radius, mm_per_unit)
     marks = _unit_marks(reader, scale, labels)
     for i, mark in marks.items():
         model = _model(mark)
@@ -1043,8 +1073,8 @@ def build(doc, roles: dict, inp: dict) -> dict:
             n.clues |= schedule[model.casefold()]
             if ("n", i) in g.kind:
                 g.kind["n", i] = n.kind
-    g.outdoor_assemblies(PORT_MM / (scale * 1000))
-    unmatched_links = _link_hints(g, hints.get("links"), radius)
+    g.outdoor_assemblies(PORT_MM / mm_per_unit)
+    unmatched_links = _link_hints(g, hints.get("links"), radius, mm_per_unit)
     _join_owned_fragments(g)
     _attach_tags(reader, scale, labels, g)
     systems, orphan, used = [], [], set()
@@ -1271,17 +1301,25 @@ def _pipe_symbols(pipe: Pipe):
     return {(t.get(TAG_LIQUID) or "", t.get(TAG_GAS) or "") for t in pipe.tags if t.get(TAG_LIQUID) or t.get(TAG_GAS)}
 
 
-def _measure(g: _Graph, reader: _Reader, path: list, legend: dict, scale: float, floor_h) -> dict:
+def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale: float, floor_h) -> dict:
     pipes = [reader.pipes[w[1]] for w in (g.edges[e][2] for e in path) if w[0] == "pipe"]
-    risers, runs, run = [], 0, 0
+    risers, signed_deltas, runs, run = [], [], 0, 0
+    cur = start
     for e in path:
         what = g.edges[e][2]
         if what[0] == "riser":
             risers.append(what[1])
+            if what[1] is not None:
+                if e in g.directed_risers:
+                    a, _, _ = g.edges[e]
+                    signed_deltas.append(what[1] if cur == a else -what[1])
+                else:
+                    signed_deltas.append(-what[1])
             run += 1 if what[1] is None else abs(what[1])
         else:
             runs += run > 0
             run = 0
+        cur = g.other(e, cur)
     runs += run > 0
     floors = None if None in risers else sum(abs(n) for n in risers)
     lengths = [_pipe_length(p, scale) for p in pipes]
@@ -1297,7 +1335,7 @@ def _measure(g: _Graph, reader: _Reader, path: list, legend: dict, scale: float,
     elif floors:
         kind = "FIELD_INPUT"
         length = None if floor_h is None else round(horizontal + floors * floor_h, 3)
-        height = None if floor_h is None else round(-sum(risers) * floor_h, 3)
+        height = None if floor_h is None else round(sum(signed_deltas) * floor_h, 3)
     else:
         kind, length, height = ("DWG_RECORDED" if recorded else "PLANAR"), round(horizontal, 3), 0.0
     evidence = pipes + companions
@@ -1410,13 +1448,13 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h):
     nodes_out = [node_info(odu, "odu")]
     segments, idu_no, depth = [], 0, 0
     first = follow(odu, g.adj[odu][0])
-    queue = deque([(first, None, 0.0, 0)])
+    queue = deque([(odu, first, None, 0.0, 0)])
     root = None
     while queue:
-        (v, path), parent, base_h, d = queue.popleft()
+        start, (v, path), parent, base_h, d = queue.popleft()
         depth = max(depth, d)
         seg_key = f"seg-{len(segments) + 1}"
-        m = _measure(g, reader, path, legend, scale, floor_h)
+        m = _measure(g, reader, start, path, legend, scale, floor_h)
         height = None if base_h is None or m["heightDiffM"] is None else round(base_h + m["heightDiffM"], 3)
         segments.append({"targetKey": seg_key, "from": parent["targetKey"] if parent else "odu",
                          "points": _path_points(g, reader, v, path), **m})
@@ -1434,7 +1472,7 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h):
             outs = [follow(v, e) for e in g.adj[v] if e != path[-1]]
             outs.sort(key=lambda o: (g.kind[o[0]] != "INDOOR", g.at[o[0]]))
             for o in outs:
-                queue.append((o, node, height, d + 1))
+                queue.append((v, o, node, height, d + 1))
         segments[-1]["to"] = key
         nodes_out.append(node_info(v, key))
         if parent is None:

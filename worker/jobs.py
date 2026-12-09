@@ -30,7 +30,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s2-attrib1 floor1 s3s4-3 s9-1 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통, 모델 후보 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
+PARSER_VERSION = f"s2-attrib1 floor1 s3s4-4 s9-1 ezdxf {ezdxf.__version__}"   # 레이어 요약, 층 수, 계통, 모델 후보 규칙을 바꾸면 판을 올린다(재사용 키가 바뀐다)
 MODULE_VERSION = "shd-s8 1"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -386,11 +386,18 @@ class Db:
         역할(role)은 담당자가 확정한 roles만 쓴다(G7). 역할 확정 분석의 stage는 NULL이다(웹은 검토 단계로 본다)"""
         candidates = candidates or {}
         role_of = {name.casefold(): role for name, role in (roles or {}).items() if role in LAYER_ROLES}
+        stats = graph.get("stats") or {}
+        topology_meta = None if roles is None else {
+            "unmatchedLinkHints": int(stats.get("unmatchedLinkHints", 0)),
+            "unmatchedUnitHints": int(stats.get("unmatchedUnitHints", 0)),
+        }
         with self.conn.transaction():
             if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = %s, lease_until = NULL,
-                             finished_at = now(), error_code = NULL, suggested_inputs_json = %s""",
+                             finished_at = now(), error_code = NULL, suggested_inputs_json = %s,
+                             topology_meta_json = %s""",
                              ("LAYER_ROLES" if roles is None else None,
-                              suggested and json.dumps(suggested, ensure_ascii=False))):
+                              suggested and json.dumps(suggested, ensure_ascii=False),
+                              topology_meta and json.dumps(topology_meta, ensure_ascii=False))):
                 return False
             items = [(None, item) for item in graph["items"]]
             refs = {}                              # 같은 객체를 근거로 하는 항목(길이, 고저차, 관경)은 근거 행을 함께 쓴다

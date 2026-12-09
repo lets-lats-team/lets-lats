@@ -70,7 +70,7 @@ def test_hints_make_units_and_connect_only_specified_terminals():
     unit(m, (3500, 4000))
     hints = {"units": [{"x": 0, "y": 0, "kind": "OUTDOOR", "model": "A"},
                        {"x": 50000, "y": 50000, "kind": "INDOOR"}],
-             "links": [{"from": [1000, 0], "to": [3500, 1000], "floors": 2},
+             "links": [{"from": [1000, 0], "to": [3500, 1000], "floors": -2},
                        {"from": [50000, 50000], "to": [0, 0]}]}
     out = cg.build(doc, ROLES, {"topologyHints": hints, "floorHeightM": 3})
     g = out["systems"][0]["graph"]
@@ -613,3 +613,217 @@ def test_parallel_pipes_at_a_branch_must_pair_on_every_side(double, bad, tree, m
         monkeypatch.setattr(cad_terminals, "unique_strokes", damaged)
     s, = cg.build(doc, ROLES, {})["systems"]
     assert ("root" in s["graph"]) == tree
+
+
+@pytest.mark.parametrize("link, expected_h", [
+    ({"from": [1000, 0], "to": [3500, 1000], "floors": -2}, -6.0),
+    ({"from": [3500, 1000], "to": [1000, 0], "floors": 2}, -6.0),
+    ({"from": [1000, 0], "to": [3500, 1000], "floors": 2}, 6.0),
+    ({"from": [3500, 1000], "to": [1000, 0], "floors": -2}, 6.0),
+])
+def test_manual_link_floors_direction_is_order_independent(link, expected_h):
+    """수동 배관 잇기의 floors = 층(to) - 층(from)은 선택 순서와 무관하게 같은 고저차와 길이를 낸다"""
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    line(m, (0, 0), (1000, 0))
+    line(m, (3500, 1000), (3500, 4000))
+    unit(m, (3500, 4000))
+    out = cg.build(doc, ROLES, {"topologyHints": {"links": [link]}, "floorHeightM": 3})
+    seg, = out["systems"][0]["graph"]["segments"]
+    assert out["stats"]["unmatchedLinkHints"] == 0
+    assert (seg["lengthM"], seg["heightDiffM"]) == (10.0, expected_h)
+
+
+def test_duplicate_and_conflicting_directed_links():
+    """반대 방향과 반대 부호는 같은 지정으로 합치고, 반대 방향과 같은 부호는 모순으로 미매칭 처리한다"""
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    line(m, (0, 0), (1000, 0))
+    line(m, (3500, 1000), (3500, 4000))
+    unit(m, (3500, 4000))
+    same = [{"from": [1000, 0], "to": [3500, 1000], "floors": -2},
+            {"from": [3500, 1000], "to": [1000, 0], "floors": 2}]
+    out = cg.build(doc, ROLES, {"topologyHints": {"links": same}, "floorHeightM": 3})
+    assert out["stats"]["unmatchedLinkHints"] == 0
+    assert out["systems"][0]["graph"]["segments"][0]["heightDiffM"] == -6.0
+    conflict = [{"from": [1000, 0], "to": [3500, 1000], "floors": 2},
+                {"from": [3500, 1000], "to": [1000, 0], "floors": 2}]
+    bad = cg.build(doc, ROLES, {"topologyHints": {"links": conflict}, "floorHeightM": 3})
+    assert bad["stats"]["unmatchedLinkHints"] == 2 and bad["stats"]["trees"] == 0
+
+
+@pytest.mark.parametrize("insunits, manual_unit, mm_per_unit", [
+    (0, None, 1.0),
+    (4, None, 1.0),
+    (5, None, 10.0),
+    (6, None, 1000.0),
+    (1, None, 25.4),
+    (4, "M", 1000.0),
+    (6, "MM", 1.0),
+])
+def test_topology_hints_convert_mm_to_effective_drawing_unit(insunits, manual_unit, mm_per_unit):
+    """GET /topology가 주는 mm 좌표를 유효 도면 단위로 환산해 장비 지정과 배관 잇기가 맞는다"""
+    doc = blank()
+    doc.header["$INSUNITS"] = insunits
+    u = lambda mm: mm / mm_per_unit
+    doc.blocks.get("UNITB").delete_all_entities()
+    doc.blocks.get("UNITB").add_circle((0, 0), u(50))
+    m = doc.modelspace()
+    odu = unit(m, (u(0), u(0)), kind=None)
+    line(m, (u(0), u(0)), (u(1000), u(0)))
+    line(m, (u(4000), u(1000)), (u(4000), u(4000)))
+    idu = unit(m, (u(4000), u(4000)), kind=None)
+    hints = {
+        "units": [{"x": 0.0, "y": 0.0, "kind": "OUTDOOR"}, {"x": 4000.0, "y": 4000.0, "kind": "INDOOR"}],
+        "links": [{"from": [4000.0, 1000.0], "to": [1000.0, 0.0], "floors": 2}],
+    }
+    inp = {"topologyHints": hints, "floorHeightM": 3.0}
+    if manual_unit:
+        inp["unit"] = manual_unit
+    out = cg.build(doc, ROLES, inp)
+    assert (out["stats"]["unmatchedUnitHints"], out["stats"]["unmatchedLinkHints"]) == (0, 0)
+    assert out["stats"]["trees"] == 1
+    g = out["systems"][0]["graph"]
+    assert g["nodes"][0]["handle"] == odu.dxf.handle and g["nodes"][1]["handle"] == idu.dxf.handle
+    assert (g["segments"][0]["lengthM"], g["segments"][0]["heightDiffM"]) == (10.0, -6.0)
+
+
+def test_close_outdoor_units_keep_exact_mm_precision():
+    """0.03 mm 간격의 두 실외기에서 두 번째 실외기 좌표를 보내면 두 번째 실외기가 연결된다"""
+    doc = blank()
+    doc.header["$INSUNITS"] = 6
+    doc.blocks.get("UNITB").delete_all_entities()
+    doc.blocks.get("UNITB").add_circle((0, 0), 0.000005)
+    m = doc.modelspace()
+    first = unit(m, (1.00001, 0), "OUTDOOR")
+    second = unit(m, (1.00004, 0), "OUTDOOR")
+    line(m, (5.0, 0), (8.0, 0))
+    unit(m, (8.0, 0), "INDOOR")
+    out = cg.build(doc, ROLES, {
+        "topologyHints": {"links": [{"from": [5000.0, 0.0], "to": [1000.04, 0.0], "floors": 0}]},
+    })
+    assert out["stats"]["unmatchedLinkHints"] == 0
+    traced = [s["graph"] for s in out["systems"] if "root" in s["graph"]]
+    assert len(traced) == 1
+    assert traced[0]["nodes"][0]["handle"] == second.dxf.handle
+    assert traced[0]["nodes"][0]["handle"] != first.dxf.handle
+
+
+def test_branch_end_is_not_open_and_link_never_hijacks_existing_indoor_unit():
+    """배관 한 가닥만 닿은 분기관은 OPEN으로 내려주지 않고, 근처 완성 계통의 실내기에 잘못 연결하지 않는다"""
+    doc = blank()
+    m = doc.modelspace()
+    # 완성 계통 1: 실외기(0, 0) -- 실내기(3000, 0)
+    unit(m, (0, 0), "OUTDOOR")
+    line(m, (0, 0), (3000, 0))
+    unit(m, (3000, 0), "INDOOR")
+    # 분기관(3300, 0)에 배관 1가닥만 닿은 보류 조각(실내기에서 300 mm 거리)
+    m.add_blockref("JB", (3300, 0), dxfattribs={"layer": "J"})
+    line(m, (3300, 0), (3300, 3000))
+    unit(m, (3300, 3000), "INDOOR")
+    # 열린 끝이 있는 별도 조각
+    line(m, (8000, 0), (8000, 3000))
+    unit(m, (8000, 3000), "INDOOR")
+
+    before = cg.build(doc, ROLES, {})
+    branch_frag = next(s["graph"] for s in before["systems"] if s["graph"].get("holdReason") == "NO_OUTDOOR"
+                       and any(t["x"] == 3300 and t["y"] == 3000 for t in s["graph"]["terminals"]))
+    assert all(not (t["kind"] == "OPEN" and t["x"] == 3300 and t["y"] == 0) for t in branch_frag["terminals"])
+
+    # 분기관 위치(3300, 0)로 링크를 보내도 300 mm 옆 완성 계통 실내기(3000, 0)에 연결되지 않는다
+    after = cg.build(doc, ROLES, {"topologyHints": {"links": [{"from": [8000, 0], "to": [3300, 0], "floors": 0}]}})
+    assert after["stats"]["unmatchedLinkHints"] == 1
+    assert after["stats"]["trees"] == 1
+
+
+def test_conflicting_unit_hints_preserve_existing_outdoor_kind():
+    """같은 실외기에 상반된 종류를 지정해도 미매칭만 세고 기존 완성 계통을 깨뜨리지 않는다"""
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    line(m, (0, 0), (3000, 0))
+    unit(m, (3000, 0), "INDOOR")
+    hints = {"units": [{"x": 0, "y": 0, "kind": "OUTDOOR"}, {"x": 0, "y": 0, "kind": "INDOOR"}]}
+    out = cg.build(doc, ROLES, {"topologyHints": hints})
+    assert out["stats"]["unmatchedUnitHints"] == 2
+    assert out["stats"]["trees"] == 1
+    assert "holdReason" not in out["systems"][0]["graph"]
+
+
+def test_isolated_outdoor_identified_by_layer_name_appears_and_links():
+    """확장 데이터나 표기가 없어도 ODU 레이어명으로 식별된 고립 실외기가 조회에 나오고 연결된다"""
+    doc = blank()
+    doc.layers.add("ODU")
+    roles = {**ROLES, "ODU": "UNIT_LABEL"}
+    m = doc.modelspace()
+    m.add_blockref("UNITB", (0, 0), dxfattribs={"layer": "ODU"})
+    line(m, (4000, 0), (7000, 0))
+    unit(m, (7000, 0), "INDOOR")
+    before = cg.build(doc, roles, {})
+    assert before["stats"]["outdoorUnits"] == 1
+    assert any(s["graph"]["candidates"] and s["graph"]["candidates"][0]["kind"] == "OUTDOOR" for s in before["systems"])
+    after = cg.build(doc, roles, {"topologyHints": {"links": [{"from": [4000, 0], "to": [0, 0], "floors": 0}]}})
+    assert after["stats"]["unmatchedLinkHints"] == 0 and after["stats"]["trees"] == 1
+
+
+def test_link_hints_match_pit_open_terminal_far_from_insertion():
+    doc = blank()
+    m = doc.modelspace()
+    pit_blk = doc.blocks.new("PIT_WIDE")
+    pit_blk.add_lwpolyline([(-600, -100), (600, -100), (600, 100), (-600, 100)], close=True)
+    pit = m.add_blockref("PIT_WIDE", (0, 0), dxfattribs={"layer": "BRANCH"})
+    xdata(pit, PIT_ID="P1")
+    line(m, (600, 0), (3600, 0))
+    unit(m, (3600, 0), "INDOOR")
+    unit(m, (10000, 0), "OUTDOOR")
+    line(m, (10000, 0), (8000, 0))
+
+    before = cg.build(doc, ROLES, {})
+    opens = [t for s in before["systems"] for t in s["graph"]["terminals"] if t["kind"] == "OPEN"]
+    pit_open = next(t for t in opens if abs(t["x"] - 600) < 1)
+    odu_open = next(t for t in opens if abs(t["x"] - 8000) < 1)
+
+    after = cg.build(doc, ROLES, {
+        "topologyHints": {"links": [{"from": [odu_open["x"], odu_open["y"]], "to": [pit_open["x"], pit_open["y"]], "floors": 2}]},
+        "floorHeightM": 3,
+    })
+    assert after["stats"]["unmatchedLinkHints"] == 0
+    assert after["stats"]["trees"] == 1
+    seg = after["systems"][0]["graph"]["segments"][0]
+    assert seg["lengthM"] == 11
+    assert seg["heightDiffM"] == 6
+
+
+def test_unit_hints_match_exact_candidate_inside_overlapping_unit_boxes():
+    doc = blank()
+    m = doc.modelspace()
+    # UNITB 외곽 반지름은 50mm이므로 (0, 0)과 (30, 0)의 상자가 서로 겹친다
+    unit(m, (0, 0), kind=None)
+    unit(m, (30, 0), kind=None)
+    line(m, (0, 0), (0, 2000))
+    unit(m, (0, 2000), "INDOOR")
+    line(m, (30, 0), (30, -2000))
+    unit(m, (30, -2000), "INDOOR")
+
+    before = cg.build(doc, ROLES, {})
+    cands = [c for s in before["systems"] for c in s["graph"]["candidates"] if c["kind"] == "UNIT"]
+    second = next(c for c in cands if abs(c["x"] - 30) < 1 and abs(c["y"]) < 1)
+
+    after = cg.build(doc, ROLES, {
+        "topologyHints": {"units": [{"x": second["x"], "y": second["y"], "kind": "OUTDOOR"}]},
+    })
+    assert after["stats"]["unmatchedUnitHints"] == 0
+    assert after["stats"]["trees"] == 1
+    out_kinds = {(round(c["x"]), round(c["y"])): c["kind"]
+                 for s in after["systems"] for c in s["graph"]["candidates"]}
+    assert out_kinds[(30, 0)] == "OUTDOOR"
+    assert out_kinds[(0, 0)] == "UNIT"
+
+    # 겹치는 상자 안의 애매한 중간 좌표는 여전히 미매칭으로 거부한다
+    ambiguous = cg.build(doc, ROLES, {
+        "topologyHints": {"units": [{"x": 15, "y": 0, "kind": "OUTDOOR"}]},
+    })
+    assert ambiguous["stats"]["unmatchedUnitHints"] == 1
+    assert ambiguous["stats"]["trees"] == 0
