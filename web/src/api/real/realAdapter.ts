@@ -138,16 +138,9 @@ export class RealApiAdapter implements ApiAdapter {
   async getExport(exportId: string, signal?: AbortSignal): Promise<ExportJob> {
     return fromExportView(await http<components['schemas']['ExportView']>('GET', `/api/exports/${exportId}`, undefined, signal));
   }
-  /** A07A: 계약에 없음(시연 뒤). 검증자 화면은 W4까지 목 전용 */
-  async listVerifierExports(): Promise<ExportJob[]> {
-    return notInContract('검증 대상 출력 목록');
-  }
-  /** A08A: 시연 뒤 */
-  async requestEvidenceUpload(_exportId: string, _fileName: string): Promise<UploadTicket> {
-    return notInContract('검증 근거 파일 업로드');
-  }
+  /** A08. 응답은 latsCheckId뿐 */
   submitLatsCheck(exportId: string, body: LatsCheckBody) {
-    return http<ExportJob>('POST', `/api/exports/${exportId}/lats-checks`, body);
+    return http<components['schemas']['LatsCheckCreated']>('POST', `/api/exports/${exportId}/lats-checks`, body);
   }
   /** A09: 시연 뒤. 실제 API 모드에서는 아무것도 보내지 않는다 */
   async sendEvent(_event: AppEvent) {

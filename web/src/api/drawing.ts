@@ -38,10 +38,4 @@ export const drawingApi = {
   analysis(id: string, signal: AbortSignal) {
     return http<Schema['AnalysisView']>('GET', `/api/analyses/${id}`, undefined, signal);
   },
-  requestShd(id: string, body: Schema['ShdExportRequest']) {
-    return http<Schema['ExportAccepted']>('POST', `/api/analyses/${id}/exports`, body);
-  },
-  exportJob(id: string, signal: AbortSignal) {
-    return http<Schema['ExportView']>('GET', `/api/exports/${id}`, undefined, signal);
-  },
 };

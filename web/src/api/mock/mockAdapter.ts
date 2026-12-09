@@ -8,6 +8,7 @@ import {
   type UploadTicket, type AnalysisScope, type Topology, type TopologyHints, type ValueItem, type CatalogModel, type ReviewSaved,
 } from '../contracts';
 import { fromExportView } from '../real/exportMapping';
+import type { components } from '../generated/openapi';
 import { BIG_DRAWING, buildPlan, SAMPLE_DRAWING } from './data';
 import { brokenTopology, completeTopology } from './topology';
 import { defaultValues, MOCK_MODELS, secondSystem, unitItem } from './reviewValues';
@@ -59,7 +60,7 @@ interface StoredAnalysis {
   valuesConfirmed?: boolean;
   reviewVersion: number;
 }
-interface StoredExport extends Omit<ExportJob, 'state' | 'sha256'> { startedAt: number; sha: string }
+interface StoredExport extends Omit<ExportJob, 'state' | 'sha256'> { startedAt: number; sha: string; checks?: components['schemas']['LatsCheckView'][] }
 interface DB {
   v: 3;
   projects: Record<string, Project>;
@@ -83,6 +84,11 @@ function mockAccount() {
 /** 실제 API의 400 VALIDATION_FAILED와 같은 모양 (errors[0].field) */
 function fieldError(field: string, message: string) {
   return new ApiError(400, 'VALIDATION_FAILED', '입력한 내용을 확인해 주세요.', { errors: [{ field, message }] });
+}
+/** 서버 422 items의 targetKey 모양. 실내기는 번호가 붙고(OAC-5-1:idu-1) 실외기는 계통에 하나라 번호가 없다(ODU-1:odu) */
+function unitKey(v: ValueItem) {
+  if ((v.original as { elementKind?: string }).elementKind === 'OUTDOOR_UNIT') return `${v.systemKey ?? ''}:odu`;
+  return `${v.systemKey ?? ''}:idu-${/\d+/.exec(v.elementId ?? '')?.[0] ?? '1'}`;
 }
 function requireVerifier() {
   if (mockAccount().role !== 'VERIFIER') throw new ApiError(403, 'FORBIDDEN', '검증 담당자만 사용할 수 있습니다.');
@@ -515,6 +521,16 @@ export class MockApiAdapter implements ApiAdapter {
       .filter((i) => i.systemId === body.systemKey && i.shdRequired && i.status !== 'CONFIRMED')
       .map((i) => ({ itemId: i.itemId, status: i.status, reason: i.holdReason || '확인 필요' })));
     if (missing.length) throw new ApiError(422, 'SHD_REQUIRED_UNCONFIRMED', `미확정 필수 항목 ${missing.length}개`, { missing });
+    // 실제 서버처럼 확정한 장비 모델이 목록(A17)에 없거나 종류가 다르면 422 SHD_MODEL_UNSUPPORTED
+    const unsupported = (a.valueItems ?? []).filter((v) => {
+      if (v.valueType !== 'EQUIPMENT' || v.status !== 'CONFIRMED') return false;
+      const val = (v.adopted ?? v.original) as { model?: string | null; elementKind?: string } | null;
+      const hit = MOCK_MODELS.find((m) => m.model === val?.model);
+      return !hit || (!!hit.kind && !!val?.elementKind && hit.kind !== val.elementKind);
+    });
+    if (unsupported.length) throw new ApiError(422, 'SHD_MODEL_UNSUPPORTED', 'LATS에서 고를 수 없는 장비 모델이 있습니다. 모델 목록에서 다시 골라 확정하세요.', {
+      missing: unsupported.map((v) => ({ itemId: v.itemId, status: v.status, reason: '', targetKey: unitKey(v) })),
+    });
     const dupe = db.requests[body.requestId];
     if (dupe) return { exportId: dupe };
     const id = newId('ex');
@@ -532,33 +548,37 @@ export class MockApiAdapter implements ApiAdapter {
     if (!e) throw new ApiError(404, 'NOT_FOUND', '출력을 찾을 수 없습니다.');
     const el = Date.now() - e.startedAt;
     const state = el < 900 ? 'QUEUED' : el < EXPORT_READY_MS ? 'RUNNING' : 'READY';
-    // 서버와 같은 모양(ExportView, 검증 기록은 latsChecks 목록)으로 만들어 실제 모드와 같은 변환을 거친다
+    // 서버와 같은 모양(ExportView, 검증 기록은 latsChecks 목록 · 최근 것이 앞)으로 만들어 실제 모드와 같은 변환을 거친다
     return {
       ...fromExportView({
         exportId: e.exportId, analysisId: e.analysisId, systemKey: e.systemId, format: e.format as Parameters<typeof fromExportView>[0]['format'], reviewVersion: e.reviewVersion,
-        targetVersion: e.targetVersion, state, sha256: state === 'READY' ? e.sha : null, downloadUrl: e.downloadUrl, createdAt: e.createdAt, latsChecks: [],
+        targetVersion: e.targetVersion, state, sha256: state === 'READY' ? e.sha : null, downloadUrl: e.downloadUrl, createdAt: e.createdAt, latsChecks: e.checks ?? [],
       }),
       isDemo: true,
     };
   }
-  async listVerifierExports() {
+  /** A08. 실제 서버처럼 READY이고 같은 SHA-256인 출력에만 등록하고, 응답은 latsCheckId뿐이다. 기록은 맨 앞(가장 최근)에 쌓는다 */
+  async submitLatsCheck(exportId: string, body: LatsCheckBody): Promise<{ latsCheckId: string }> {
     await latency();
     requireVerifier();
-    const ids = Object.keys(load().exports);
-    return Promise.all(ids.map((id) => this.getExport(id)));
-  }
-  async requestEvidenceUpload(exportId: string, fileName: string) {
-    await latency();
-    requireVerifier();
-    return {
-      objectKey: `mock/evidence/${exportId}/${fileName}`, method: 'PUT' as const, uploadUrl: 'mock://s3',
-      headers: { 'Content-Type': contentTypeFor(fileName) }, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
-    };
-  }
-  async submitLatsCheck(_exportId: string, _body: LatsCheckBody): Promise<ExportJob> {
-    await latency();
-    requireVerifier();
-    throw new ApiError(422, 'MOCK_NO_LATS_RECORD', 'Mock 모드에서는 Windows LATS 실물 시험 기록을 등록하지 않습니다. PASS · FAIL은 서버에 등록된 기록이 있을 때만 표시됩니다.');
+    const db = load();
+    const e = db.exports[exportId];
+    if (!e) throw new ApiError(404, 'NOT_FOUND', '출력을 찾을 수 없습니다.');
+    if (Date.now() - e.startedAt < EXPORT_READY_MS || body.sha256 !== e.sha)
+      throw new ApiError(409, 'EXPORT_NOT_CHECKABLE', '준비가 끝났고 SHA-256이 같은 출력에만 검증 기록을 등록할 수 있습니다.');
+    // 서버(LatsCheckRepository)와 같은 검사: PASS는 네 단계가 모두 PASS, FAIL은 FAIL인 단계가 있을 때만
+    const steps = Object.values(body.checks).map((c) => c.result);
+    if (body.result === 'PASS' && !steps.every((r) => r === 'PASS')) throw fieldError('result', '네 단계가 모두 통과해야 PASS로 기록할 수 있습니다.');
+    if (body.result === 'FAIL' && !steps.includes('FAIL')) throw fieldError('result', '실패한 단계가 있어야 FAIL로 기록할 수 있습니다.');
+    if (body.checks.systemCheck.result === 'FAIL' && !body.checks.systemCheck.note?.trim()) throw fieldError('checks.systemCheck.note', 'System Check가 실패면 원인을 적어야 합니다.');
+    const latsCheckId = newId('lc');
+    const me = mockAccount();
+    e.checks = [{
+      latsCheckId, appVersion: body.appVersion, sha256: body.sha256, result: body.result, checks: { ...body.checks, extra: {} },
+      checkedAt: new Date().toISOString(), checkedBy: { userId: me.userId, displayName: me.displayName } as never, evidenceKey: null,
+    }, ...(e.checks ?? [])];
+    save(db);
+    return { latsCheckId };
   }
   async sendEvent(event: AppEvent) {
     const log = safeStorage<AppEvent[]>('letslats-mock-events', []);

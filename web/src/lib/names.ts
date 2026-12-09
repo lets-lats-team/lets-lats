@@ -42,3 +42,20 @@ export function equipmentModel(a: Analysis, n: PlanNode): string {
 /** 지금 불러온 분석에서 확정한 항목 수(구간 · 값 항목). 새 분석을 만들면 이어지지 않는다 */
 export const confirmedCount = (a: Analysis | null | undefined) =>
   (a?.reviewItems.filter((i) => i.status === 'CONFIRMED').length ?? 0) + (a?.valueItems?.filter((v) => v.status === 'CONFIRMED').length ?? 0);
+
+const VALUE_SUFFIX: Record<string, string> = { length: '길이', height: '고저차', diameter: '관경', model: '모델' };
+
+/**
+ * 서버 오류(422 items)의 targetKey를 화면 이름으로 바꾼다. 긴 itemId 대신 쓴다.
+ *  OAC-5-1:idu-1 → 실내기 1, ODU-1:odu → 실외기(서버의 실외기 키에는 번호가 없다), ODU-1:unit → 도면 단위,
+ *  OAC-5-1:seg-12:length → 구간 12 길이
+ */
+export function targetName(targetKey: string | null | undefined): string | null {
+  if (!targetKey) return null;
+  const [, el = targetKey, suffix] = targetKey.split(':');
+  const unit = /^(idu|odu)(?:-(\d+))?$/i.exec(el);
+  const name = unit ? `${unit[1].toLowerCase() === 'idu' ? '실내기' : '실외기'}${unit[2] ? ` ${unit[2]}` : ''}`
+    : el.toLowerCase() === 'unit' ? '도면 단위'
+    : elementName(el, el);
+  return suffix && VALUE_SUFFIX[suffix] ? `${name} ${VALUE_SUFFIX[suffix]}` : name;
+}

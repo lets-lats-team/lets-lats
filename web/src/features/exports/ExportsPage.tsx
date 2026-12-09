@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
-import { ApiError, type ExportFormat, type MissingRequiredItem } from '../../api/contracts';
+import { ApiError, LATS_STEPS, type CheckStep, type CheckStepResult, type ExportFormat, type LatsStep, type MissingRequiredItem } from '../../api/contracts';
 import { Badge, Info, Modal } from '../../components/ui';
 import { BusyLabel, Loading } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
-import { useExportJob } from '../../hooks/queries';
+import { qk, useExportJob } from '../../hooks/queries';
 import { go } from '../../lib/router';
 import { newRequestId, safeStorage } from '../../lib/util';
 import { useUi } from '../../store/uiStore';
@@ -15,7 +15,8 @@ import { useReviewReady } from '../review/ReviewPage';
 import { DeleteProjectData } from '../projects/DeleteProjectData';
 import { SystemSelect } from '../review/SystemSelect';
 import { currentSystem, shdBlockers } from '../../lib/system';
-import { nameOfId } from '../../lib/names';
+import { nameOfId, targetName } from '../../lib/names';
+import { latsCheckBody, overallResult, RESULT_UNDECIDED } from '../../lib/latsCheck';
 
 /** 실제 서버에는 SHD만 보낸다(시연). SHDX는 Mock에서만 고를 수 있다 */
 const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['SHDX', api.mode === 'mock' ? 'P0 · 실물 확인 전' : '준비 중', api.mode === 'mock'], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
@@ -30,10 +31,15 @@ export function ExportsPage() {
   const [tv, setTv] = useState('1.9.14.0');
   const [exportId, setExportId] = useState<string | null>(() => (projectId ? lastExport.get()[projectId] ?? null : null));
   const [missing422, setMissing422] = useState<MissingRequiredItem[] | null>(null);
+  /** 422 SHD_MODEL_UNSUPPORTED: 서버 detail을 제목으로, 다시 골라야 하는 장비 항목 */
+  const [model422, setModel422] = useState<{ title: string; items: MissingRequiredItem[] } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [verOpen, setVerOpen] = useState<string | null>(null);
+  const [verOpen, setVerOpen] = useState(false);
+  /** 등록 창을 열 때마다 늘려 창을 새로 만든다(앞에서 고른 결과 · 실패 원인을 남기지 않는다) */
+  const [verKey, setVerKey] = useState(0);
+  /** VERIFIER가 직접 넣는 출력 ID(검증 대상 목록 A07A는 서버에 없다) */
+  const [openId, setOpenId] = useState('');
   const job = useExportJob(exportId);
-  const verifierList = useQuery({ queryKey: ['verifier-exports'], queryFn: () => api.listVerifierExports(), enabled: role === 'VERIFIER' });
 
   // 마지막 단계라 검토가 끝나지 않았어도 도면 관련 데이터는 지울 수 있다.
   // 불러오는 중 화면과 출력 화면에서 같은 key를 써서, 분석을 다 불러와도 열린 확인 창이 닫히지 않게 한다
@@ -42,7 +48,47 @@ export function ExportsPage() {
     ? <DeleteProjectData key="delete-zone" projectId={projectId} projectName={project.data.name} onDeleted={forget} />
     : null;
 
-  if (block || !a) return <section className="view"><Guide view="exports" />{block}{deleteZone}</section>;
+  const e = job.data;
+  const openExport = () => {
+    const id = openId.trim();
+    if (id) setExportId(id);
+  };
+  // 검증 담당자는 다른 사람의 작업을 열 수 없다(403). 작업이나 분석이 없어도 출력 ID로 출력을 열어 검증 기록을 등록한다
+  const latsCard = (
+    <div className="card pad20">
+      <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={e?.latsCheck?.status ?? 'UNVERIFIED'} /></div>
+      <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · SHDX 지원과 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
+      <div className="vstep">
+        {LATS_STEPS.map((k) => <div key={k}><b>{STEP_LABEL[k]}</b>{fmtStep(e?.latsCheck?.steps?.[k])}</div>)}
+      </div>
+      {role === 'VERIFIER' ? (
+        <div className="verbox">
+          <b className="fs13">VERIFIER · 출력 열기 (A07)</b>
+          <div className="row">
+            <input type="text" aria-label="출력 ID" placeholder="검증할 출력 ID" value={openId} style={{ flex: 1 }}
+              onChange={(ev) => setOpenId(ev.target.value)} onKeyDown={(ev) => { if (ev.key === 'Enter') openExport(); }} />
+            <button className="btn b-ghost sm" disabled={!openId.trim()} onClick={openExport}>열기</button>
+          </div>
+          {e && <div className="row fs13"><span className="num" style={{ flex: 1 }}>{e.exportId} · {e.format} · v{e.reviewVersion}</span><Badge s={e.state} />
+            <button className="btn b-ghost sm" style={{ minHeight: 30 }} disabled={e.state !== 'READY' || !e.sha256} onClick={() => { setVerKey((n) => n + 1); setVerOpen(true); }}>결과 등록</button></div>}
+          {job.error && <div className="mut12">{(job.error as Error).message}</div>}
+        </div>
+      ) : <div className="mut12" style={{ marginTop: 12 }}>검증 등록은 VERIFIER 전용입니다.</div>}
+    </div>
+  );
+  const verifyModal = <VerifyModal key={verKey} exportId={verOpen && e ? e.exportId : null} sha={e?.sha256 ?? ''} onClose={() => setVerOpen(false)} />;
+
+  if (block || !a) {
+    return (
+      <section className="view">
+        <Guide view="exports" />
+        {block}
+        {role === 'VERIFIER' && <div style={{ marginTop: 14 }}>{latsCard}</div>}
+        {deleteZone}
+        {role === 'VERIFIER' && verifyModal}
+      </section>
+    );
+  }
 
   // 고른 계통(계통 · 도면에서 고른 것과 같다). 확정하지 않은 SHD 필수는 구간 행과 값 항목(장비 · 고저차 · 단위 …) 모두
   const sys = currentSystem(a);
@@ -52,7 +98,6 @@ export function ExportsPage() {
     ...(a.valueItems ?? []).filter((v) => v.shdRequired && v.status !== 'CONFIRMED'),
   ];
   const blockers = shdBlockers(a);
-  const e = job.data;
   const running = !!e && ['QUEUED', 'RUNNING'].includes(e.state);
 
   const gen = async () => {
@@ -60,13 +105,16 @@ export function ExportsPage() {
     if (!sys) return notify('출력할 계통이 없습니다.');
     setBusy(true);
     setMissing422(null);
+    setModel422(null);
     try {
       const r = await api.createExport(a.analysisId, { systemKey: sys.systemId, reviewVersion: a.reviewVersion, format: fmt, targetVersion: tv.trim(), requestId: newRequestId() });
       setExportId(r.exportId);
       lastExport.set({ ...lastExport.get(), [projectId!]: r.exportId });
       void api.sendEvent({ name: 'export_requested', projectId: projectId!, analysisId: a.analysisId, at: new Date().toISOString(), props: { format: fmt } });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 422 && err.details?.missing) setMissing422(err.details.missing);
+      // 422는 code로 나눈다: 미확정 필수 항목 · 목록에 없는(종류가 다른) 장비 모델
+      if (err instanceof ApiError && err.status === 422 && err.code === 'SHD_MODEL_UNSUPPORTED') setModel422({ title: err.message, items: err.details?.missing ?? [] });
+      else if (err instanceof ApiError && err.status === 422 && err.details?.missing) setMissing422(err.details.missing);
       else notify((err as Error).message);
     } finally {
       setBusy(false);
@@ -78,6 +126,7 @@ export function ExportsPage() {
     go('review', projectId);
   };
 
+  const label = (m: MissingRequiredItem) => targetName(m.targetKey) ?? nameOfId(a, m.itemId);
   const list = missing422 ?? (fmt === 'SHD' || fmt === 'SHDX' ? missing.map((i) => ({ itemId: i.itemId, status: i.status, reason: i.holdReason || '확인 필요' })) : []);
 
   return (
@@ -86,7 +135,7 @@ export function ExportsPage() {
       <div className="vh">
         <div>
           <h1>산출물 · LATS 실물 검증</h1>
-          <p>UI-04 · A06 → A07 폴링 · A07A / A08A / A08 (VERIFIER)</p>
+          <p>UI-04 · A06 → A07 폴링 · A08 (VERIFIER)</p>
         </div>
         <span className="sp" />
         <span className="mut13">{role === 'VERIFIER' ? '검증 담당' : '일반 사용자'}</span>
@@ -110,14 +159,23 @@ export function ExportsPage() {
               <div className="stack4">
                 {list.map((m) => (
                   <div key={m.itemId} className="row fs13">
-                    <b className="num">{nameOfId(a, m.itemId)}</b><Badge s={m.status} /><span className="mut13" style={{ flex: 1 }}>{m.reason}</span>
+                    <b className="num">{label(m)}</b><Badge s={m.status} /><span className="mut13" style={{ flex: 1 }}>{m.reason}</span>
                     <button className="btn b-ghost sm" style={{ minHeight: 30 }} onClick={() => goItem(m.itemId)}>{valueIds.has(m.itemId) ? 'SHD 값 확인으로' : '구간으로 이동'}</button>
                   </div>
                 ))}
               </div>
             </div>
-          ) : (
+          ) : model422 ? null : (
             <Info kind="ok" style={{ margin: 0 }}>shd_required 항목이 모두 확정되었습니다. 출력할 수 있어요.</Info>
+          )}
+          {model422 && (
+            <div className="info err" role="alert" style={{ margin: 0, display: 'block' }}>
+              <div className="row" style={{ marginBottom: 8 }}><Icon name="i-alert" /><b>{model422.title}</b></div>
+              <div className="stack4">
+                {model422.items.map((m) => <div key={m.itemId} className="row fs13"><b className="num" style={{ flex: 1 }}>{label(m)}</b></div>)}
+              </div>
+              <button className="btn b-sec sm" style={{ marginTop: 10 }} onClick={() => go('values', projectId)}>SHD 값 확인으로</button>
+            </div>
           )}
           <button className="btn b-pri" onClick={gen} disabled={busy || running}>{busy ? <BusyLabel>출력 요청 중</BusyLabel> : running ? <BusyLabel>출력 생성 중</BusyLabel> : '출력 생성 (A06)'}</button>
         </div>
@@ -142,59 +200,49 @@ export function ExportsPage() {
               </>
             ) : <div className="mut13">분석 상태와 출력 상태(QUEUED · RUNNING · READY · FAILED)는 따로 표시됩니다.</div>}
           </div>
-          <div className="card pad20">
-            <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={e?.latsCheck?.status ?? 'UNVERIFIED'} /></div>
-            <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · SHDX 지원과 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
-            <div className="vstep">
-              <div><b>Import CAD</b>{fmtStep(e?.latsCheck?.steps?.importCad)}</div>
-              <div><b>LATS HVAC 저장 · 재열기</b>{fmtStep(e?.latsCheck?.steps?.saveReopen)}</div>
-              <div><b>System Check</b>{fmtStep(e?.latsCheck?.steps?.systemCheck)}</div>
-            </div>
-            {role === 'VERIFIER' ? (
-              <div className="verbox">
-                <b className="fs13">VERIFIER · 검증 대상 (A07A)</b>
-                {verifierList.isLoading ? <Loading label="검증 대상 불러오는 중" timer={false} /> : verifierList.data?.length ? verifierList.data.map((x) => (
-                  <div key={x.exportId} className="row fs13"><span className="num" style={{ flex: 1 }}>{x.exportId} · {x.format} · v{x.reviewVersion}</span><Badge s={x.state} /><button className="btn b-ghost sm" style={{ minHeight: 30 }} disabled={x.state !== 'READY'} onClick={() => setVerOpen(x.exportId)}>결과 등록</button></div>
-                )) : <div className="mut12">검증할 SHD/SHDX 출력이 없습니다.</div>}
-              </div>
-            ) : <div className="mut12" style={{ marginTop: 12 }}>검증 등록은 VERIFIER 전용입니다.</div>}
-          </div>
+          {latsCard}
         </div>
       </div>
       {deleteZone}
-      <VerifyModal exportId={verOpen} sha={verifierList.data?.find((x) => x.exportId === verOpen)?.sha256 ?? ''} onClose={() => setVerOpen(null)} />
+      {verifyModal}
     </section>
   );
 }
 
-const fmtStep = (v: boolean | null | undefined) => (v == null ? '미실행' : v ? '통과' : '실패');
+/** 검증 단계 이름(차례대로) */
+const STEP_LABEL: Record<LatsStep, string> = { shdImport: 'SHD 파일 열기', valueMatch: '값 대조', hvcReopen: '저장 후 다시 열기', systemCheck: 'System Check' };
+const RESULT_LABEL: Record<CheckStepResult, string> = { PASS: '통과', FAIL: '실패', SKIPPED: '하지 않음' };
+const fmtStep = (s: CheckStep | undefined) => (!s ? '미실행' : s.result === 'FAIL' && s.note ? `실패 · ${s.note}` : RESULT_LABEL[s.result]);
 
 function VerifyModal({ exportId, sha, onClose }: { exportId: string | null; sha: string; onClose: () => void }) {
   const notify = useUi((s) => s.notify);
+  const qc = useQueryClient();
   const [app, setApp] = useState('1.9.14.0');
-  const [file, setFile] = useState<File | null>(null);
-  const [steps, setSteps] = useState({ importCad: true, saveReopen: true, systemCheck: true });
+  const [checks, setChecks] = useState<Record<LatsStep, CheckStep>>({
+    shdImport: { result: 'PASS' }, valueMatch: { result: 'PASS' }, hvcReopen: { result: 'PASS' }, systemCheck: { result: 'PASS' },
+  });
   const [err, setErr] = useState<string | null>(null);
-  const [sending, setSending] = useState('');
+  const [sending, setSending] = useState(false);
+  const result = overallResult(checks);
+  const noteMissing = checks.systemCheck.result === 'FAIL' && !checks.systemCheck.note?.trim();
+  /** 실패 없이 하지 않은 단계만 있으면 서버가 받지 않는다(400) */
+  const undecided = result === null;
+  const setStep = (k: LatsStep, v: CheckStep) => setChecks((c) => ({ ...c, [k]: v }));
   const submit = async () => {
-    if (!exportId || sending) return;
+    if (!exportId || sending || undecided) return;
+    if (noteMissing) return setErr('System Check가 실패면 실패 원인을 적어 주세요.');
     setErr(null);
-    setSending(file ? '근거 파일 올리는 중' : '검증 결과 등록 중');
+    setSending(true);
     try {
-      let evidenceKey: string | undefined;
-      if (file) {
-        const t = await api.requestEvidenceUpload(exportId, file.name); // A08A
-        await api.putFile(t, file, () => undefined);
-        evidenceKey = t.objectKey;
-        setSending('검증 결과 등록 중');
-      }
-      await api.submitLatsCheck(exportId, { appVersion: app, sha256: sha, steps, evidenceKey }); // A08
+      await api.submitLatsCheck(exportId, latsCheckBody(app, sha, checks)); // A08
+      // 응답은 latsCheckId뿐이라 출력 상태(A07)를 다시 불러 결과를 보인다
+      await qc.invalidateQueries({ queryKey: qk.export(exportId) });
       notify('검증 결과를 등록했습니다', 'ok');
       onClose();
     } catch (e) {
       setErr((e as Error).message);
     } finally {
-      setSending('');
+      setSending(false);
     }
   };
   return (
@@ -206,15 +254,29 @@ function VerifyModal({ exportId, sha, onClose }: { exportId: string | null; sha:
           <label className="f">앱 버전<input type="text" value={app} onChange={(e) => setApp(e.target.value)} /></label>
           <label className="f">SHA-256<input type="text" value={sha ? sha.slice(0, 16) + '…' : ''} readOnly /></label>
         </div>
-        {(['importCad', 'saveReopen', 'systemCheck'] as const).map((k) => (
-          <label key={k} className="row fs13"><input type="checkbox" checked={steps[k]} onChange={(e) => setSteps({ ...steps, [k]: e.target.checked })} />{{ importCad: 'Import CAD 통과', saveReopen: 'LATS HVAC 저장 · 재열기 통과', systemCheck: 'System Check 통과' }[k]}</label>
+        {LATS_STEPS.map((k) => (
+          <div key={k} className="stack4">
+            <label className="f">{STEP_LABEL[k]}
+              <select aria-label={STEP_LABEL[k]} value={checks[k].result} onChange={(e) => setStep(k, { ...checks[k], result: e.target.value as CheckStepResult })}>
+                <option value="PASS">통과 (PASS)</option>
+                <option value="FAIL">실패 (FAIL)</option>
+                <option value="SKIPPED">하지 않음 (SKIPPED)</option>
+              </select>
+            </label>
+            {checks[k].result === 'FAIL' && (
+              <label className="f">{STEP_LABEL[k]} 실패 원인{k === 'systemCheck' ? ' (필수)' : ''}
+                <input type="text" aria-label={`${STEP_LABEL[k]} 실패 원인`} value={checks[k].note ?? ''} onChange={(e) => setStep(k, { ...checks[k], note: e.target.value })} />
+              </label>
+            )}
+          </div>
         ))}
-        <label className="f">근거 파일<input type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>
+        <div className="row fs13"><b style={{ flex: 1 }}>전체 결과</b>{result ? <Badge s={result} /> : <span className="mut13">정할 수 없음</span>}</div>
+        {undecided && <Info kind="warn" style={{ margin: 0 }}>{RESULT_UNDECIDED}</Info>}
         {err && <Info kind="err" style={{ margin: 0 }}>{err}</Info>}
       </div>
       <div className="mact">
-        <button className="btn b-ghost sm" onClick={onClose} disabled={!!sending}>취소</button>
-        <button className="btn b-pri sm" onClick={submit} disabled={!!sending}>{sending ? <BusyLabel>{sending}</BusyLabel> : '등록 (A08A → A08)'}</button>
+        <button className="btn b-ghost sm" onClick={onClose} disabled={sending}>취소</button>
+        <button className="btn b-pri sm" onClick={submit} disabled={sending || noteMissing || undecided}>{sending ? <BusyLabel>검증 결과 등록 중</BusyLabel> : '등록 (A08)'}</button>
       </div>
     </Modal>
   );
