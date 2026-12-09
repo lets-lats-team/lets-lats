@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -60,6 +61,7 @@ def db(conninfo):
     database = jobs.Db(conninfo)
     with database.conn.transaction():
         database.conn.execute("UPDATE analysis SET state = 'FAILED', lease_until = NULL WHERE state IN ('QUEUED', 'RUNNING')")
+        database.conn.execute("UPDATE export_run SET state = 'FAILED', lease_until = NULL WHERE state IN ('QUEUED', 'RUNNING')")
     yield database
     database.conn.close()
 
@@ -82,13 +84,29 @@ def dxf(tmp_path):
 
 
 class Storage:
-    def __init__(self, source: Path | None = None, error: Exception | None = None):
+    def __init__(self, source: Path | None = None, error: Exception | None = None,
+                 upload_error: Exception | None = None, on_upload=None):
         self.source, self.error = source, error
+        self.upload_error, self.on_upload = upload_error, on_upload
+        self.uploaded: dict[str, bytes] = {}
+        self.upload_calls = 0
 
     def download(self, key, path):
         if self.error is not None:
             raise self.error
         path.write_bytes(self.source.read_bytes())
+
+    def upload(self, key, data):
+        self.upload_calls += 1
+        if self.on_upload is not None:
+            self.on_upload(key, data)
+        if self.upload_error is not None:
+            raise self.upload_error
+        self.uploaded[key] = data
+
+    def delete_prefix(self, prefix: str):
+        for k in [k for k in self.uploaded if k.startswith(prefix)]:
+            del self.uploaded[k]
 
 
 def queued(raw, input_json=None, sha256=None, ai_enabled=False, ext="dxf"):
@@ -375,3 +393,519 @@ def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
     assert stored["location_json"] == {**{k: graph["graph_json"]["nodes"][0][k] for k in ("handle", "layer", "x", "y")}, "unit": "mm"}
     seg1 = next(i for i in items if i["target_key"] == "ODU-1:seg-1:length")
     assert (seg1["shd_required"], seg1["original_json"]["lengthKind"]) == (True, "FIELD_INPUT")
+
+
+# ---------- 출력 큐 (PR 15, DB 설계 2.4와 4장, T13, T16) ----------
+
+def queued_export(raw, snapshot=None, fmt="SHD", target_version="1.9.14.0"):
+    from worker.export import skeleton
+    project, document, analysis, system, export_id = (uuid.uuid4() for _ in range(5))
+    snap = skeleton.SNAPSHOT if snapshot is None else snapshot
+    raw.execute("INSERT INTO project (id, owner_id, name) VALUES (%s, %s, '출력 큐 시험')", (project, SEED_USER))
+    raw.execute("""INSERT INTO document (id, project_id, role, object_key, file_name, file_size, request_id, request_hash)
+                   VALUES (%s, %s, 'DRAWING', %s, 'a.dxf', 10, %s, 'h')""",
+                (document, project, f"projects/{project}/uploads/{document}.dxf", uuid.uuid4()))
+    raw.execute("""INSERT INTO analysis (id, project_id, drawing_id, input_json, request_id, request_hash, state)
+                   VALUES (%s, %s, %s, '{}', %s, 'h', 'REVIEW')""",
+                (analysis, project, document, uuid.uuid4()))
+    raw.execute("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (%s, %s, 'ODU-1', '{}')",
+                (system, analysis))
+    raw.execute("""INSERT INTO export_run (id, analysis_id, system_graph_id, review_version, request_id, request_hash,
+                                           format, state, snapshot_json, target_version)
+                   VALUES (%s, %s, %s, 1, %s, 'h', %s, 'QUEUED', %s, %s)""",
+                (export_id, analysis, system, uuid.uuid4(), fmt, json.dumps(snap, ensure_ascii=False), target_version))
+    return export_id, project, analysis
+
+
+def export_row(raw, export_id):
+    return raw.execute("""SELECT state, error_code, attempt_no, lease_until, lease_until - now() AS lease_left,
+                                 object_key, checksum_sha256, module_version, started_at, finished_at
+                          FROM export_run WHERE id = %s""", (export_id,)).fetchone()
+
+
+def expire_export_lease(raw, export_id):
+    raw.execute("UPDATE export_run SET lease_until = now() WHERE id = %s", (export_id,))
+
+
+def test_export_claim_sets_running_attempt_and_lease(db, raw):
+    export_id, _, _ = queued_export(raw)
+    job = db.claim_export()
+    assert (job["id"], job["attempt"], job["format"], job["target_version"]) == (export_id, 1, "SHD", "1.9.14.0")
+    assert isinstance(job["snapshot_json"], dict)
+    r = export_row(raw, export_id)
+    assert (r["state"], r["attempt_no"]) == ("RUNNING", 1)
+    assert r["started_at"] is not None
+    assert 590 <= r["lease_left"].total_seconds() <= 600
+
+
+def test_export_second_claimer_skips_row_locked_by_first(db, raw, conninfo):
+    """T16: 두 연결이 같은 출력을 함께 잡지 못한다"""
+    queued_export(raw)
+    other = jobs.Db(conninfo)
+    try:
+        with other.conn.transaction():
+            other.conn.execute("SET lock_timeout = '1s'")
+        with db.conn.transaction():
+            first = db.conn.execute(jobs.Db.CLAIM_EXPORT).fetchone()
+            assert first is not None
+            started = time.monotonic()
+            assert other.claim_export() is None
+            assert time.monotonic() - started < 2
+        assert other.claim_export() is None
+    finally:
+        other.conn.close()
+
+
+def test_export_expired_lease_is_reclaimed_up_to_third_attempt(db, raw):
+    export_id, _, _ = queued_export(raw)
+    assert db.claim_export()["attempt"] == 1
+    assert db.claim_export() is None
+    expire_export_lease(raw, export_id)
+    assert db.claim_export()["attempt"] == 2
+    raw.execute("UPDATE export_run SET attempt_no = 3, lease_until = now() WHERE id = %s", (export_id,))
+    assert db.claim_export() is None
+
+
+def test_export_running_row_without_lease_is_recovered_or_expired(db, raw):
+    """PR 15 전 워커가 잡다 멈춘 행(lease 없음)도 구버전 종료 뒤 복구 또는 정리된다"""
+    recover_id, _, _ = queued_export(raw)
+    raw.execute("UPDATE export_run SET state = 'RUNNING', attempt_no = 1, lease_until = NULL WHERE id = %s", (recover_id,))
+    assert db.claim_export()["attempt"] == 2
+
+    exhausted_id, _, _ = queued_export(raw)
+    raw.execute("UPDATE export_run SET state = 'RUNNING', attempt_no = 3, lease_until = NULL WHERE id = %s", (exhausted_id,))
+    db.expire_exports()
+    r = export_row(raw, exhausted_id)
+    assert (r["state"], r["error_code"], r["lease_until"]) == ("FAILED", "RETRY_EXHAUSTED", None)
+    assert r["finished_at"] is not None
+
+
+def test_export_stale_run_and_short_lease_write_nothing(db, raw):
+    """T16: 오래된 실행은 업로드도 DB 갱신도 못 하고, 남은 lease가 1분 이하인 실행도 업로드를 거부한다"""
+    export_id, _, _ = queued_export(raw)
+    old = db.claim_export()
+    expire_export_lease(raw, export_id)
+    new = db.claim_export()
+    assert (old["attempt"], new["attempt"]) == (1, 2)
+    before = export_row(raw, export_id)
+
+    uploads = []
+    assert db.finish_export(export_id, 1, f"exports/{export_id}/attempt-1.shd", "ab" * 32, jobs.MODULE_VERSION,
+                            lambda: uploads.append(1)) is False
+    assert uploads == []
+    assert db.fail_export(export_id, 1, "SHD_READBACK_MISMATCH") is False
+    assert db.release_export(export_id, 1, "WORKER_ERROR") is False
+    after = export_row(raw, export_id)
+    assert {**after, "lease_left": None} == {**before, "lease_left": None}
+
+    storage = Storage()
+    jobs.handle_export(db, storage, new)
+    r = export_row(raw, export_id)
+    expected_key = f"exports/{export_id}/attempt-2.shd"
+    assert (r["state"], r["attempt_no"], r["lease_until"], r["error_code"]) == ("READY", 2, None, None)
+    assert (r["object_key"], r["module_version"]) == (expected_key, "shd-s8 1")
+    assert r["checksum_sha256"] == jobs.hashlib.sha256(storage.uploaded[expected_key]).hexdigest()
+
+    # 실행 2가 READY로 끝낸 뒤 실행 1이 늦게 handle_export를 돌려도 S3 업로드 0건, DB 그대로
+    jobs.handle_export(db, storage, old)
+    assert list(storage.uploaded) == [expected_key]
+    assert export_row(raw, export_id)["object_key"] == expected_key
+    assert export_row(raw, export_id)["checksum_sha256"] == r["checksum_sha256"]
+
+    # 남은 lease가 1분 이하(30초)이면 finish_export가 업로드 콜백을 부르지 않고 False
+    tight_id, _, _ = queued_export(raw)
+    tight = db.claim_export()
+    raw.execute("UPDATE export_run SET lease_until = now() + interval '30 seconds' WHERE id = %s", (tight_id,))
+    tight_storage = Storage()
+    jobs.handle_export(db, tight_storage, tight)
+    assert tight_storage.upload_calls == 0
+    assert export_row(raw, tight_id)["state"] == "RUNNING"
+
+
+def test_export_stale_worker_after_project_delete_uploads_nothing(db, raw):
+    """A16 삭제 뒤 오래된 워커가 재개돼도 S3에 좀비 파일을 만들지 않는다"""
+    export_id, project_id, _ = queued_export(raw)
+    old = db.claim_export()
+    expire_export_lease(raw, export_id)
+    new = db.claim_export()
+
+    storage = Storage()
+    jobs.handle_export(db, storage, new)
+    prefix = f"exports/{export_id}"
+    assert [k for k in storage.uploaded if k.startswith(prefix)] == [f"{prefix}/attempt-2.shd"]
+
+    # A16 삭제(행 삭제 + S3 exports/{id} 접두어 삭제)
+    raw.execute("DELETE FROM export_run WHERE id = %s", (export_id,))
+    raw.execute("DELETE FROM system_graph WHERE analysis_id IN (SELECT id FROM analysis WHERE project_id = %s)", (project_id,))
+    raw.execute("DELETE FROM analysis WHERE project_id = %s", (project_id,))
+    raw.execute("DELETE FROM document WHERE project_id = %s", (project_id,))
+    raw.execute("DELETE FROM project WHERE id = %s", (project_id,))
+    storage.delete_prefix(prefix)
+    assert [k for k in storage.uploaded if k.startswith(prefix)] == []
+
+    before_calls = storage.upload_calls
+    jobs.handle_export(db, storage, old)
+    assert storage.upload_calls == before_calls
+    assert [k for k in storage.uploaded if k.startswith(prefix)] == []
+
+
+def test_export_finish_holds_for_update_lock_during_upload_and_checks_clock_timestamp(db, raw, conninfo):
+    """실제 업로드 동안 FOR UPDATE 잠금이 유지되고 A16 성공/실패/DB 단절과 잠금 대기 1분 경계가 설계대로 동작한다"""
+    # 1) 업로드 성공 분기: 업로드 중 NOWAIT 실패, SKIP LOCKED 즉시 None, A16은 대기 후 READY 보고 삭제
+    export_id, _, _ = queued_export(raw)
+    job = db.claim_export()
+    entered, proceed = threading.Event(), threading.Event()
+    storage = Storage(on_upload=lambda k, d: (entered.set(), proceed.wait(timeout=10)))
+    worker_thread = threading.Thread(target=jobs.handle_export, args=(db, storage, job))
+    worker_thread.start()
+    assert entered.wait(timeout=5)
+
+    a16_result = {}
+    a16_started = threading.Event()
+
+    def run_a16():
+        with psycopg.connect(conninfo, row_factory=dict_row) as c:
+            with c.transaction():
+                a16_started.set()
+                c.execute("SELECT id FROM export_run WHERE id = %s FOR UPDATE", (export_id,)).fetchone()
+                busy = c.execute("SELECT EXISTS (SELECT 1 FROM export_run WHERE id = %s AND state IN ('QUEUED', 'RUNNING')) AS b",
+                                 (export_id,)).fetchone()["b"]
+                a16_result["busy"] = busy
+                if not busy:
+                    c.execute("DELETE FROM export_run WHERE id = %s", (export_id,))
+                    a16_result["deleted"] = True
+
+    with psycopg.connect(conninfo, autocommit=True, row_factory=dict_row) as probe:
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            probe.execute("SELECT id FROM export_run WHERE id = %s FOR UPDATE NOWAIT", (export_id,))
+        t0 = time.monotonic()
+        assert probe.execute("SELECT id FROM export_run WHERE id = %s FOR UPDATE SKIP LOCKED", (export_id,)).fetchone() is None
+        assert time.monotonic() - t0 < 2
+
+    a16_thread = threading.Thread(target=run_a16)
+    a16_thread.start()
+    assert a16_started.wait(timeout=5)
+    a16_thread.join(timeout=0.3)
+    assert a16_thread.is_alive()                         # 업로드가 끝날 때까지 A16이 행 잠금에서 대기한다
+    proceed.set()
+    worker_thread.join(timeout=5)
+    a16_thread.join(timeout=5)
+    assert a16_result == {"busy": False, "deleted": True}
+
+    # 2) 업로드 실패 분기: 예외 시 잠금이 롤백되고 RUNNING 유지 → A16 진행 중 검사 참(409)
+    fail_id, _, _ = queued_export(raw)
+    fail_job = db.claim_export()
+    entered2, proceed2 = threading.Event(), threading.Event()
+    fail_storage = Storage(upload_error=OSError("S3 일시 오류"),
+                           on_upload=lambda k, d: (entered2.set(), proceed2.wait(timeout=10)))
+    err_holder = []
+
+    def run_fail():
+        try:
+            jobs.handle_export(db, fail_storage, fail_job)
+        except Exception as exc:  # noqa: BLE001
+            err_holder.append(exc)
+
+    t_fail = threading.Thread(target=run_fail)
+    t_fail.start()
+    assert entered2.wait(timeout=5)
+    a16_busy = {}
+
+    def check_a16_busy():
+        with psycopg.connect(conninfo, row_factory=dict_row) as c:
+            with c.transaction():
+                c.execute("SELECT id FROM export_run WHERE id = %s FOR UPDATE", (fail_id,)).fetchone()
+                a16_busy["busy"] = c.execute(
+                    "SELECT EXISTS (SELECT 1 FROM export_run WHERE id = %s AND state IN ('QUEUED', 'RUNNING')) AS b",
+                    (fail_id,)).fetchone()["b"]
+
+    t_a16_2 = threading.Thread(target=check_a16_busy)
+    t_a16_2.start()
+    t_a16_2.join(timeout=0.3)
+    assert t_a16_2.is_alive()
+    proceed2.set()
+    t_fail.join(timeout=5)
+    t_a16_2.join(timeout=5)
+    assert len(err_holder) == 1 and isinstance(err_holder[0], OSError)
+    assert a16_busy == {"busy": True}
+    assert export_row(raw, fail_id)["state"] == "RUNNING"
+
+    # 3) 업로드 중 DB 세션 강제 종료: 1회차와 마지막 3회차 모두 커밋된 lease가 재선점, 소진 정리, A16을 차단한다
+    for target_attempt in (1, 3):
+        drop_id, _, _ = queued_export(raw)
+        if target_attempt == 3:
+            raw.execute("UPDATE export_run SET state = 'RUNNING', attempt_no = 2, lease_until = now() WHERE id = %s",
+                        (drop_id,))
+        drop_db = jobs.Db(conninfo)
+        try:
+            drop_job = drop_db.claim_export()
+            assert (drop_job["id"], drop_job["attempt"]) == (drop_id, target_attempt)
+            with drop_db.conn.transaction():
+                pid = drop_db.conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+            entered3, proceed3 = threading.Event(), threading.Event()
+            drop_err = []
+
+            def run_drop(ddb=drop_db, djob=drop_job, ev_in=entered3, ev_go=proceed3, errs=drop_err):
+                try:
+                    jobs.handle_export(ddb, Storage(on_upload=lambda k, d: (ev_in.set(), ev_go.wait(timeout=10))), djob)
+                except Exception as exc:  # noqa: BLE001
+                    errs.append(exc)
+
+            t_drop = threading.Thread(target=run_drop)
+            t_drop.start()
+            assert entered3.wait(timeout=5)
+            terminated = raw.execute("SELECT pg_terminate_backend(%s, 5000) AS ok", (pid,)).fetchone()["ok"]
+            assert terminated is True
+            other = jobs.Db(conninfo)
+            try:
+                assert other.claim_export() is None
+                other.expire_exports()
+                assert export_row(raw, drop_id)["state"] == "RUNNING"
+                busy = raw.execute("SELECT EXISTS (SELECT 1 FROM export_run WHERE id = %s AND state IN ('QUEUED', 'RUNNING')) AS b",
+                                   (drop_id,)).fetchone()["b"]
+                assert busy is True
+            finally:
+                other.conn.close()
+            proceed3.set()
+            t_drop.join(timeout=5)
+            assert not t_drop.is_alive()
+            assert drop_err and isinstance(drop_err[0], psycopg.OperationalError)
+            assert export_row(raw, drop_id)["state"] == "RUNNING"
+            if target_attempt == 3:
+                expire_export_lease(raw, drop_id)
+                db.expire_exports()
+                assert (export_row(raw, drop_id)["state"], export_row(raw, drop_id)["error_code"]) == ("FAILED", "RETRY_EXHAUSTED")
+        finally:
+            drop_db.conn.close()
+
+    # 4) 잠금 대기 중 1분 경계 초과: 트랜잭션 시작(now)은 60초 초과, 잠금 해제 시점(clock_timestamp)은 60초 이하
+    wait_id, _, _ = queued_export(raw)
+    wait_job = db.claim_export()
+    with db.conn.transaction():
+        db_pid = db.conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+    wait_storage = Storage()
+    wait_result: dict[str, object] = {}
+    wait_errors: list[Exception] = []
+
+    def run_finish():
+        try:
+            key = f"exports/{wait_id}/attempt-{wait_job['attempt']}.shd"
+            wait_result["ok"] = db.finish_export(
+                wait_id,
+                wait_job["attempt"],
+                key,
+                "ab" * 32,
+                jobs.MODULE_VERSION,
+                lambda: wait_storage.upload(key, b"shd"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            wait_errors.append(exc)
+
+    with psycopg.connect(conninfo) as holder:
+        raw.execute("UPDATE export_run SET lease_until = clock_timestamp() + interval '62 seconds' WHERE id = %s", (wait_id,))
+        holder.execute("SELECT 1 FROM export_run WHERE id = %s FOR UPDATE", (wait_id,))
+        t_wait = threading.Thread(target=run_finish)
+        t_wait.start()
+        deadline = time.monotonic() + 5.0
+        waiting = False
+        while time.monotonic() < deadline:
+            row = raw.execute("SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s", (db_pid,)).fetchone()
+            if row and row["wait_event_type"] == "Lock":
+                waiting = True
+                break
+            time.sleep(0.02)
+        assert waiting is True
+        timing = raw.execute("""SELECT EXTRACT(EPOCH FROM e.lease_until - a.xact_start) AS left_at_start,
+                                       EXTRACT(EPOCH FROM e.lease_until - clock_timestamp()) AS left_now
+                                FROM export_run e, pg_stat_activity a
+                                WHERE e.id = %s AND a.pid = %s""", (wait_id, db_pid)).fetchone()
+        assert timing["left_at_start"] > 60.0            # now() 기준으로는 아직 1분 초과였다
+        while raw.execute("SELECT EXTRACT(EPOCH FROM lease_until - clock_timestamp()) AS s FROM export_run WHERE id = %s",
+                          (wait_id,)).fetchone()["s"] > 59.8:
+            time.sleep(0.05)
+        left_on_release = raw.execute("SELECT EXTRACT(EPOCH FROM lease_until - clock_timestamp()) AS s FROM export_run WHERE id = %s",
+                                      (wait_id,)).fetchone()["s"]
+        assert left_on_release <= 60.0                   # 잠금 해제 시점에는 1분 이하다
+        holder.rollback()
+        t_wait.join(timeout=5)
+    assert not t_wait.is_alive()
+    assert wait_errors == []
+    assert wait_result == {"ok": False}
+    assert wait_storage.upload_calls == 0
+    assert export_row(raw, wait_id)["state"] == "RUNNING"
+
+
+def test_export_worker_error_releases_lease_and_next_attempt_clears_error(db, raw):
+    export_id, _, _ = queued_export(raw)
+    assert jobs.run_once(db, Storage(upload_error=OSError("S3 일시 오류"))) is True
+    r = export_row(raw, export_id)
+    assert (r["state"], r["error_code"], r["attempt_no"], r["finished_at"]) == ("RUNNING", "WORKER_ERROR", 1, None)
+    assert 0 < r["lease_left"].total_seconds() <= 5
+    expire_export_lease(raw, export_id)
+
+    storage = Storage()
+    assert jobs.run_once(db, storage) is True
+    r = export_row(raw, export_id)
+    key = f"exports/{export_id}/attempt-2.shd"
+    assert (r["state"], r["error_code"], r["attempt_no"], r["lease_until"]) == ("READY", None, 2, None)
+    assert (r["object_key"], r["module_version"]) == (key, "shd-s8 1")
+    assert r["checksum_sha256"] == jobs.hashlib.sha256(storage.uploaded[key]).hexdigest()
+    assert r["finished_at"] is not None
+
+
+def test_export_exhausted_attempts_are_failed_and_unlock_project_delete(db, raw, conninfo):
+    export_id, _, _ = queued_export(raw)
+    for _ in range(3):
+        jobs.run_once(db, Storage(upload_error=OSError("S3 일시 오류")))
+        expire_export_lease(raw, export_id)
+    jobs.run_once(db, Storage(upload_error=OSError("불리면 안 됨")))
+    r = export_row(raw, export_id)
+    assert (r["state"], r["error_code"], r["attempt_no"], r["lease_until"]) == ("FAILED", "WORKER_ERROR", 3, None)
+    assert (r["object_key"], r["checksum_sha256"]) == (None, None)
+    assert r["finished_at"] is not None
+
+    # 실패 기록 없이 lease만 지난 3회차(워커 죽음) → RETRY_EXHAUSTED, 삭제 차단 해제
+    silent, _, _ = queued_export(raw)
+    raw.execute("UPDATE export_run SET state = 'RUNNING', attempt_no = 3, lease_until = now() WHERE id = %s", (silent,))
+    locked, _, _ = queued_export(raw)
+    raw.execute("UPDATE export_run SET state = 'RUNNING', attempt_no = 3, lease_until = now() WHERE id = %s", (locked,))
+    with psycopg.connect(conninfo) as holder:
+        holder.execute("SELECT 1 FROM export_run WHERE id = %s FOR UPDATE", (locked,))
+        with db.conn.transaction():
+            db.conn.execute("SET lock_timeout = '1s'")
+        try:
+            started = time.monotonic()
+            db.expire_exports()
+            assert time.monotonic() - started < 2
+        finally:
+            with db.conn.transaction():
+                db.conn.execute("RESET lock_timeout")
+        holder.rollback()
+    r = export_row(raw, silent)
+    assert (r["state"], r["error_code"], r["lease_until"]) == ("FAILED", "RETRY_EXHAUSTED", None)
+    assert r["finished_at"] is not None
+    # ProjectDeletion의 진행 중 검사(state IN ('QUEUED', 'RUNNING'))가 거짓이 된다
+    busy = raw.execute("SELECT EXISTS (SELECT 1 FROM export_run WHERE id = %s AND state IN ('QUEUED', 'RUNNING')) AS b",
+                       (silent,)).fetchone()["b"]
+    assert busy is False
+    assert export_row(raw, locked)["state"] == "RUNNING"
+    db.expire_exports()
+    assert export_row(raw, locked)["state"] == "FAILED"
+
+
+def test_export_deterministic_failures_mark_failed_immediately_with_stage_logs(db, raw, monkeypatch, caplog):
+    from worker.export import shd_archive, shd_tree, skeleton
+    caplog.set_level("ERROR")
+
+    def run_and_check(snap, expected_code, *, fmt="SHD", target_version="1.9.14.0"):
+        eid, _, _ = queued_export(raw, snapshot=snap, fmt=fmt, target_version=target_version)
+        storage = Storage()
+        jobs.run_once(db, storage)
+        r = export_row(raw, eid)
+        assert (r["state"], r["error_code"], r["attempt_no"], r["lease_until"]) == ("FAILED", expected_code, 1, None)
+        assert (r["object_key"], r["checksum_sha256"]) == (None, None)
+        assert r["finished_at"] is not None
+        assert storage.upload_calls == 0
+        assert db.claim_export() is None
+        return eid
+
+    # 1) 카탈로그 밖 모델, 종류 불일치
+    bad_model = {"system_name": "ODU-1", "outdoor": {"model": "UNKNOWN_ODU"},
+                 "root": {"type": "INDOOR", "model": "RNW072PA2S", "pipe": {"real_m": 3.0, "elbows": 0}}}
+    run_and_check(bad_model, "SHD_MODEL_UNSUPPORTED")
+    swapped_kind = {"system_name": "ODU-1", "outdoor": {"model": "RNW072PA2S"},
+                    "root": {"type": "INDOOR", "model": "RPUW082X9V", "pipe": {"real_m": 3.0, "elbows": 0}}}
+    run_and_check(swapped_kind, "SHD_MODEL_UNSUPPORTED")
+
+    # 2) 스냅샷 구조/값 결함(2c SnapshotError 포함)
+    run_and_check({"system_name": "ODU-1", "outdoor": {"model": 123},
+                   "root": {"type": "INDOOR", "model": "RNW072PA2S", "pipe": {"real_m": 3.0, "elbows": 0}}}, "SHD_INVALID_SNAPSHOT")
+    run_and_check({"system_name": "ODU-1", "outdoor": {"model": "RPUW082X9V"},
+                   "root": {"type": "INDOOR", "model": "RNW072PA2S", "children": None, "pipe": {"real_m": 3.0, "elbows": 0}}},
+                  "SHD_INVALID_SNAPSHOT")
+
+    # 3) 대상 버전 불일치, 미지원 형식
+    run_and_check(skeleton.SNAPSHOT, "TARGET_VERSION_MISMATCH", target_version="1.9.13.0")
+    run_and_check(skeleton.SNAPSHOT, "UNSUPPORTED_EXPORT_FORMAT", fmt="CSV", target_version=None)
+
+    # 4) 역읽기 형식 확인 실패(JSON, BOM JSON, .shdx) → 로그에 '형식 확인'
+    for bad in (b'{"a": 1}', b'\xef\xbb\xbf{"a": 1}', shd_archive.write_shdx(shd_tree.build_tree(skeleton.SNAPSHOT))):
+        caplog.clear()
+        with monkeypatch.context() as mp:
+            mp.setattr(jobs, "write_shd", lambda tree, b=bad: b)
+            eid = run_and_check(skeleton.SNAPSHOT, "SHD_READBACK_MISMATCH")
+        assert str(eid) in caplog.text and "형식 확인" in caplog.text
+
+    # 5) 역읽기 값 대조 실패(유효 .shd지만 값 다름, 또는 비문자열 계통 키) → 1회차에 즉시 FAILED, 로그에 '값 대조'
+    diff_tree = shd_tree.build_tree(skeleton.SNAPSHOT)
+    diff_tree["000_Multi V 1"]["UnitObject"]["m_strUnitModelName"] = "RPUW102X9V"
+    diff_bytes = shd_archive.write_shd(diff_tree)
+    caplog.clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(jobs, "write_shd", lambda tree: diff_bytes)
+        eid = run_and_check(skeleton.SNAPSHOT, "SHD_READBACK_MISMATCH")
+    assert str(eid) in caplog.text and "값 대조" in caplog.text
+
+    real_read = shd_archive.read_shd
+
+    def int_key_read(data):
+        back = real_read(data)
+        back[0] = back.pop("000_Multi V 1")
+        return back
+
+    caplog.clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(jobs, "read_shd", int_key_read)
+        eid = run_and_check(skeleton.SNAPSHOT, "SHD_READBACK_MISMATCH")
+    assert str(eid) in caplog.text and "값 대조" in caplog.text
+
+
+def test_export_broken_catalog_retries_as_worker_error_and_recovers(db, raw, tmp_path, monkeypatch):
+    """배포 잘못(카탈로그 누락/빈 목록/계열 누락/버전 불일치)은 WORKER_ERROR로 재시도하고 같은 경로 복구 뒤 READY가 된다"""
+    from worker.export import catalog as export_catalog
+    real_text = export_catalog.CATALOG_PATH.read_text(encoding="utf-8")
+    cat_path = tmp_path / "lats-1.9.14.0-models.json"
+    monkeypatch.setattr(export_catalog, "CATALOG_PATH", cat_path)
+
+    # 1) 파일 누락(1회차) → 빈 목록(2회차) → 같은 경로 복구(3회차 READY)
+    export_id, _, _ = queued_export(raw)
+    jobs.run_once(db, Storage())
+    r = export_row(raw, export_id)
+    assert (r["state"], r["error_code"], r["attempt_no"]) == ("RUNNING", "WORKER_ERROR", 1)
+    assert 0 < r["lease_left"].total_seconds() <= 5
+
+    cat_path.write_text('{"latsVersion": "1.9.14.0", "series": "S", "models": []}', encoding="utf-8")
+    expire_export_lease(raw, export_id)
+    jobs.run_once(db, Storage())
+    r = export_row(raw, export_id)
+    assert (r["state"], r["error_code"], r["attempt_no"]) == ("RUNNING", "WORKER_ERROR", 2)
+
+    cat_path.write_text(real_text, encoding="utf-8")
+    expire_export_lease(raw, export_id)
+    storage = Storage()
+    jobs.run_once(db, storage)
+    r = export_row(raw, export_id)
+    assert (r["state"], r["error_code"], r["attempt_no"], r["lease_until"]) == ("READY", None, 3, None)
+    assert r["object_key"] == f"exports/{export_id}/attempt-3.shd"
+
+    # 2) 계열 누락(1회차) → 버전 불일치(2회차) → 같은 경로 복구(3회차 READY)
+    export_id2, _, _ = queued_export(raw)
+    cat_path.write_text('{"latsVersion": "1.9.14.0", "models": [{"model": "RPUW082X9V", "kind": "OUTDOOR_UNIT"}]}', encoding="utf-8")
+    jobs.run_once(db, Storage())
+    r = export_row(raw, export_id2)
+    assert (r["state"], r["error_code"], r["attempt_no"]) == ("RUNNING", "WORKER_ERROR", 1)
+
+    cat_path.write_text('{"latsVersion": "1.9.13.0", "series": "S", "models": [{"model": "RPUW082X9V", "kind": "OUTDOOR_UNIT"}]}',
+                        encoding="utf-8")
+    expire_export_lease(raw, export_id2)
+    jobs.run_once(db, Storage())
+    r = export_row(raw, export_id2)
+    assert (r["state"], r["error_code"], r["attempt_no"]) == ("RUNNING", "WORKER_ERROR", 2)
+
+    cat_path.write_text(real_text, encoding="utf-8")
+    expire_export_lease(raw, export_id2)
+    storage2 = Storage()
+    jobs.run_once(db, storage2)
+    r = export_row(raw, export_id2)
+    assert (r["state"], r["error_code"], r["attempt_no"], r["lease_until"]) == ("READY", None, 3, None)
+    assert r["object_key"] == f"exports/{export_id2}/attempt-3.shd"
