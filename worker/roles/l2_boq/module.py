@@ -22,8 +22,10 @@ from pathlib import Path
 
 from typing import Any
 
+from openpyxl.utils.cell import column_index_from_string
+
 from ..contract import (CONTRACT_VERSION, AITask, Candidate, DocumentRef, Evidence, Part, RoleContext, RoleInputError,
-                        normalize_text, normalize_unit)
+                        XLSX_MAX_COLUMN, XLSX_MAX_ROW, normalize_text, normalize_unit)
 from . import checks
 from .sheets import read_xlsx
 
@@ -44,10 +46,12 @@ def _text(sheet: str, k: int | str, total: int | str, header: list[str], body: l
 
 
 def _safe_cell(col: Any, row: Any, fallback_row: int = 1) -> str:
-    """Evidence용 A1 주소. 열 문자가 아니면 'A', 1 이상 정수 행이 아니면 fallback_row (보류 판정은 따로 한다)."""
-    c = col if isinstance(col, str) and checks.is_col_letter(col) else "A"
-    ok = isinstance(row, int) and not isinstance(row, bool) and row >= 1
-    fb = fallback_row if isinstance(fallback_row, int) and fallback_row >= 1 else 1
+    """근거용 A1 주소. 시트 범위 밖의 열과 행은 'A'와 fallback_row로 대신한다."""
+    c = "A"
+    if isinstance(col, str) and checks.is_col_letter(col) and column_index_from_string(col) <= XLSX_MAX_COLUMN:
+        c = col
+    ok = isinstance(row, int) and not isinstance(row, bool) and 1 <= row <= XLSX_MAX_ROW
+    fb = fallback_row if isinstance(fallback_row, int) and 1 <= fallback_row <= XLSX_MAX_ROW else 1
     return f"{c}{row if ok else fb}"
 
 
@@ -76,6 +80,8 @@ class L2BoqModule:
         system = ctx.count_tokens(self.system_prompt)
         tasks = []
         for sh in sheets:
+            if not sh.name.strip():
+                raise RoleInputError("PARSE_FAILED", doc.id, f"{sh.index + 1}번째 시트 이름이 비어 있음")
             if checks.non_qty_sheet(sh.name):
                 continue
             rows = sh.nonempty_rows()
