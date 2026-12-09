@@ -14,7 +14,7 @@ from worker.roles.l2_boq.module import MODULE as L2
 from worker.roles.l3_spec.module import MODULE as L3
 
 _RULE_MODULES = {"SPEC": L3, "NOTICE": L3}
-_ORIGINAL_FIELDS = ("drawingValue", "documentValue", "unit", "difference", "kind", "model", "reason")
+_ORIGINAL_FIELDS = ("drawingValue", "documentValue", "unit", "difference", "kind", "model", "capacityKw", "reason")
 log = logging.getLogger("worker")
 
 
@@ -134,9 +134,10 @@ def _comparison_items(boq_lines, rule_lines) -> list[dict]:
     items, used, counts = [], set(), Counter()
     for group, lines in (("boq", boq_lines), ("rule", rule_lines)):
         for line in lines:
-            kind, model = line["kind"], line["model"]
+            kind, model, capacity = line["kind"], line["model"], line["capacityKw"]
             if group == "boq":
-                base = _storable(f"compare:boq:{model or kind or 'unknown'}")
+                name = model or (f"{kind}:{capacity:g}kW" if capacity is not None else kind) or "unknown"
+                base = _storable(f"compare:boq:{name}")
             else:
                 base = _storable(f"compare:rule:{kind or 'unknown'}:{model or 'unknown'}")
             key = base

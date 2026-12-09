@@ -3,18 +3,20 @@
 계산만 한다. AI를 부르거나 DB와 파일을 읽지 않는다. PENDING 값만 쓰고 모르면 NOT_COMPARABLE과 이유를 낸다.
 모델 코드가 아닌 조건은 비교하지 않는다. '=' 모델 목록은 같은 역할과 문서 안에서만 합친다.
 보류 행이나 모델을 모르는 장비로 대수를 확정할 수 없어도 해당 모델의 내역서 대수는 표시한다.
+내역서의 한 종류(품명의 실외기, 실내기)에 모델 코드 행이 없고 kW 용량만 있으면 그 종류는 용량별 대수로 비교한다(설계 밖).
+종류를 아는 모르는 행과 장비는 같은 종류의 줄만 보류한다.
 
 units   도면 장비 1대가 한 건. {"key", "kind": OUTDOOR_UNIT|INDOOR_UNIT, "model": str|None, "capacityKw": float|None}
 rows    L2 AIResult 목록 (열 대응, 장비가 아닌 행, 보류된 행이 섞여 있음)
 rules   [{"role": NOTICE|SPEC, "result": L3 AIResult}]
-출력    {"verdict", "kind", "model", "drawingValue", "documentValue", "unit", "difference"(문서 빼기 도면),
+출력    {"verdict", "kind", "model", "capacityKw", "drawingValue", "documentValue", "unit", "difference"(문서 빼기 도면),
          "unitKeys", "evidence", "reason", "holdCode"}. suggest_piping_mode는 {"value", "evidence"} 또는 None
 """
 from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from worker.roles.contract import HOLD_PRIORITY, PIPING_MODES, AIResult, normalize_text, normalize_unit
 from worker.roles.l2_boq.module import columns_conflict
@@ -22,6 +24,7 @@ from worker.roles.l3_spec.checks import normalize_model
 
 COUNT_UNITS = ("대", "EA", "개")        # 대수로 셀 수 있는 내역서 단위. 식, 조, 빈칸은 대수가 아니다
 UNIT_KIND = {"outdoor_unit": "OUTDOOR_UNIT", "indoor_unit": "INDOOR_UNIT"}
+KIND_NAMES = {"OUTDOOR_UNIT": "실외기", "INDOOR_UNIT": "실내기"}
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-‐‑–—]*")
 # 숫자+단위만 이어진 토막(220V, AC220V60HZ, 1PH220V60HZ, 23KW)은 모델이 아니다
 _DOT_AFTER = r"[\-‐‑–—]*\.[\-‐‑–—]*[A-Za-z0-9]"
@@ -60,10 +63,10 @@ def _signed(x: float) -> str:
 
 
 def _line(verdict, kind=None, model=None, drawing=None, document=None, unit=None, difference=None,
-          unit_keys=(), evidence=(), reason=None, hold_code=None) -> dict:
-    return {"verdict": verdict, "kind": kind, "model": model, "drawingValue": drawing, "documentValue": document,
-            "unit": unit, "difference": difference, "unitKeys": list(unit_keys), "evidence": list(evidence),
-            "reason": reason, "holdCode": hold_code}
+          unit_keys=(), evidence=(), reason=None, hold_code=None, capacity=None) -> dict:
+    return {"verdict": verdict, "kind": kind, "model": model, "capacityKw": capacity, "drawingValue": drawing,
+            "documentValue": document, "unit": unit, "difference": difference, "unitKeys": list(unit_keys),
+            "evidence": list(evidence), "reason": reason, "holdCode": hold_code}
 
 
 def _is_model_code(model: str) -> bool:
@@ -71,9 +74,8 @@ def _is_model_code(model: str) -> bool:
             and not _UNIT_NOISE.fullmatch(model))
 
 
-def model_from_spec(spec: str) -> str | None:
-    """내역서 규격 칸에서 모델명 하나를 뽑는다. 영문과 숫자가 섞인 8자 이상 토막이 정확히 하나일 때만 그것을 모델로 본다.
-    없거나 둘 이상이면 None (모델 모름). 'XQ-W381X9H' → 'XQW381X9H', 'XQUW102X9T 1등급 HP 10(냉방29.2)' → 'XQUW102X9T'."""
+def _model_codes(spec: str) -> set[str] | None:
+    """규격 칸의 모델 코드 토막들(영문과 숫자가 섞인 8자 이상). 점으로 앞뒤가 이어져 경계를 모르면 None."""
     found, text = set(), _NOT_MODEL.sub(" ", normalize_text(spec or ""))
     for t in _TOKEN.finditer(text):
         m = normalize_model(t.group())
@@ -82,7 +84,69 @@ def model_from_spec(spec: str) -> str | None:
             if (re.match(_DOT_AFTER, text[t.end():]) or re.search(_DOT_BEFORE, text[:t.start()])):
                 return None
             found.add(m)
+    return found
+
+
+def model_from_spec(spec: str) -> str | None:
+    """내역서 규격 칸에서 모델명 하나를 뽑는다. 모델 코드 토막이 정확히 하나일 때만 그것을 모델로 본다.
+    없거나 둘 이상이면 None (모델 모름). 'XQ-W381X9H' → 'XQW381X9H', 'XQUW102X9T 1등급 HP 10(냉방29.2)' → 'XQUW102X9T'."""
+    found = _model_codes(spec)
+    return found.pop() if found and len(found) == 1 else None
+
+
+_DASHES = "~∼〜～‐‑–—−-"
+_KW = r"(?<![A-Za-z0-9.,])(\d+(?:\.\d+)?) ?(?:kW|㎾)(?![A-Za-z])"     # 24kWh, AB12KWX 같은 토막은 아니다
+_KW_ANY = re.compile(_KW, re.I)
+# 장비 하나의 정격이 아닌 표현: 범위(5~7kW), 단위를 나눠 쓴 값(6.0/8.0 kW), 부등호와 조건(≤ 7.2kW, 4kW 이상), kW·h
+_KW_NOT_SIZE = re.compile(rf"\d ?(?:kW|㎾)? ?[{_DASHES}] ?\d|\d ?/ ?\d+(?:\.\d+)? ?(?:kW|㎾)|(?:kW|㎾) ?[·・*/.]? ?h"
+                          r"|[≤≥⩽⩾]|<=|>=|이상|이하|초과|미만", re.I)
+# kW가 하나여도 난방이나 전력 값일 수 있는 문구. 있으면 '냉방'이 있고 전력 낱말이 없는 칸의 값만 받는다
+_KW_OTHER = re.compile(r"난방|전력|소비|입력|heat|power|input|consum", re.I)
+_POWER = re.compile(r"전력|소비|입력|input|power|consum", re.I)
+_FIELD = re.compile(r"[/,|;]")
+_NOT_KIND = re.compile(r"제외|미포함|불포함")
+
+
+def _code_like(text: str) -> bool:
+    """영문 2자 이상과 숫자 2자 이상이 섞인 토막(XQ72, ZX-100A, R410A)이 있는가. 길이와 상관없이 모델일 수 있다.
+    숫자와 단위만 이어진 토막(57KW, 220V, 25HP)과 숫자가 하나인 형식 글자(4WAY)는 아니다."""
+    for t in _TOKEN.finditer(_NOT_MODEL.sub(" ", text)):
+        m = normalize_model(t.group())
+        if (sum(c.isalpha() for c in m) >= 2 and sum(c.isdigit() for c in m) >= 2
+                and not _UNIT_NOISE.fullmatch(m)):
+            return True
+    return False
+
+
+def capacity_from_spec(spec: str) -> float | None:
+    """내역서 규격 칸의 냉방 용량(kW). 모델일 수 있는 토막이 없을 때만 읽는다. 난방, 전력 문구가 없으면 kW 값 하나,
+    있으면 '/ , | ;'로 나눈 칸 가운데 '냉방'이 있고 전력 낱말이 없는 칸의 kW 값 하나. 마력(HP)은 환산 기준이 설계에 없어 None.
+    '냉방기준: 6.0kw' → 6.0, '냉방용량: 57kw/난방용량: 63kw' → 57.0."""
+    text = normalize_text(spec or "")
+    if _model_codes(text) != set() or _code_like(text) or _KW_NOT_SIZE.search(text):
+        return None
+    if _KW_OTHER.search(text):
+        found = {float(x) for field in _FIELD.split(text) if "냉방" in field and not _POWER.search(field)
+                 for x in _KW_ANY.findall(field)}
+    else:
+        found = {float(x) for x in _KW_ANY.findall(text)}
+    if len(found) == 1 and (value := found.pop()) > 0:
+        return value
+    return None
+
+
+def kind_from_item(item: str) -> str | None:
+    """내역서 품명의 장비 종류. '실외기'와 '실내기' 가운데 하나만 있고 제외, 미포함 같은 말이 없을 때만 정한다."""
+    text = item or ""
+    if _NOT_KIND.search(text):
+        return None
+    found = {k for word, k in (("실외기", "OUTDOOR_UNIT"), ("실내기", "INDOOR_UNIT")) if word in text}
     return found.pop() if len(found) == 1 else None
+
+
+def _same_capacity(a: float, b: float) -> bool:
+    # model_match.for_unit의 일람표 용량 허용치와 같다. 1e-9는 경계값의 부동소수점 오차
+    return abs(a - b) <= max(0.02, 0.005 * max(a, b)) + 1e-9
 
 
 def _unit_model(u: dict) -> str | None:
@@ -104,12 +168,14 @@ def _maybe_equipment(r: AIResult) -> bool:
 def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
     """도면과 내역서의 장비 모델별 대수 비교. 어느 쪽이든 모르는 장비가 있으면 그것이 어느 모델의 대수든 바꿀 수 있으므로
     모델 줄을 모두 NOT_COMPARABLE로 낸다. 해당 모델의 내역서 대수는 표시하고 차이는 비운다."""
-    doc_unknown, unknown_evidence = 0, []          # 보류된 결과, 모델을 모르는 장비 행
+    doc_unknown, unknown_evidence = Counter(), []  # 종류(모르면 None)별 보류된 결과, 모델과 용량을 모르는 장비 행
     unknown_hold_codes = set()
-    doc: dict[str, dict] = defaultdict(lambda: {"qty": 0.0, "evidence": [], "bad_unit": set(), "fraction": False,
-                                                "sheets": set(), "column_holds": set()})
+    # 키는 모델 코드 또는 (종류, 용량 kW)
+    doc: dict = defaultdict(lambda: {"qty": 0.0, "evidence": [], "bad_unit": set(), "fraction": False,
+                                     "sheets": set(), "column_holds": set(), "kinds": set()})
     columns = defaultdict(list)                     # (문서, 시트) → PENDING 열 대응들
     task_columns, held_columns, row_tasks = {}, {}, set()
+    column_evidence = defaultdict(list)
     for r in rows:
         v = _value(r)
         for c in r.candidates.values():
@@ -120,8 +186,10 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
         if v and v.get("type") == "COLUMNS":
             task_columns[r.target_key] = v
             columns[(r.source.document_id if r.source else None, v.get("sheet"))].append(v)
+            column_evidence[(r.source.document_id if r.source else None, v.get("sheet"))] += _evidence(r)
     conflicted = {k for k, vs in columns.items() if columns_conflict(vs)}
-    seen = set()
+    conflicted_counted = set()
+    seen, found = set(), []
     for r in rows:
         v = _value(r)
         if v is None:
@@ -129,7 +197,7 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
             tables = [c for c in r.candidates.values() if r.target_key not in row_tasks
                       and c.value.get("type") == "COLUMNS" and c.value.get("item") and c.value.get("qty")]
             if tables or _maybe_equipment(r):
-                doc_unknown += 1
+                doc_unknown[None] += 1
                 if r.status == "HELD":
                     unknown_hold_codes.add(r.hold_code)
                 ev = [e for c in tables for e in c.evidence] or _evidence(r)
@@ -143,17 +211,40 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
         seen.add((doc_id, v.get("sheet"), v.get("row")))
         qty = v.get("qty")
         model = model_from_spec(v.get("spec", ""))
-        # 열 대응이 묶음마다 다른 시트(S5-R이 시트 전체를 보류할 대상), 모델 모름, 수량이 0 이상 유한한 숫자가 아님
-        if ((doc_id, v.get("sheet")) in conflicted or model is None
+        # 열 대응이 충돌한 시트는 품명 열도 믿을 수 없어 종류를 모른다
+        kind = None if (doc_id, v.get("sheet")) in conflicted else kind_from_item(v.get("item", ""))
+        capacity = capacity_from_spec(v.get("spec", "")) if model is None and kind else None
+        # 열 대응이 묶음마다 다른 시트(S5-R이 시트 전체를 보류할 대상), 모델과 용량 모름, 수량이 0 이상 유한한 숫자가 아님
+        if ((doc_id, v.get("sheet")) in conflicted or (model is None and capacity is None)
                 or not (isinstance(qty, (int, float)) and math.isfinite(qty) and qty >= 0)):
-            doc_unknown += 1
+            doc_unknown[kind] += 1
+            unknown_evidence += _evidence(r)
+            if (doc_id, v.get("sheet")) in conflicted:
+                conflicted_counted.add((doc_id, v.get("sheet")))
+            continue
+        found.append({"r": r, "v": v, "doc_id": doc_id, "qty": qty, "model": model, "kind": kind, "capacity": capacity})
+
+    # 열 대응이 충돌한 시트는 장비 행이 하나도 안 보여도 장비가 있을 수 있다 (AI 설계 11.4: 시트 전체 보류)
+    for key in sorted(conflicted - conflicted_counted, key=str):
+        doc_unknown[None] += 1
+        unknown_evidence += column_evidence[key]
+
+    # 모델 행이 없는 종류만 용량으로 센다. 종류를 모르는 모델 행은 어느 종류든 될 수 있다
+    model_kinds = {f["kind"] for f in found if f["model"]}
+    by_capacity = set() if None in model_kinds else {f["kind"] for f in found if f["capacity"]} - model_kinds
+    for f in found:
+        r, v, kind = f["r"], f["v"], f["kind"]
+        if f["model"] is None and kind not in by_capacity:
+            doc_unknown[kind] += 1
             unknown_evidence += _evidence(r)
             continue
-        d = doc[model]
-        d["qty"] += qty
-        d["fraction"] |= qty != int(qty)
+        d = doc[f["model"] or (kind, f["capacity"])]
+        d["qty"] += f["qty"]
+        d["fraction"] |= f["qty"] != int(f["qty"])
         d["evidence"] += _evidence(r)
-        d["sheets"].add((doc_id, v["sheet"]))
+        d["sheets"].add((f["doc_id"], v["sheet"]))
+        if kind:
+            d["kinds"].add(kind)
         unit = normalize_unit(v.get("unit") or "")
         # 단위 열이 있는데 칸이 비었거나 열 대응이 보류되어 단위 열이 있는지 모름
         if not unit and (task_columns.get(r.target_key, {}).get("unit") or r.target_key in held_columns):
@@ -163,14 +254,30 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
         elif unit and unit.upper() not in COUNT_UNITS and unit not in COUNT_UNITS:   # 단위 열이 없으면 빈칸이다
             d["bad_unit"].add(unit)
 
-    drawing: dict[str, list[dict]] = defaultdict(list)
-    unknown_keys = []
+    drawing: dict = defaultdict(list)
+    unknown_keys, no_capacity = [], defaultdict(list)       # 모델 모름, 용량으로 세는 종류인데 용량 모름
+    drawing_unknown = Counter()
+    kindless = 0                                            # 종류 없이 모델로 센 장비. 용량 줄의 대수를 바꿀 수 있다
+    doc_capacities = defaultdict(list)
+    for key in doc:
+        if isinstance(key, tuple):
+            doc_capacities[key[0]].append(key[1])
     for u in units:
-        if model := _unit_model(u):
+        kind, cap = u.get("kind"), u.get("capacityKw")
+        if kind in by_capacity:
+            if isinstance(cap, (int, float)) and not isinstance(cap, bool) and math.isfinite(cap) and cap > 0:
+                near = [c for c in doc_capacities[kind] if _same_capacity(c, cap)]
+                if len(near) <= 1:      # 허용치 안에 내역서 용량이 둘이면 어느 쪽인지 모른다
+                    drawing[(kind, near[0] if near else round(cap, 6))].append(u)
+                    continue
+            no_capacity[kind].append(u["key"])
+        elif model := _unit_model(u):
             drawing[model].append(u)
+            kindless += kind is None and bool(by_capacity)
+            continue
         else:
             unknown_keys.append(u["key"])
-    drawing_unknown = len(unknown_keys)
+        drawing_unknown[kind] += 1
 
     if not units and not doc and not doc_unknown:
         return []
@@ -180,28 +287,42 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
         return [_line("NOT_COMPARABLE", evidence=[e for d in doc.values() for e in d["evidence"]] + unknown_evidence,
                       reason="도면 장비 목록이 비어 있음")]
 
+    def blocking(counter: Counter, kind: str | None) -> int:
+        """이 종류의 대수를 바꿀 수 있는 모르는 수. 종류를 모르는 줄은 모든 종류가, 종류를 모르는 행은 모든 줄이 막는다."""
+        return sum(counter.values()) if kind is None else counter[kind] + counter[None]
+
     out = []
     unknown_hold = next((code for code in HOLD_PRIORITY if code in unknown_hold_codes), None)
-    for model in sorted(set(doc) | set(drawing)):
-        us, d = drawing.get(model, []), doc.get(model)
+    for key in sorted(set(doc) | set(drawing), key=lambda k: (1, *k) if isinstance(k, tuple) else (0, k, 0)):
+        us, d = drawing.get(key, []), doc.get(key)
         dc, cc = len(us), (round(d["qty"], 6) if d else 0)
-        kinds = {u["kind"] for u in us}
-        base = {"kind": kinds.pop() if len(kinds) == 1 else None, "model": model, "unit": "대",
+        if isinstance(key, tuple):
+            model, (kind, capacity), what = None, key, "용량"
+        else:
+            kinds = {u["kind"] for u in us} | (d["kinds"] if d else set())
+            model, kind, capacity, what = key, kinds.pop() if len(kinds) == 1 else None, None, "모델"
+        base = {"kind": kind, "model": model, "capacity": capacity, "unit": "대",
                 "unit_keys": [u["key"] for u in us], "evidence": d["evidence"] if d else []}
         reason, hold_code, document = None, None, None
+        doc_n = blocking(doc_unknown, kind)
+        drawing_n = blocking(drawing_unknown, kind) + (kindless if capacity is not None else 0)
         if d and d["bad_unit"]:
             reason = f"내역서 단위 {', '.join(sorted(d['bad_unit']))}은 대수가 아님"
             hold_code = next((code for code in HOLD_PRIORITY if code in d["column_holds"]), None)
         elif d and len(d["sheets"]) > 1:
-            reason = "같은 모델이 내역서 여러 시트에 있어 겹쳐 센 것인지 알 수 없음"
+            reason = f"같은 {what}이 내역서 여러 시트에 있어 겹쳐 센 것인지 알 수 없음"
         elif d and d["fraction"]:
             reason = f"내역서 수량 {_num(cc)}이 정수가 아님"
-        elif doc_unknown:
-            reason = f"내역서에 보류되었거나 모델을 모르는 장비 행이 {doc_unknown}개 있어 대수를 확정할 수 없음"
+        elif capacity is None and kind is None and by_capacity:
+            reason = "종류를 모르는 도면 장비라 용량으로 센 내역서 행에 들어갈 수 있어 대수를 확정할 수 없음"
+            document = _num(cc) if d else None
+        elif doc_n:
+            reason = f"내역서에 보류되었거나 {what}을 모르는 장비 행이 {doc_n}개 있어 대수를 확정할 수 없음"
             hold_code = unknown_hold
             document = _num(cc) if d else None
-        elif drawing_unknown:
-            reason = f"도면에 모델을 모르는 장비가 {drawing_unknown}대 있어 대수를 확정할 수 없음"
+        elif drawing_n:
+            label = f"{what}이나 종류를" if capacity is not None and kindless else f"{what}을"
+            reason = f"도면에 {label} 모르는 장비가 {drawing_n}대 있어 대수를 확정할 수 없음"
             document = _num(cc) if d else None
         if reason:
             out.append(_line("NOT_COMPARABLE", drawing=_num(dc), document=document,
@@ -210,12 +331,16 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
             out.append(_line("MATCH" if cc == dc else "DIFFERENT", drawing=_num(dc), document=_num(cc),
                              difference=None if cc == dc else _signed(cc - dc), **base))
     # 모르는 쪽도 화면에 남긴다 (줄이 없으면 비교하지 못한 사실이 사라진다)
-    if doc_unknown:
+    if total := sum(doc_unknown.values()):
+        what = "모델명이나 용량" if by_capacity else "모델명"
         out.append(_line("NOT_COMPARABLE", evidence=unknown_evidence, hold_code=unknown_hold,
-                         reason=f"내역서 장비 행 {doc_unknown}개가 보류되었거나 모델명을 읽지 못함"))
+                         reason=f"내역서 장비 행 {total}개가 보류되었거나 {what}을 읽지 못함"))
     if unknown_keys:
         out.append(_line("NOT_COMPARABLE", unit_keys=unknown_keys,
-                         reason=f"도면 장비 {drawing_unknown}대의 모델을 모름"))
+                         reason=f"도면 장비 {len(unknown_keys)}대의 모델을 모름"))
+    for kind, keys in sorted(no_capacity.items()):
+        out.append(_line("NOT_COMPARABLE", kind=kind, unit_keys=keys,
+                         reason=f"도면 {KIND_NAMES[kind]} {len(keys)}대의 용량을 모르거나 허용치 안에 내역서 용량이 둘임"))
     return out
 
 
