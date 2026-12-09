@@ -152,6 +152,27 @@ class ReviewTest {
     }
 
     @Test
+    void comparisonUsesExistingReviewContractWithOptionalOriginalFields() throws Exception {
+        item(null, "compare:legacy", "COMPARISON", "PENDING",
+                "{\"valueType\":\"COMPARISON\",\"drawingValue\":\"3\",\"documentValue\":\"2\"}", null, false);
+        item(null, "compare:held", "COMPARISON", "HELD", """
+                {"valueType":"COMPARISON","kind":"INDOOR_UNIT","model":"AM072","reason":"내역서 일부를 읽지 못함"}
+                """, null, false);
+        jdbc.update("UPDATE review_item SET verdict = 'NOT_COMPARABLE' WHERE id = ?", item.get("compare:held"));
+        jdbc.update("UPDATE analysis SET error_code = 'OPTIONAL_DOC_FAILED', suggested_inputs_json = ?::jsonb WHERE id = ?",
+                "{\"pipingMode\":{\"value\":\"REUSE_PIPE\",\"evidenceText\":\"기존 배관\",\"sourceRefId\":\"%s\"}}".formatted(cadRef), analysis);
+
+        view("?limit=200").andExpect(jsonPath("$.errorCode").value("OPTIONAL_DOC_FAILED"))
+                .andExpect(jsonPath("$.suggestedInputs.pipingMode.sourceRefId").value(cadRef.toString()));
+        JsonNode held = found("compare:held");
+        assertThat(held.get("verdict").asString()).isEqualTo("NOT_COMPARABLE");
+        assertThat(held.get("original").get("kind").asString()).isEqualTo("INDOOR_UNIT");
+        assertThat(held.get("original").get("model").asString()).isEqualTo("AM072");
+        assertThat(held.get("original").get("reason").asString()).isEqualTo("내역서 일부를 읽지 못함");
+        assertThat(found("compare:legacy").get("original").get("drawingValue").asString()).isEqualTo("3");
+    }
+
+    @Test
     void systemKeyGivesItsItemsAndPreview() throws Exception {
         view("?systemKey=ODU-1")
                 .andExpect(jsonPath("$.reviewItems[*].targetKey", contains("ODU-1:idu-1", "ODU-1:odu", "ODU-1:seg-1:diameter",

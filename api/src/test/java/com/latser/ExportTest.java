@@ -102,6 +102,18 @@ class ExportTest {
         item("unit", true, "CONFIRMED", "{\"valueType\": \"DRAWING_UNIT\", \"unit\": \"MM\", \"scale\": null}");
     }
 
+    @Test
+    void unresolvedDocumentComparisonsDoNotBlockExport() throws Exception {
+        for (String status : List.of("PENDING", "HELD")) {
+            jdbc.update("""
+                    INSERT INTO review_item (id, analysis_id, target_key, kind, status, original_json)
+                    VALUES (?, ?, ?, 'COMPARISON', ?, '{"valueType":"COMPARISON"}'::jsonb)""",
+                    UUID.randomUUID(), analysis, "compare:" + status, status);
+        }
+
+        export().andExpect(status().isAccepted());
+    }
+
     private UUID system(String key, String graph) {
         UUID id = UUID.randomUUID();
         jdbc.update("INSERT INTO system_graph (id, analysis_id, system_key, graph_json) VALUES (?, ?, ?, ?::jsonb)", id, analysis, key, graph);

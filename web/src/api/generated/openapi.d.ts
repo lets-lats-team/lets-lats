@@ -608,6 +608,12 @@ export interface components {
             documentValue?: string | null;
             /** @example 11 */
             drawingValue?: string | null;
+            /** @example INDOOR_UNIT */
+            kind?: string | null;
+            /** @example AM072BN4DBH1 */
+            model?: string | null;
+            /** @example 내역서의 장비 모델을 확인할 수 없음 */
+            reason?: string | null;
             /** @example 대 */
             unit?: string | null;
             /**
