@@ -104,7 +104,8 @@ def test_compare_returns_items_and_document_values(tmp_path, boq):
         "targetKey": "compare:boq:XQ100AB01", "kind": "COMPARISON", "status": "PENDING", "shdRequired": False,
         "verdict": "MATCH", "holdCode": None, "unitKeys": ["U1"], "sourceRefs": [xlsx_ref],
         "original": {"valueType": "COMPARISON", "drawingValue": "1", "documentValue": "1", "unit": "대",
-                     "difference": None, "kind": "INDOOR_UNIT", "model": "XQ100AB01", "reason": None},
+                     "difference": None, "kind": "INDOOR_UNIT", "model": "XQ100AB01", "capacityKw": None,
+                     "reason": None},
     }
     for model, difference in (("XQ200AB01", "+1"), ("XQ300AB01", "-1"), ("XQ400AB01", "+1")):
         item = items[f"compare:boq:{model}"]
@@ -415,3 +416,20 @@ def test_role_context_uses_document_path_and_delegates(tmp_path, boq, monkeypatc
     run_doc_compare(UNITS, list(docs.values()), factory,
                     {"L2": FakeProvider([BOQ_REPLY]), "L3": FakeProvider([_spec_reply()])}, _budget())
     assert called == ["L2", "L3"]
+
+
+def test_capacity_lines_keep_capacity_in_key_and_original(tmp_path):
+    path = _xlsx(tmp_path / "capacity.xlsx", [
+        ["품명", "규격", "단위", "수량"],
+        ["시스템 냉난방기 실내기", "냉난방용 / 4way / 냉방기준: 6.0kw", "대", 2],
+        ["GHP 실외기", "25HP", "대", 1],
+    ])
+    reply = {"task": "BOQ_MAP", "columns": {"item": "A", "spec": "B", "unit": "C", "qty": "D"},
+             "rows": [{"row": row, "class": "ITEM", "kind": "EQUIPMENT"} for row in (2, 3)]}
+    units = [{"key": f"I{i}", "kind": "INDOOR_UNIT", "model": None, "capacityKw": 6.0} for i in (1, 2)]
+    result = run_doc_compare(units, [_doc("BOQ", path)], _ctx, {"L2": FakeProvider([reply])}, _budget())
+    items = {item["targetKey"]: item for item in result["items"]}
+    six = items["compare:boq:INDOOR_UNIT:6kW"]
+    assert (six["verdict"], six["status"], six["unitKeys"]) == ("MATCH", "PENDING", ["I1", "I2"])
+    assert six["original"]["capacityKw"] == 6.0 and six["original"]["model"] is None
+    assert items["compare:boq:unknown"]["status"] == "HELD"          # 마력 행
