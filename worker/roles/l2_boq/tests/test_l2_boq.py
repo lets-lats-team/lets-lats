@@ -127,6 +127,12 @@ def test_prepare_xlsx_only(tmp_path):
     assert e.value.code == "EMPTY"
 
 
+def test_prepare_rejects_whitespace_sheet_name(tmp_path):
+    with pytest.raises(RoleInputError) as error:
+        _prep(tmp_path, {"   ": HEAD + BODY})
+    assert error.value.code == "PARSE_FAILED"
+
+
 # ---- postprocess: 정상 ----
 
 def test_postprocess_reads_qty_from_cells(tmp_path):
@@ -362,6 +368,17 @@ def test_row_checks(tmp_path, row, cls, kind, code):
     _, _, (t,) = _prep(tmp_path)
     c = _by_row(MODULE.postprocess(t, reply(rows=[{"row": row, "class": cls, "kind": kind}])))
     assert c[row].hold_code == code and c["COLUMNS"].hold_code is None
+
+
+@pytest.mark.parametrize("item_col, row, held_key", [("A", 1048577, "ROW|1048577"), ("XFE", 5, "COLUMNS")])
+def test_out_of_range_cell_is_held(tmp_path, item_col, row, held_key):
+    _, _, (task,) = _prep(tmp_path)
+    response = reply(cols={**reply()["columns"], "item": item_col},
+                     rows=[{"row": row, "class": "ITEM", "kind": "EQUIPMENT"}])
+    results = {r.pair_key: r for r in run_task(MODULE, task, lambda _task, _model: response, "test")}
+    result = results[f"내역서|{held_key}"]
+    assert result.status == "HELD" and result.hold_code == "AI_NO_EVIDENCE"
+    assert result.candidates["test"].evidence[0].location["cell"] == "A1"
 
 
 def test_negative_qty(tmp_path):                                              # 공제 행 (S25 정답 -912)
