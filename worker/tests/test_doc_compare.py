@@ -67,6 +67,7 @@ def test_held_row_blocks_every_model_line():
                                                                    hold="AI_OUT_OF_DOMAIN")]
     lines = _by_model(compare_boq(units, rows))
     assert lines["XQ100AB01"]["verdict"] == "NOT_COMPARABLE"          # 보류 행이 같은 모델일 수 있다
+    assert (lines["XQ100AB01"]["documentValue"], lines["XQ100AB01"]["difference"]) == ("2", None)
     assert lines["XQ200AB01"]["verdict"] == "NOT_COMPARABLE"          # 문서에 없다고 단정하지 않는다
     assert "보류" in lines["XQ200AB01"]["reason"] and lines["XQ200AB01"]["documentValue"] is None
     assert lines["XQ300AB01"]["verdict"] == "NOT_COMPARABLE"          # 차이의 크기도 확정할 수 없다
@@ -101,6 +102,7 @@ def test_drawing_unit_without_model_blocks_document_only():
     lines = _by_model(compare_boq(units, [_row(5, "XQ100AB01", 1), _row(6, "XQ500AB01", 1)]))
     assert lines["XQ500AB01"]["verdict"] == "NOT_COMPARABLE" and "도면" in lines["XQ500AB01"]["reason"]
     assert lines["XQ100AB01"]["verdict"] == "NOT_COMPARABLE"          # 모르는 1대가 이 모델일 수 있다
+    assert (lines["XQ500AB01"]["documentValue"], lines["XQ500AB01"]["difference"]) == ("1", None)
     assert lines[None]["unitKeys"] == ["U-x"] and "도면 장비 1대" in lines[None]["reason"]
 
 
@@ -123,6 +125,17 @@ def test_empty_inputs():
     assert x["reason"] == "내역서에서 장비 행을 찾지 못함" and x["unitKeys"] == ["U-XQ100AB01-1"]
     y = compare_boq([], [_row(5, "XQ100AB01", 1)])[0]
     assert y["reason"] == "도면 장비 목록이 비어 있음" and y["evidence"][0].location["cell"] == "F5"
+
+
+def test_boq_hold_code_uses_highest_priority_for_unread_rows():
+    units = _units("XQ100AB01", 1)
+    ok = _row(5, "XQ100AB01", 1)
+    held = [_row(6, "XQ100AB01", 2, status="HELD", hold="AI_DISAGREE"),
+            _row(7, "XQ100AB01", 2, status="HELD", hold="AI_NO_EVIDENCE")]
+    lines = compare_boq(units, [ok, *held])
+    assert [line["holdCode"] for line in lines] == ["AI_NO_EVIDENCE", "AI_NO_EVIDENCE"]
+    assert compare_boq(units, [ok])[0]["holdCode"] is None
+    assert compare_boq(units, [_row(5, "", 1)])[0]["holdCode"] is None
 
 
 @pytest.mark.parametrize("spec, model", [
@@ -262,6 +275,27 @@ def test_blank_unit_cell_when_unit_column_exists():
     row.target_key = "c1"
     x = compare_boq(_units("XQ100AB01", 1), [_cols("c1", unit="C"), row])
     assert x[0]["verdict"] == "NOT_COMPARABLE" and "빈칸" in x[0]["reason"]
+    assert x[0]["holdCode"] is None
+
+
+def test_blank_unit_cell_carries_column_hold():
+    row = _row(5, "XQ100AB01", 1, unit="")
+    row.target_key = "c1"
+    cols = _cols("c1", unit="", status="HELD", hold="AI_NO_EVIDENCE")
+    line, = compare_boq(_units("XQ100AB01", 1), [cols, row])
+    assert line["verdict"] == "NOT_COMPARABLE" and "빈칸" in line["reason"]
+    assert line["holdCode"] == "AI_NO_EVIDENCE"
+
+
+def test_blank_unit_cells_use_highest_priority_column_hold():
+    rows = [_row(5, "XQ100AB01", 1, unit=""), _row(6, "XQ100AB01", 1, unit=""),
+            _row(7, "XQ100AB01", 1)]
+    holds = ("AI_NO_EVIDENCE", "AI_DISAGREE", "AI_NO_RESPONSE")
+    for row, hold in zip(rows, holds):
+        row.target_key = hold
+    columns = [_cols(hold, unit="", status="HELD", hold=hold) for hold in holds]
+    line, = compare_boq(_units("XQ100AB01", 3), [*columns, *rows])
+    assert line["holdCode"] == "AI_NO_EVIDENCE"
 
 
 @pytest.mark.parametrize("order", [0, 1])
@@ -274,6 +308,7 @@ def test_blank_unit_cell_when_unit_column_disputed(order):
     cols.candidates = dict(pair if order == 0 else pair[::-1])
     x = compare_boq(_units("XQ100AB01", 1), [cols, row])
     assert x[0]["verdict"] == "NOT_COMPARABLE"                                 # 후보 순서와 상관없이
+    assert x[0]["holdCode"] == "AI_DISAGREE"
 
 
 def test_unread_table_evidence_comes_from_the_table_candidate():
@@ -306,6 +341,40 @@ def test_model_lists_split_over_clauses_are_merged_per_document():
                                 _rule("NOTICE", "outdoor_unit", "model", "=", "XQ200OD01")])
     assert len(lines) == 1 and lines[0]["model"] == "XQ080OD01" and len(lines[0]["evidence"]) == 2
     assert lines[0]["documentValue"] == "= XQ160OD01,XQ200OD01"
+
+
+def test_model_lists_from_different_specs_are_checked_separately():
+    units = _units("XQ160OD01", 1, "OUTDOOR_UNIT") + _units("XQ200OD01", 1, "OUTDOOR_UNIT", start=2)
+    first = _rule("SPEC", "outdoor_unit", "model", "=", "XQ160OD01")
+    second = _rule("SPEC", "outdoor_unit", "model", "=", "XQ200OD01")
+    second_doc = uuid4()
+    second["result"].source = None
+    second["result"].candidates["m"].evidence[0].document_id = second_doc
+
+    lines = check_rules(units, [first, second])
+    assert {(x["verdict"], x["model"], x["documentValue"], x["evidence"][0].document_id) for x in lines} == {
+        ("CONDITION_UNMET", "XQ200OD01", "= XQ160OD01", SPEC),
+        ("CONDITION_UNMET", "XQ160OD01", "= XQ200OD01", second_doc),
+    }
+
+
+@pytest.mark.parametrize("operator, values", [
+    ("=", ["XQS2"]),
+    ("=", ["XQ160OD01,XQS2"]),
+    ("=", ["XQ160OD01", "XQS2"]),
+    ("!=", ["XQ080OD01,XQS2"]),
+])
+def test_rule_with_non_model_value_is_not_comparable(operator, values):
+    units = _units("XQ080OD01", 2, "OUTDOOR_UNIT") + _units("XQ160OD01", 1)
+    rules = [_rule("SPEC", "outdoor_unit", "model", operator, value) for value in values]
+    value = ",".join(values)
+    line, = check_rules(units, rules)
+    assert (line["verdict"], line["kind"], line["documentValue"], line["holdCode"]) == (
+        "NOT_COMPARABLE", "OUTDOOR_UNIT", f"{operator} {value}", None,
+    )
+    assert line["unitKeys"] == [unit["key"] for unit in units[:2]]
+    assert line["evidence"] == [rule["result"].source for rule in rules]
+    assert line["reason"] == f"모델 코드가 아닌 값({value})이라 비교할 수 없음"
 
 
 def test_model_not_equal_and_indoor_not_checked_by_outdoor_rule():
@@ -374,6 +443,9 @@ def test_held_rule_and_out_of_scope_rules():
     piping = _rule("NOTICE", "piping", "piping_mode", "=", "REUSE_PIPE")
     lines = check_rules(_units("XQ080OD01", 1, "OUTDOOR_UNIT", kw=23.3), [held, other, piping])
     assert len(lines) == 1 and lines[0]["verdict"] == "NOT_COMPARABLE" and "AI_NO_EVIDENCE" in lines[0]["reason"]
+    assert lines[0]["holdCode"] == "AI_NO_EVIDENCE"
+    missing_capacity = _rule("SPEC", "outdoor_unit", "capacity_kw", ">=", 25, "kW")
+    assert check_rules(_units("XQ080OD01", 1, "OUTDOOR_UNIT"), [missing_capacity])[0]["holdCode"] is None
 
 
 def test_passing_units_give_no_lines_and_empty_inputs():
