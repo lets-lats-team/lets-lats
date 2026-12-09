@@ -178,11 +178,14 @@ test('A07: ExportView를 화면용으로 바꾼다 — latsChecks가 비면 UNVE
   });
 });
 
-test('A08 본문: 네 단계를 모두 보내고, 모두 PASS일 때만 PASS · 하지 않은 단계가 있으면 FAIL · 원인은 실패한 단계에만', () => {
+test('A08 본문: 네 단계를 모두 보내고, 모두 PASS일 때만 PASS · 실패한 단계가 있을 때만 FAIL · 원인은 실패한 단계에만', () => {
   const pass = { result: 'PASS' } as const;
   const all = { shdImport: pass, valueMatch: pass, hvcReopen: pass, systemCheck: pass };
   expect(overallResult(all)).toBe('PASS');
-  expect(overallResult({ ...all, valueMatch: { result: 'SKIPPED' } })).toBe('FAIL');
+  // 실패 없이 하지 않은 단계만 있으면 서버가 PASS도 FAIL도 받지 않는다(400): 결과를 정할 수 없다
+  expect(overallResult({ ...all, valueMatch: { result: 'SKIPPED' } })).toBeNull();
+  expect(() => latsCheckBody('1.9.14.0', 'ab', { ...all, valueMatch: { result: 'SKIPPED' } })).toThrow('네 단계를 모두 통과하거나 실패한 단계가 있어야 등록할 수 있습니다');
+  expect(overallResult({ ...all, valueMatch: { result: 'SKIPPED' }, hvcReopen: { result: 'FAIL' } })).toBe('FAIL');
   const body = latsCheckBody(' 1.9.14.0 ', 'ab', { ...all, hvcReopen: { result: 'PASS', note: '남은 메모' }, systemCheck: { result: 'FAIL', note: ' 경고 3건 ' } });
   expect(body).toEqual({
     appVersion: '1.9.14.0', sha256: 'ab', result: 'FAIL',
@@ -201,6 +204,9 @@ test('422 SHD_MODEL_UNSUPPORTED: code와 detail을 그대로, 항목은 targetKe
   expect(e.message).toBe('LATS에서 고를 수 없는 장비 모델이 있습니다. 모델 목록에서 다시 골라 확정하세요.');
   expect(targetName(e.details?.missing?.[0].targetKey)).toBe('실내기 1');
   expect(targetName('OAC-5-1:odu-2')).toBe('실외기 2');
+  // 서버의 실외기 키에는 번호가 없다. 도면 단위 키도 사람이 읽는 이름으로
+  expect(targetName('ODU-1:odu')).toBe('실외기');
+  expect(targetName('ODU-1:unit')).toBe('도면 단위');
   expect(targetName('OAC-5-1:seg-12:length')).toBe('구간 12 길이');
   expect(targetName(undefined)).toBeNull();
 });
@@ -368,6 +374,69 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     await expect(page.getByText('SHD 파일 열기통과')).toBeVisible();
     await expect(page.getByText('값 대조하지 않음')).toBeVisible();
     await expect(page.getByText('System Check실패 · 경고 3건')).toBeVisible();
+  });
+
+  test('실패 없이 하지 않은 단계만 있으면 [등록]을 막고, 등록 창을 다시 열면 처음 상태다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 시험');
+    await login(page);
+    await page.goto('/#exports?p=p_done');
+    await page.getByRole('button', { name: /출력 생성/ }).click();
+    await expect(page.getByText('준비 완료')).toBeVisible({ timeout: 15_000 });
+    await becomeVerifier(page);
+    await page.getByRole('button', { name: '결과 등록' }).click();
+
+    const dialog = page.getByRole('dialog');
+    const submit = dialog.getByRole('button', { name: /등록/ });
+    await dialog.getByLabel('값 대조', { exact: true }).selectOption('SKIPPED');
+    await expect(submit).toBeDisabled();
+    await expect(dialog.getByText('네 단계를 모두 통과하거나 실패한 단계가 있어야 등록할 수 있습니다')).toBeVisible();
+    // 실패한 단계가 생기면 FAIL로 등록할 수 있다
+    await dialog.getByLabel('저장 후 다시 열기', { exact: true }).selectOption('FAIL');
+    await dialog.getByLabel('저장 후 다시 열기 실패 원인').fill('열리지 않음');
+    await expect(submit).toBeEnabled();
+    await expect(dialog.getByText('네 단계를 모두 통과하거나 실패한 단계가 있어야 등록할 수 있습니다')).toHaveCount(0);
+
+    // 취소하고 다시 열면 고른 결과와 실패 원인이 남지 않는다
+    await dialog.getByRole('button', { name: '취소' }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('button', { name: '결과 등록' }).click();
+    for (const step of ['SHD 파일 열기', '값 대조', '저장 후 다시 열기', 'System Check']) await expect(dialog.getByLabel(step, { exact: true })).toHaveValue('PASS');
+    await expect(dialog.getByLabel('저장 후 다시 열기 실패 원인')).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+  });
+
+  test('작업이 없는 검증 담당 계정도 출력 ID 칸으로 출력을 열어 검증 결과를 등록한다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 시험');
+    await login(page);
+    await page.goto('/#exports?p=p_done');
+    await page.getByRole('button', { name: /출력 생성/ }).click();
+    await expect(page.getByText('준비 완료')).toBeVisible({ timeout: 15_000 });
+    const exportId = (await page.locator('dt:has-text("exportId") + dd').textContent())!.trim();
+
+    // 열린 작업과 마지막 출력을 지운다: 검증 담당자는 다른 사람의 작업을 열 수 없다(403).
+    // 주소에서 작업을 먼저 빼고 지워야, 화면의 상태가 열린 작업을 다시 저장하지 않는다. 지운 뒤에는 바로 새로 고친다(becomeVerifier)
+    await page.goto('/#exports');
+    await page.evaluate(() => {
+      localStorage.removeItem('letslats-last-export');
+      const ui = JSON.parse(localStorage.getItem('letslats-ui') ?? '{"state":{}}');
+      ui.state.currentProjectId = null;
+      localStorage.setItem('letslats-ui', JSON.stringify(ui));
+    });
+    await becomeVerifier(page);
+    await expect(page.getByText('열린 작업이 없습니다.')).toBeVisible();
+    await expect(page.getByRole('button', { name: /출력 생성/ })).toHaveCount(0);
+
+    await page.getByLabel('출력 ID').fill(exportId);
+    await page.getByRole('button', { name: '열기', exact: true }).click();
+    await page.getByRole('button', { name: '결과 등록' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: /등록/ }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText('System Check통과')).toBeVisible();
+
+    // 열 수 없는 작업이 주소에 있어도 출력 ID 칸은 보인다
+    await page.goto('/#exports?p=p_other');
+    await expect(page.getByLabel('출력 ID')).toBeVisible();
   });
 
   test('고저차를 고치고 [확정]하지 않았으면 일괄 확정을 막고, 고친 값은 줄의 [확정]으로 저장된다', async ({ page, isMobile }) => {

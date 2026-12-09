@@ -85,10 +85,10 @@ function mockAccount() {
 function fieldError(field: string, message: string) {
   return new ApiError(400, 'VALIDATION_FAILED', '입력한 내용을 확인해 주세요.', { errors: [{ field, message }] });
 }
-/** 서버 422 items의 targetKey 모양(OAC-5-1:idu-1). Mock 장비 ID(I1U · OU1 …)의 번호를 쓴다 */
+/** 서버 422 items의 targetKey 모양. 실내기는 번호가 붙고(OAC-5-1:idu-1) 실외기는 계통에 하나라 번호가 없다(ODU-1:odu) */
 function unitKey(v: ValueItem) {
-  const kind = (v.original as { elementKind?: string }).elementKind === 'OUTDOOR_UNIT' ? 'odu' : 'idu';
-  return `${v.systemKey ?? ''}:${kind}-${/\d+/.exec(v.elementId ?? '')?.[0] ?? '1'}`;
+  if ((v.original as { elementKind?: string }).elementKind === 'OUTDOOR_UNIT') return `${v.systemKey ?? ''}:odu`;
+  return `${v.systemKey ?? ''}:idu-${/\d+/.exec(v.elementId ?? '')?.[0] ?? '1'}`;
 }
 function requireVerifier() {
   if (mockAccount().role !== 'VERIFIER') throw new ApiError(403, 'FORBIDDEN', '검증 담당자만 사용할 수 있습니다.');
@@ -566,6 +566,11 @@ export class MockApiAdapter implements ApiAdapter {
     if (!e) throw new ApiError(404, 'NOT_FOUND', '출력을 찾을 수 없습니다.');
     if (Date.now() - e.startedAt < EXPORT_READY_MS || body.sha256 !== e.sha)
       throw new ApiError(409, 'EXPORT_NOT_CHECKABLE', '준비가 끝났고 SHA-256이 같은 출력에만 검증 기록을 등록할 수 있습니다.');
+    // 서버(LatsCheckRepository)와 같은 검사: PASS는 네 단계가 모두 PASS, FAIL은 FAIL인 단계가 있을 때만
+    const steps = Object.values(body.checks).map((c) => c.result);
+    if (body.result === 'PASS' && !steps.every((r) => r === 'PASS')) throw fieldError('result', '네 단계가 모두 통과해야 PASS로 기록할 수 있습니다.');
+    if (body.result === 'FAIL' && !steps.includes('FAIL')) throw fieldError('result', '실패한 단계가 있어야 FAIL로 기록할 수 있습니다.');
+    if (body.checks.systemCheck.result === 'FAIL' && !body.checks.systemCheck.note?.trim()) throw fieldError('checks.systemCheck.note', 'System Check가 실패면 원인을 적어야 합니다.');
     const latsCheckId = newId('lc');
     const me = mockAccount();
     e.checks = [{
