@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import ezdxf
@@ -341,6 +342,137 @@ def test_claim_returns_file_name_and_lease_can_be_extended_only_by_owner(db, raw
     assert db.extend_lease(analysis, 1) is True
     assert 590 <= row(raw, analysis)["lease_left"].total_seconds() <= 600
     assert db.extend_lease(analysis, 2) is False             # 다른 실행 번호는 lease를 건드리지 못한다
+    expire_lease(raw, analysis)
+    assert db.extend_lease(analysis, 1) is False
+
+
+def test_expired_analysis_cannot_finish_without_documents(db, raw):
+    analysis, _ = queued(raw)
+    db.claim_analysis()
+    expire_lease(raw, analysis)
+    assert not db.finish_analysis(analysis, 1, [], None, {"systems": [], "items": []})
+    assert row(raw, analysis)["state"] == "RUNNING"
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_document_results_share_references_and_commit_with_analysis(db, raw, first):
+    analysis, _ = queued(raw)
+    _, foreign_document = queued(raw)
+    document = uuid.uuid4()
+    raw.execute("""INSERT INTO document (id, project_id, role, object_key, file_name, file_size, request_id, request_hash)
+                   SELECT %s, project_id, 'NOTICE', %s, 'notice.pdf', 1, %s, 'h' FROM analysis WHERE id = %s""",
+                (document, f"notice/{document}", uuid.uuid4(), analysis))
+    job = db.claim_analysis()
+    assert [r["id"] for r in db.selected_documents(job["project_id"], [document, foreign_document])] == [document]
+    source = {"documentId": document, "kind": "PDF", "location": {"page": 1, "clauseNo": "2"}}
+    docs = {"items": [], "documentValues": [], "optionalDocFailed": not first}
+    if first:
+        docs["pipingMode"] = {"value": "REUSE_PIPE", "evidenceText": "기존 배관", "sourceRef": source}
+    else:
+        item = jobs.analysis_docs.doc_pipeline.held_comparison("compare:test", "시험 사유", source_refs=[source])
+        docs["items"].append(item)
+        docs["documentValues"].append({"sourceRef": source, "valueKey": "spec:capacity", "rawValue": "25 kW",
+                                       "normalized": None, "condition": {"value": 25}})
+    graph = {"systems": [], "items": []}
+    layers = [{"name": "PIPE", "entityCounts": {}, "textSamples": []}]
+    assert not db.finish_analysis(analysis, 2, layers, None, graph, roles=None if first else {}, documents=docs)
+    assert counts(raw, analysis) == (0, 0)
+    assert raw.execute("SELECT count(*) AS n FROM source_ref WHERE document_id = %s", (document,)).fetchone()["n"] == 0
+    assert db.finish_analysis(analysis, 1, layers, {"floorCount": {"value": 2}}, graph,
+                              roles=None if first else {}, documents=docs)
+    outcome = row(raw, analysis)
+    assert outcome["state"] == "REVIEW" and outcome["error_code"] == (None if first else "OPTIONAL_DOC_FAILED")
+    assert counts(raw, analysis) == (1, 0)
+    ref, = raw.execute("SELECT id, location_json FROM source_ref WHERE document_id = %s", (document,)).fetchall()
+    assert ref["location_json"] == source["location"]
+    if first:
+        assert outcome["suggested_inputs_json"] == {"floorCount": {"value": 2}, "pipingMode": {
+            "value": "REUSE_PIPE", "evidenceText": "기존 배관", "sourceRefId": str(ref["id"])}}
+    else:
+        item = raw.execute("SELECT * FROM review_item WHERE analysis_id = %s", (analysis,)).fetchone()
+        value = raw.execute("SELECT * FROM document_value WHERE analysis_id = %s", (analysis,)).fetchone()
+        assert (item["kind"], item["verdict"], item["status"]) == ("COMPARISON", "NOT_COMPARABLE", "HELD")
+        assert item["system_graph_id"] is None and not item["shd_required"] and item["hold_code"] is None
+        assert item["source_ref_ids"] == [str(ref["id"])] and value["source_ref_id"] == ref["id"]
+        assert value["normalized_json"] is None and value["condition_json"] == {"value": 25}
+
+
+def test_document_storage_error_rolls_back_preceding_reference_and_layers(db, raw):
+    analysis, drawing = queued(raw)
+    db.claim_analysis()
+    source = {"documentId": drawing, "kind": "PDF", "location": {"page": 1}}
+    invalid = {**source, "documentId": uuid.uuid4()}
+    item = jobs.analysis_docs.doc_pipeline.held_comparison("compare:test", "시험 사유", source_refs=[source, invalid])
+    docs = {"items": [item], "documentValues": [], "optionalDocFailed": False}
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        db.finish_analysis(analysis, 1, [{"name": "PIPE", "entityCounts": {}, "textSamples": []}], None,
+                           {"systems": [], "items": []}, roles={}, documents=docs)
+
+    assert row(raw, analysis)["state"] == "RUNNING"
+    assert counts(raw, analysis) == (0, 0)
+    assert raw.execute("SELECT count(*) AS n FROM source_ref WHERE document_id = %s", (drawing,)).fetchone()["n"] == 0
+
+
+def test_concurrent_analyses_can_store_references_to_the_same_document(db, raw, conninfo):
+    first, _ = queued(raw)
+    second, document = uuid.uuid4(), uuid.uuid4()
+    raw.execute("""INSERT INTO document (id, project_id, role, object_key, file_name, file_size, request_id, request_hash)
+                   SELECT %s, project_id, 'SPEC', %s, 'spec.pdf', 1, %s, 'h' FROM analysis WHERE id = %s""",
+                (document, f"spec/{document}", uuid.uuid4(), first))
+    raw.execute("""INSERT INTO analysis (id, project_id, drawing_id, input_json, request_id, request_hash, state)
+                   SELECT %s, project_id, drawing_id, input_json, %s, 'h', 'QUEUED' FROM analysis WHERE id = %s""",
+                (second, uuid.uuid4(), first))
+    assert {db.claim_analysis()["id"], db.claim_analysis()["id"]} == {first, second}
+    source = {"documentId": document, "kind": "PDF", "location": {"page": 1}}
+    item = jobs.analysis_docs.doc_pipeline.held_comparison("compare:test", "시험 사유", source_refs=[source])
+    docs = {"items": [item], "documentValues": [], "optionalDocFailed": False}
+    ready = threading.Barrier(2, timeout=10)
+
+    def finish(analysis):
+        worker = jobs.Db(conninfo)
+        try:
+            ready.wait()
+            return worker.finish_analysis(analysis, 1, [], None, {"systems": [], "items": []}, roles={}, documents=docs)
+        finally:
+            worker.conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert list(executor.map(finish, [first, second])) == [True, True]
+    rows = raw.execute("""SELECT r.analysis_id, s.document_id, s.id FROM review_item r
+                          JOIN source_ref s ON s.id::text = r.source_ref_ids->>0 WHERE r.analysis_id = ANY(%s)""",
+                       ([first, second],)).fetchall()
+    assert {r["analysis_id"] for r in rows} == {first, second}
+    assert {r["document_id"] for r in rows} == {document}
+    assert len({r["id"] for r in rows}) == 2
+
+
+def test_reclaimed_during_document_download_does_not_call_ai_or_finish(db, raw, dxf, monkeypatch):
+    analysis, _ = queued(raw, ai_enabled=True)
+    document = uuid.uuid4()
+    raw.execute("""INSERT INTO document (id, project_id, role, object_key, file_name, file_size, request_id, request_hash)
+                   SELECT %s, project_id, 'NOTICE', %s, 'notice.pdf', 1, %s, 'h' FROM analysis WHERE id = %s""",
+                (document, f"notice/{document}", uuid.uuid4(), analysis))
+    raw.execute("UPDATE analysis SET input_json = %s WHERE id = %s", (json.dumps({"documentIds": [str(document)]}), analysis))
+    job = db.claim_analysis()
+    storage = Storage(dxf)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def reclaim(key, path):
+        expire_lease(raw, analysis)
+        assert db.claim_analysis()["attempt"] == 2
+        path.write_bytes(b"pdf")
+
+    def unexpected(*_):
+        pytest.fail("소유권을 잃은 실행이 문서 모델 호출에 진입함")
+
+    storage.download_optional = reclaim
+    monkeypatch.setattr(jobs.analysis_docs, "compare_documents", unexpected)
+    jobs.handle_analysis(db, storage, job)
+    outcome = row(raw, analysis)
+    assert (outcome["attempt_no"], outcome["state"], outcome["error_code"]) == (2, "RUNNING", None)
+    assert counts(raw, analysis) == (0, 0)
 
 
 def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monkeypatch):

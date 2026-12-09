@@ -233,10 +233,10 @@ def check_rules(units: list[dict], rules: list[dict]) -> list[dict]:
         v = _value(r)
         if v is None:
             held = next(iter(r.candidates.values())).value if r.candidates else None
-            if r.status == "HELD" and (held is None or held.get("attribute") in ("model", "capacity_kw")):
+            evidence = _evidence(r) or ([r.source] if r.source else [])
+            if evidence and r.status == "HELD" and (held is None or held.get("attribute") in ("model", "capacity_kw")):
                 out.append(_line("NOT_COMPARABLE", kind=UNIT_KIND.get((held or {}).get("item")),
-                                 evidence=_evidence(r) or ([r.source] if r.source else []),
-                                 hold_code=r.hold_code,
+                                 evidence=evidence, hold_code=r.hold_code,
                                  reason=f"{entry['role']} 조건을 읽지 못함 ({r.hold_code})"))
             continue
         kind, attr = UNIT_KIND.get(v.get("item")), v.get("attribute")
@@ -244,6 +244,8 @@ def check_rules(units: list[dict], rules: list[dict]) -> list[dict]:
             continue
         evidence = _evidence(r)
         if attr == "model" and v["operator"] == "=":
+            if entry.get("incomplete"):
+                continue  # 실패한 묶음에 허용 모델이 더 있을 수 있다.
             # 한 문서에서 '=' 모델 목록이 여러 조항에 나뉘면 조항마다 대상이 다를 수 있다. 어느 목록에도 없을 때만 어긴 것
             doc_id = r.source.document_id if r.source else None
             if doc_id is None and evidence:
