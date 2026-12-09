@@ -3252,6 +3252,21 @@
             "example" : "11",
             "nullable" : true
           },
+          "kind" : {
+            "type" : "string",
+            "example" : "INDOOR_UNIT",
+            "nullable" : true
+          },
+          "model" : {
+            "type" : "string",
+            "example" : "AM072BN4DBH1",
+            "nullable" : true
+          },
+          "reason" : {
+            "type" : "string",
+            "example" : "내역서의 장비 모델을 확인할 수 없음",
+            "nullable" : true
+          },
           "unit" : {
             "type" : "string",
             "example" : "대",
