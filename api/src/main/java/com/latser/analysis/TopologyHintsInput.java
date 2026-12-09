@@ -1,0 +1,65 @@
+package com.latser.analysis;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.latser.analysis.TopologyHints.LinkHint;
+import com.latser.analysis.TopologyHints.UnitHint;
+import com.latser.common.InvalidRequestException;
+import com.latser.common.Nullable;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Size;
+
+import java.util.List;
+
+@Schema(description = "A03 배관 잇기와 장비 종류 지정 입력. 좌표는 mm, y축 위쪽(GET /topology와 같다). floors는 층(to) - 층(from)이다")
+public record TopologyHintsInput(
+        @Nullable @Size(max = 500) List<@jakarta.validation.constraints.NotNull @Valid LinkHint> links,
+        @Nullable @Size(max = 500) List<@jakarta.validation.constraints.NotNull @Valid UnitHint> units) {
+
+    /** Jackson 직렬화 대상이 되지 않도록 is 또는 get 접두사를 쓰지 않고 @JsonIgnore도 함께 둔다 */
+    @JsonIgnore
+    public boolean hasAny() {
+        return (links != null && !links.isEmpty()) || (units != null && !units.isEmpty());
+    }
+
+    /** A04 저장과 응답용 정규화. 비어 있으면 null */
+    @JsonIgnore
+    public TopologyHints normalizedOrNull() {
+        if (!hasAny()) {
+            return null;
+        }
+        return new TopologyHints(
+                links == null ? List.of() : List.copyOf(links),
+                units == null ? List.of() : List.copyOf(units));
+    }
+
+    /** JSON 숫자가 double 범위 밖으로 넘쳐 Infinity가 되거나 NaN이 들어온 경우를 400으로 거절한다 */
+    void requireFiniteCoordinates() {
+        if (links != null) {
+            for (int i = 0; i < links.size(); i++) {
+                LinkHint link = links.get(i);
+                requireFinitePoint("topologyHints.links[%d].from".formatted(i), link.from());
+                requireFinitePoint("topologyHints.links[%d].to".formatted(i), link.to());
+            }
+        }
+        if (units != null) {
+            for (int i = 0; i < units.size(); i++) {
+                UnitHint unit = units.get(i);
+                if (!Double.isFinite(unit.x())) {
+                    throw new InvalidRequestException("topologyHints.units[%d].x".formatted(i), "유한한 숫자여야 합니다.");
+                }
+                if (!Double.isFinite(unit.y())) {
+                    throw new InvalidRequestException("topologyHints.units[%d].y".formatted(i), "유한한 숫자여야 합니다.");
+                }
+            }
+        }
+    }
+
+    private static void requireFinitePoint(String field, List<Double> point) {
+        for (int axis = 0; axis < point.size(); axis++) {
+            if (!Double.isFinite(point.get(axis))) {
+                throw new InvalidRequestException("%s[%d]".formatted(field, axis), "유한한 숫자여야 합니다.");
+            }
+        }
+    }
+}

@@ -86,6 +86,60 @@ class AnalysisRequestTest {
     }
 
     @Test
+    void topologyHintsEmptyFormsAreIdempotentAndOrderChangeIs409() throws Exception {
+        String requestId = UUID.randomUUID().toString();
+        String roles = "\"layerRoles\": {\"PIPE\": \"REFRIGERANT_PIPE\"}";
+        String analysisId = accepted(postJson(analyses,
+                "{\"drawingId\": \"%s\", %s, \"requestId\": \"%s\"}".formatted(drawing, roles, requestId)));
+        for (String extra : List.of(
+                "\"topologyHints\": null",
+                "\"topologyHints\": {}",
+                "\"topologyHints\": {\"links\": [], \"units\": []}",
+                "\"topologyHints\": {\"links\": null, \"units\": null}",
+                "\"topologyHints\": {\"links\": []}")) {
+            String body = "{\"drawingId\": \"%s\", %s, %s, \"requestId\": \"%s\"}".formatted(drawing, roles, extra, requestId);
+            assertThat(accepted(postJson(analyses, body))).as(extra).isEqualTo(analysisId);
+        }
+
+        // 비어 있지 않은 배열은 순서를 유지하므로 순서만 바꾼 재전송은 409다
+        String orderedReq = UUID.randomUUID().toString();
+        String first = """
+                {"drawingId": "%s", %s,
+                 "topologyHints": {"units": [{"x": 100.0, "y": 200.0, "kind": "OUTDOOR"}, {"x": 300.0, "y": 400.0, "kind": "INDOOR"}]},
+                 "requestId": "%s"}""".formatted(drawing, roles, orderedReq);
+        String second = """
+                {"drawingId": "%s", %s,
+                 "topologyHints": {"units": [{"x": 300.0, "y": 400.0, "kind": "INDOOR"}, {"x": 100.0, "y": 200.0, "kind": "OUTDOOR"}]},
+                 "requestId": "%s"}""".formatted(drawing, roles, orderedReq);
+        accepted(postJson(analyses, first));
+        conflict(postJson(analyses, second));
+    }
+
+    @Test
+    void nonEmptyTopologyHintsWithoutLayerRolesIs400BeforeIdempotencyLookup() throws Exception {
+        String requestId = UUID.randomUUID().toString();
+        accepted(postJson(analyses, "{\"drawingId\": \"%s\", \"requestId\": \"%s\"}".formatted(drawing, requestId)));
+        // 기존 requestId로 재전송해도 layerRoles 없는 비어 있지 않은 힌트는 409가 아니라 400이다
+        String invalid = """
+                {"drawingId": "%s",
+                 "topologyHints": {"units": [{"x": 100.0, "y": 200.0, "kind": "OUTDOOR"}]},
+                 "requestId": "%s"}""".formatted(drawing, requestId);
+        postJson(analyses, invalid)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.errors[0].field").value("topologyHints"));
+        // 신규 requestId도 400
+        String freshInvalid = """
+                {"drawingId": "%s",
+                 "topologyHints": {"links": [{"from": [0.0, 0.0], "to": [1000.0, 0.0], "floors": 1}]},
+                 "requestId": "%s"}""".formatted(drawing, UUID.randomUUID());
+        postJson(analyses, freshInvalid)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.errors[0].field").value("topologyHints"));
+    }
+
+    @Test
     void keyOrderDoesNotChangeTheHash() throws Exception {
         String requestId = UUID.randomUUID().toString();
         String analysisId = accepted(postJson(analyses, """

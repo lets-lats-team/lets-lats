@@ -78,6 +78,26 @@ export interface paths {
         patch: operations["saveReviews"];
         trace?: never;
     };
+    "/api/analyses/{analysisId}/topology": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A04B 배관 잇기 정보 조회
+         * @description 역할 확정 분석이 끝난 뒤 배관 묶음과 열린 끝, 장비 좌표를 mm 단위로 돌려준다.
+         */
+        get: operations["getTopology"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/login": {
         parameters: {
             query?: never;
@@ -398,6 +418,7 @@ export interface components {
              */
             scale?: number | null;
             scope: components["schemas"]["Scope"];
+            topologyHints?: components["schemas"]["TopologyHints"] | (null);
             unit?: components["schemas"]["DrawingUnit"] | (null);
         };
         /**
@@ -661,6 +682,7 @@ export interface components {
              */
             scale?: number | null;
             scope?: components["schemas"]["Scope"] | (null);
+            topologyHints?: components["schemas"]["TopologyHintsInput"] | (null);
             unit?: components["schemas"]["DrawingUnit"] | (null);
         };
         /** @description A02 업로드한 파일을 문서로 등록. 같은 requestId에 같은 입력이면 기존 문서를 돌려준다 */
@@ -1846,6 +1868,140 @@ export interface components {
             /** @example OAC-5-1 */
             systemKey: string;
         };
+        /** @description 계통 또는 아직 실외기에 이어지지 않은 배관 묶음 */
+        TopologyFragment: {
+            /**
+             * @description null이면 완성된 계통. NO_OUTDOOR, DISCONNECTED, CYCLE, MULTIPLE_OUTDOOR, NOT_BINARY, UNKNOWN_UNIT_KIND 등
+             * @example NO_OUTDOOR
+             */
+            holdReason?: string | null;
+            /**
+             * Format: int32
+             * @description 이 묶음에 속한 실내기 수
+             * @example 3
+             */
+            indoorUnitCount: number;
+            pipes: components["schemas"]["TopologyPipe"][];
+            /** @example OAC-5-1 */
+            systemKey: string;
+            terminals: components["schemas"]["TopologyTerminal"][];
+            units: components["schemas"]["TopologyUnit"][];
+        };
+        /** @description A04 분석에 적용된 배관 잇기와 장비 종류 지정. 좌표는 mm, y축 위쪽(GET /topology와 같다). floors는 층(to) - 층(from)이다 */
+        TopologyHints: {
+            links: components["schemas"]["TopologyLinkHint"][];
+            units: components["schemas"]["TopologyUnitHint"][];
+        };
+        /** @description A03 배관 잇기와 장비 종류 지정 입력. 좌표는 mm, y축 위쪽(GET /topology와 같다). floors는 층(to) - 층(from)이다 */
+        TopologyHintsInput: {
+            links?: components["schemas"]["TopologyLinkHint"][] | null;
+            units?: components["schemas"]["TopologyUnitHint"][] | null;
+        };
+        /** @description 열린 끝과 열린 끝 또는 실외기를 잇는 지정 */
+        TopologyLinkHint: {
+            /**
+             * Format: int32
+             * @description 층 차이. 층(to) - 층(from)
+             * @example 2
+             */
+            floors: number;
+            /**
+             * @description 출발 좌표 [x, y](mm)
+             * @example [
+             *       1000,
+             *       2000
+             *     ]
+             */
+            from: number[];
+            /**
+             * @description 도착 좌표 [x, y](mm)
+             * @example [
+             *       3500,
+             *       2000
+             *     ]
+             */
+            to: number[];
+        };
+        /** @description 배관 폴리라인(mm) */
+        TopologyPipe: {
+            /**
+             * @description [x, y] 점 목록(mm)
+             * @example [
+             *       [
+             *         1200,
+             *         3400
+             *       ],
+             *       [
+             *         5200,
+             *         3400
+             *       ]
+             *     ]
+             */
+            points: number[][];
+        };
+        /** @description 배관 끝점(mm). kind는 OPEN, INDOOR, OUTDOOR, UNIT */
+        TopologyTerminal: {
+            /** @example OPEN */
+            kind: string;
+            /**
+             * Format: double
+             * @example 1200
+             */
+            x: number;
+            /**
+             * Format: double
+             * @example 3400
+             */
+            y: number;
+        };
+        /** @description 장비 위치(mm). kind는 INDOOR, OUTDOOR, UNIT */
+        TopologyUnit: {
+            /** @example OUTDOOR */
+            kind: string;
+            /**
+             * Format: double
+             * @example 1200
+             */
+            x: number;
+            /**
+             * Format: double
+             * @example 3900
+             */
+            y: number;
+        };
+        /** @description 장비 종류 지정 */
+        TopologyUnitHint: {
+            kind: components["schemas"]["UnitHintKind"];
+            /**
+             * Format: double
+             * @description x 좌표(mm)
+             * @example 1000
+             */
+            x: number;
+            /**
+             * Format: double
+             * @description y 좌표(mm)
+             * @example 2000
+             */
+            y: number;
+        };
+        /** @description A04B 배관 잇기 화면용 배관 묶음과 열린 끝, 장비 좌표. 좌표는 mm, 도면 좌표계(y 위쪽)다 */
+        TopologyView: {
+            bounds: components["schemas"]["Bounds"];
+            fragments: components["schemas"]["TopologyFragment"][];
+            /**
+             * Format: int32
+             * @description 자리를 찾지 못한 배관 잇기 지정 수
+             * @example 0
+             */
+            unmatchedLinkHints: number;
+            /**
+             * Format: int32
+             * @description 자리를 찾지 못한 장비 종류 지정 수
+             * @example 0
+             */
+            unmatchedUnitHints: number;
+        };
         /** @description SHD 출력을 막은 검토 항목 */
         UnconfirmedItem: {
             /** @example USER_HELD */
@@ -1860,6 +2016,12 @@ export interface components {
             /** @example OAC-1:seg-12:length */
             targetKey: string;
         };
+        /**
+         * @description 지정할 장비 종류
+         * @example OUTDOOR
+         * @enum {string}
+         */
+        UnitHintKind: "OUTDOOR" | "INDOOR";
         /** @description A02A 서명 업로드 주소. 화면은 headers를 모두 그대로 붙여 uploadUrl에 PUT한다. 본문은 A02A에 보낸 fileSize와 같은 바이트를 한 번에 보낸다(chunked 전송 불가). 크기나 형식이 다르면 S3가 403을 돌려준다 */
         UploadTicket: {
             /**
@@ -2237,6 +2399,65 @@ export interface operations {
             };
             /** @description Unsupported Media Type */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getTopology: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @example 3f0c2a4e-8d1b-4c3e-9a57-2b6d8e1f4a90 */
+                analysisId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopologyView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

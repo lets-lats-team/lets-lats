@@ -20,5 +20,7 @@ public record AnalysisInput(
         @Schema(example = "4") @Nullable Integer floorCount,
         @Schema(example = "3.6") @Nullable Double floorHeightM,
         @Nullable
-        Map<String, LayerRole> layerRoles) {
+        Map<String, LayerRole> layerRoles,
+        @Nullable
+        TopologyHints topologyHints) {
 }

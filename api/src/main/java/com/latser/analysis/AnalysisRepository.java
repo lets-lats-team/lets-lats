@@ -9,12 +9,24 @@ import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.latser.common.ApiException;
+import com.latser.common.ErrorCode;
+import com.latser.common.NotFoundException;
 
 @Repository
 class AnalysisRepository {
 
     record Row(UUID id, UUID projectId, AnalysisState state, String stage, String errorCode, int attemptNo,
-               int reviewVersion, int compareVersion, String inputJson, String suggestedInputsJson) {
+               int reviewVersion, int compareVersion, String inputJson, String suggestedInputsJson, String topologyMetaJson) {
+    }
+
+    record GraphRow(String systemKey, String graphJson) {
+    }
+
+    record TopologySnapshot(Row analysis, List<GraphRow> graphs) {
     }
 
     record LayerRow(String name, String entityCounts, String textSamples, String role, String aiCandidates) {
@@ -70,13 +82,13 @@ class AnalysisRepository {
     Optional<Row> find(UUID id) {
         return jdbc.sql("""
                 SELECT id, project_id, state, stage, error_code, attempt_no, review_version, compare_version, input_json,
-                       suggested_inputs_json
+                       suggested_inputs_json, topology_meta_json
                 FROM analysis WHERE id = ?""")
                 .param(id)
                 .query((rs, n) -> new Row(rs.getObject("id", UUID.class), rs.getObject("project_id", UUID.class),
                         AnalysisState.valueOf(rs.getString("state")), rs.getString("stage"), rs.getString("error_code"),
                         rs.getInt("attempt_no"), rs.getInt("review_version"), rs.getInt("compare_version"),
-                        rs.getString("input_json"), rs.getString("suggested_inputs_json")))
+                        rs.getString("input_json"), rs.getString("suggested_inputs_json"), rs.getString("topology_meta_json")))
                 .optional();
     }
 
@@ -126,5 +138,32 @@ class AnalysisRepository {
     Optional<String> graph(UUID analysisId, String systemKey) {
         return jdbc.sql("SELECT graph_json FROM system_graph WHERE analysis_id = ? AND system_key = ?")
                 .params(analysisId, systemKey).query(String.class).optional();
+    }
+
+    List<GraphRow> graphs(UUID analysisId) {
+        return jdbc.sql("SELECT system_key, graph_json FROM system_graph WHERE analysis_id = ?")
+                .param(analysisId)
+                .query((rs, n) -> new GraphRow(rs.getString("system_key"), rs.getString("graph_json")))
+                .list();
+    }
+
+    /** 분석 소유자, 상태, 미매칭 메타데이터, 계통 그래프를 한 REPEATABLE_READ 스냅샷에서 읽는다(삭제 경합 방지) */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public TopologySnapshot readTopology(UUID analysisId, UUID userId) {
+        UUID owner = jdbc.sql("""
+                        SELECT p.owner_id FROM analysis a JOIN project p ON p.id = a.project_id
+                        WHERE a.id = ?""")
+                .param(analysisId)
+                .query(UUID.class)
+                .optional()
+                .orElseThrow(NotFoundException::new);
+        if (!owner.equals(userId)) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        Row row = find(analysisId).orElseThrow(NotFoundException::new);
+        if (row.state() != AnalysisState.REVIEW || row.stage() != null) {
+            throw new ApiException(ErrorCode.ANALYSIS_NOT_READY, Map.of("currentState", row.state().name()));
+        }
+        return new TopologySnapshot(row, graphs(analysisId));
     }
 }
