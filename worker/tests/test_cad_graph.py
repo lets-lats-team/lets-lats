@@ -170,6 +170,18 @@ def test_missing_floor_height_holds_only_riser_segment():
     assert by["seg-2:length"]["status"] == by["seg-2:height"]["status"] == "PENDING"
 
 
+def test_riser_without_floor_groups_still_marks_estimated_elbows():
+    doc = drawing()
+    for block in list(doc.modelspace().query('INSERT')):
+        block.explode()
+
+    seg, *flat = system(run(doc))["graph"]["segments"]
+    assert (seg["riserFloors"], seg["lengthM"], seg["elbowCount"]) == (None, None, 3)
+    assert seg["estimated"] == ["riserElbows"]
+    # 입상이 없는 구간은 층 수가 0이고 추정 표시가 없다(API는 riserFloors null을 추정으로 본다)
+    assert [(s["riserFloors"], s["estimated"]) for s in flat] == [(0, [])] * 4
+
+
 def test_reuse_pipe_makes_diameter_required_and_holds_unread():
     by = items(system(run(pipingMode="REUSE_PIPE")))
     assert all(by[f"seg-{n}:diameter"]["shdRequired"] for n in range(1, 6))
