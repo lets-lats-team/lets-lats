@@ -42,7 +42,7 @@ const HOLD: Partial<Record<HoldCode | string, { short: string; guide: string; in
   CAD_NO_OUTDOOR: { short: '실외기에 이어지지 않은 배관입니다', guide: '실외기에 이어지지 않은 배관입니다. 배관 잇기로 실외기와 이어 주세요.', input: 'LINK' },
   CAD_UNKNOWN_UNIT_KIND: { short: '실내기인지 실외기인지 알 수 없습니다', guide: '실내기인지 실외기인지 알 수 없습니다. 배관 잇기에서 장비 종류를 정해 주세요.', input: 'LINK' },
   CAD_MULTIPLE_OUTDOOR: { short: '실외기가 여러 대 이어져 있습니다', guide: '실외기가 여러 대 이어져 있습니다. 원본을 보고 배관 잇기에서 계통을 정리해 주세요.', input: 'LINK' },
-  CAD_NOT_BINARY: { short: '두 갈래로 나뉘지 않는 배관이 있습니다', guide: '두 갈래로 나뉘지 않는 배관이 있습니다. 원본을 보고 배관 잇기에서 이음을 확인해 주세요.', input: 'LINK' },
+  CAD_NOT_BINARY: { short: '헤더 또는 분기 연결 문제로 SHD를 만들 수 없습니다', guide: '헤더처럼 세 갈래 이상으로 나뉘거나 분기관 연결이 빠진 계통은 SHD로 만들 수 없습니다. 원본에서 분기 형식과 이음을 확인해 주세요.', input: 'LINK' },
   CAD_CYCLE: { short: '배관이 고리 모양으로 이어져 있습니다', guide: '배관이 고리 모양으로 이어져 있습니다. 원본을 보고 배관 잇기에서 이음을 확인해 주세요.', input: 'LINK' },
   CAD_TOO_DEEP: { short: '분기 단계가 너무 많습니다', guide: '분기 단계가 너무 많습니다. 원본을 보고 배관 잇기에서 이음을 확인해 주세요.', input: 'LINK' },
   USER_HELD: { short: '담당자가 보류했습니다', guide: '담당자가 보류했습니다.', input: 'LENGTH' },
