@@ -5092,6 +5092,12 @@
             },
             "minItems" : 1
           },
+          "riserElbowsEstimated" : {
+            "type" : "boolean",
+            "description" : "판독 엘보 수에 입상 추정치를 더했으면 true",
+            "example" : true,
+            "nullable" : true
+          },
           "tag" : {
             "type" : "string",
             "example" : "OAC-5-1",

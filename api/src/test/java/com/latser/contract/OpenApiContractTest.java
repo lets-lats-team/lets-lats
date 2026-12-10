@@ -351,7 +351,8 @@ class OpenApiContractTest {
                 Set.of("evidenceKey"));
         assertShape("LatsChecks", Set.of("extra"), Set.of("shdImport", "valueMatch", "hvcReopen", "systemCheck"));
         assertShape("CheckStep", Set.of("result"), Set.of("note"));
-        assertShape("PreviewElement", Set.of("elementId", "elementKind", "points"), Set.of("tag", "fromNodeId", "toNodeId"));
+        assertShape("PreviewElement", Set.of("elementId", "elementKind", "points"),
+                Set.of("tag", "fromNodeId", "toNodeId", "riserElbowsEstimated"));
         assertShape("Problem",
                 Set.of("type", "title", "status", "detail", "instance", "code"),
                 Set.of("errors", "currentReviewVersion", "currentState", "allowedExtensions", "items", "expectedVersion"));

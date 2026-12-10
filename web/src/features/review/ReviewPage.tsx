@@ -253,6 +253,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
         <h3>배관 · 원본 근거</h3>
         <dl className="kv">
           <dt>관경 (mm)</dt><dd>Ø{it.diameterMm}</dd>
+          {it.elbowCount != null && <><dt>엘보</dt><dd>{it.elbowCount}개{it.riserElbowsEstimated && ' · 판독값에 입상 추정 포함'}</dd></>}
           <dt>원본 핸들</dt><dd>{it.sourceRef.handle}</dd>
           <dt>레이어</dt><dd>{it.sourceRef.layer}</dd>
         </dl>

@@ -1480,6 +1480,11 @@ export interface components {
              *     ]
              */
             points: number[][];
+            /**
+             * @description 판독 엘보 수에 입상 추정치를 더했으면 true
+             * @example true
+             */
+            riserElbowsEstimated?: boolean | null;
             /** @example OAC-5-1 */
             tag?: string | null;
             /**
