@@ -979,6 +979,9 @@ def test_export_deterministic_failures_mark_failed_immediately_with_stage_logs(d
     run_and_check({"system_name": "ODU-1", "outdoor": {"model": "RPUW082X9V"},
                    "root": {"type": "INDOOR", "model": "RNW072PA2S", "children": None, "pipe": {"real_m": 3.0, "elbows": 0}}},
                   "SHD_INVALID_SNAPSHOT")
+    branch = skeleton.SNAPSHOT["root"]
+    run_and_check(skeleton.SNAPSHOT | {"root": branch | {"children": branch["children"][:1]}},
+                  "SHD_INVALID_SNAPSHOT")
 
     # 3) 대상 버전 불일치, 미지원 형식
     run_and_check(skeleton.SNAPSHOT, "TARGET_VERSION_MISMATCH", target_version="1.9.13.0")
