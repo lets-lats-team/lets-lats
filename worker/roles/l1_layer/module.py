@@ -12,12 +12,14 @@ settle      두 모델로 확인한 결과(G5)에서 쓸 후보와 보류 코드
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 from ..contract import CONTRACT_VERSION, AIResult, AITask, Candidate, DocumentRef, Evidence, Part, RoleContext, normalize_text
 from . import checks
 
 HERE = Path(__file__).resolve().parent
+log = logging.getLogger("worker")
 PROMPT_VERSION = "l1-v3"
 SAMPLE_CHARS = 200          # 글자 예시 하나를 보낼 때 최대 글자 수
 REASON_CHARS = 80           # 판단 이유는 화면 한 줄로 보인다. 프롬프트는 40자를 요구하고 넘치면 여기서 자른다
@@ -26,6 +28,19 @@ REASON_CHARS = 80           # 판단 이유는 화면 한 줄로 보인다. 프�
 MAX_LAYERS = 30
 # 두 모델의 답이 같아야 하는 역할(AI 설계 7장 1번). 계통과 관경에 들어간다
 CROSS_CHECK_ROLES = ("REFRIGERANT_PIPE", "DRAIN_PIPE", "DEMOLITION", "LEGEND_TABLE", "BRANCH_FITTING", "UNIT_LABEL", "PIPE_TAG")
+
+
+def diagram_copies(layers: list[dict]) -> set[str]:
+    """LATS CAD 계통도 사본(_DIA) 레이어 이름. 평면 장비와 배관을 계통도로 옮긴 레이어라 역할을 주면 장비를 두 번 센다."""
+    # 도면을 읽을 때와 같이 casefold로 이름을 비교한다(upper는 다른 이름을 같은 키로 만들 수 있다)
+    kinds = {x["name"].casefold(): {t for t, n in x["entityCounts"].items() if n > 0} for x in layers}
+    copies = set()
+    for name in (x["name"] for x in layers):
+        key = name.casefold()
+        base = key.removesuffix("_dia")
+        if base and base != key and kinds[key] and kinds.get(base) and kinds[key] <= kinds[base]:
+            copies.add(name)
+    return copies
 
 
 class L1LayerModule:
@@ -45,8 +60,12 @@ class L1LayerModule:
         room = ctx.limits().max_prompt_tokens - ctx.count_tokens(self.system_prompt)
         chunks: list[list[tuple[dict, str]]] = []
         size = 0
-        for layer in ctx.layer_summary():
-            if not any(layer["entityCounts"].values()):
+        layers = ctx.layer_summary()
+        copies = diagram_copies(layers)
+        if copies:
+            log.info("계통도 사본 레이어 %d개는 보내지 않는다: %s", len(copies), ", ".join(sorted(copies)))
+        for layer in layers:
+            if layer["name"] in copies or not any(layer["entityCounts"].values()):
                 continue
             # 보내는 글자 예시만 자른다. G2는 private의 원래 예시와 비교하므로 잘린 예시를 옮긴 근거도 통과한다
             sent = {"name": layer["name"], "entityCounts": layer["entityCounts"],

@@ -8,7 +8,7 @@ from worker.gateway import harness
 from worker.gateway.providers.fake import FakeProvider
 from worker.roles import registry
 from worker.roles.contract import DocumentRef, RoleLimits, schema_violations
-from worker.roles.l1_layer.module import MODULE
+from worker.roles.l1_layer.module import MODULE, diagram_copies
 from worker.roles.testing import FakeContext
 
 DOC = DocumentRef(id=uuid4(), role="DRAWING", file_name="한신대.dwg", extension="dwg")
@@ -107,6 +107,31 @@ def test_empty_layers_are_not_sent():
     assert [list(t.private["layers"]) for t in tasks] == [["드레인"]]
     assert "DEFPOINTS" not in tasks[0].parts[0].text
     assert MODULE.prepare(FakeContext(layers=[EMPTY]), DOC) == []
+
+
+def lay(name, **counts):
+    return {"name": name, "entityCounts": counts, "textSamples": []}
+
+
+def test_diagram_copies_are_not_sent_and_base_layers_are_sent():
+    layers = [lay("LATS_EQ_IDU", INSERT=78), lay("LATS_EQ_IDU_DIA", INSERT=78),
+              lay("LATS_PIPE_REFRIGERANT", LWPOLYLINE=168, LINE=17), lay("LATS_PIPE_REFRIGERANT_dia", LWPOLYLINE=148),
+              lay("lats_eq_odu", INSERT=3), lay("LATS_EQ_ODU_DIA", INSERT=2)]
+    assert diagram_copies(layers) == {"LATS_EQ_IDU_DIA", "LATS_PIPE_REFRIGERANT_dia", "LATS_EQ_ODU_DIA"}
+    tasks = MODULE.prepare(FakeContext(layers=layers), DOC)
+    assert [n for t in tasks for n in t.private["layers"]] == ["LATS_EQ_IDU", "LATS_PIPE_REFRIGERANT", "lats_eq_odu"]
+
+
+def test_diagram_copy_is_kept_when_base_does_not_cover_it():
+    layers = [lay("ALONE_DIA", LINE=1),                               # 기준 레이어 없음
+              lay("EMPTY_BASE", LINE=0), lay("EMPTY_BASE_DIA", LINE=2),   # 기준에 개체 없음
+              lay("BASE", LINE=1), lay("BASE_DIA", LINE=0),               # 사본에 개체 없음(로그에 남기지 않는다)
+              lay("PIPE", LINE=10), lay("PIPE_DIA", LINE=3, TEXT=5),      # 기준에 없는 개체 종류
+              lay("_DIA", LINE=4),                                        # 접미사만 있는 이름
+              lay("P\u0131PE_DIA", LINE=1)]                               # 점 없는 ı: upper로는 PIPE와 같아지지만 다른 이름이다
+    assert diagram_copies(layers) == set()
+    assert [n for t in MODULE.prepare(FakeContext(layers=layers), DOC) for n in t.private["layers"]] == [
+        "ALONE_DIA", "EMPTY_BASE_DIA", "BASE", "PIPE", "PIPE_DIA", "_DIA", "P\u0131PE_DIA"]
 
 
 def test_layers_split_when_prompt_too_long():
