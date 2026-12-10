@@ -186,6 +186,7 @@ export interface ReviewItem {
   elementId?: string;
   /** 원본 엘보 수(길이를 고쳐 보낼 때 그대로 싣는다) */
   elbowCount?: number | null;
+  riserElbowsEstimated?: boolean;
   history: ReviewHistory[];
   updatedBy?: string;
   updatedAt?: string;

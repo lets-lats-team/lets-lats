@@ -42,7 +42,7 @@ test('A04 검토 단계: 계통 · 노드 · 구간 길이 행으로 바꾼다',
       elements: [
         { elementId: 'ou-1', elementKind: 'OUTDOOR_UNIT', points: [[0, 0]], tag: 'OAC-5-1' },
         { elementId: 'br-1', elementKind: 'BRANCH_FITTING', points: [[50, 0]], tag: 'BR-1' },
-        { elementId: 'seg-1', elementKind: 'PIPE_SEGMENT', points: [[0, 0], [50, 0]], fromNodeId: 'ou-1', toNodeId: 'br-1' },
+        { elementId: 'seg-1', elementKind: 'PIPE_SEGMENT', points: [[0, 0], [50, 0]], fromNodeId: 'ou-1', toNodeId: 'br-1', riserElbowsEstimated: true },
       ],
     },
     reviewItems: [
@@ -59,7 +59,8 @@ test('A04 검토 단계: 계통 · 노드 · 구간 길이 행으로 바꾼다',
   expect(a.reviewItems).toHaveLength(1);
   expect(a.reviewItems[0]).toMatchObject({
     itemId: 'i-len', systemId: 'OAC-5-1', from: 'ou-1', to: 'br-1', diameterMm: '15.88/9.52', planLengthM: 4.75,
-    adoptedLengthM: null, lengthType: '평면 계산값', sourceRef: { handle: '2F3A', layer: 'DVM_PIPE', x: 10, y: 20 }, source: 'CAD',
+    adoptedLengthM: null, lengthType: '평면 계산값', riserElbowsEstimated: true,
+    sourceRef: { handle: '2F3A', layer: 'DVM_PIPE', x: 10, y: 20 }, source: 'CAD',
   });
 });
 

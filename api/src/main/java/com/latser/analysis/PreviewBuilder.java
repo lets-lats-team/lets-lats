@@ -59,7 +59,11 @@ final class PreviewBuilder {
                 line = List.of(at.get(from), at.get(to));
             }
             String key = s.path("targetKey").asString();
-            elements.add(new Preview.PreviewElement(key, ElementKind.PIPE_SEGMENT, line, null, from, to));
+            // 층 수를 모르는 기존 분석에는 추정 표시가 빠져 있고 riserFloors가 null이다
+            boolean riserElbowsEstimated = s.path("riserFloors").isNull()
+                    || s.path("estimated").valueStream().anyMatch(flag -> flag.asString().equals("riserElbows"));
+            elements.add(new Preview.PreviewElement(key, ElementKind.PIPE_SEGMENT, line, null, from, to,
+                    riserElbowsEstimated ? true : null));
             // 모듈형 실외기에서 합류부까지의 배관은 구간의 선에 없다
             int i = 0;
             for (JsonNode feed : s.path("outdoorAssembly").path("feeds")) {
@@ -67,7 +71,7 @@ final class PreviewBuilder {
                 for (JsonNode p : graph.path("pipes")) {
                     if (p.path("handle").equals(feed.path("handle"))) {
                         elements.add(new Preview.PreviewElement(key + "-feed-" + i, ElementKind.PIPE_SEGMENT, line(p.path("points")),
-                                null, null, null));
+                                null, null, null, null));
                         break;
                     }
                 }
@@ -83,7 +87,7 @@ final class PreviewBuilder {
         for (JsonNode p : graph.path("pipes")) {
             List<List<Double>> line = line(p.path("points"));
             if (line.size() >= 2) {
-                elements.add(new Preview.PreviewElement("pipe-" + (elements.size() + 1), ElementKind.PIPE_SEGMENT, line, null, null, null));
+                elements.add(new Preview.PreviewElement("pipe-" + (elements.size() + 1), ElementKind.PIPE_SEGMENT, line, null, null, null, null));
             }
         }
         JsonNode odu = null;
@@ -105,7 +109,7 @@ final class PreviewBuilder {
     private void unit(String id, JsonNode node) {
         ElementKind kind = KINDS.get(node.path("kind").asString());
         if (kind != null) {
-            elements.add(new Preview.PreviewElement(id, kind, List.of(point(node.path("x"), node.path("y"))), tags.get(id), null, null));
+            elements.add(new Preview.PreviewElement(id, kind, List.of(point(node.path("x"), node.path("y"))), tags.get(id), null, null, null));
         }
     }
 
