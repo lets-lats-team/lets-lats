@@ -334,6 +334,7 @@ def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatc
     msp = doc.modelspace()
     msp.add_line((0, 0), (1, 0), dxfattribs={"layer": "PIPE"})
     msp.add_line((0, 0), (1, 0), dxfattribs={"layer": "PIPE_DIA"})
+    msp.add_circle((0, 0), 1, dxfattribs={"layer": "PIPE_DIA"})     # 기준에 없는 개체 종류라 계통도 사본으로 빼지 않는다
     msp.add_blockref("TAG", (0, 0), dxfattribs={"layer": "ROOM"}).add_attrib("NAME", "비밀실명", dxfattribs={"layer": "ROOM"})
     doc.saveas(tmp_path / "d.dxf")
     (tmp_path / "a.json").write_text(json.dumps({"PIPE": "REFRIGERANT_PIPE", "PIPE_DIA": "UNKNOWN", "ROOM": "ROOM_NAME"}),
