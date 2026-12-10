@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { ApiError, LATS_STEPS, type CheckStep, type CheckStepResult, type ExportFormat, type LatsStep, type MissingRequiredItem } from '../../api/contracts';
@@ -20,7 +20,7 @@ import { latsCheckBody, overallResult, RESULT_UNDECIDED } from '../../lib/latsCh
 
 /** 실제 서버에는 SHD만 보낸다(시연). SHDX는 Mock에서만 고를 수 있다 */
 const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['SHDX', api.mode === 'mock' ? 'P0 · 실물 확인 전' : '준비 중', api.mode === 'mock'], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
-/** 작업별 마지막 exportId (새로고침 후 출력 상태 복원) */
+/** 작업ID:계통키별 마지막 exportId (새로고침하거나 계통을 바꿔도 그 계통의 출력 상태 복원) */
 const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {});
 
 export function ExportsPage() {
@@ -29,7 +29,9 @@ export function ExportsPage() {
   const role = useSession((s) => s.account?.role ?? 'USER');
   const [fmt, setFmt] = useState<ExportFormat>('SHD');
   const [tv, setTv] = useState('1.9.14.0');
-  const [exportId, setExportId] = useState<string | null>(() => (projectId ? lastExport.get()[projectId] ?? null : null));
+  const sys = a ? currentSystem(a) : undefined;
+  const memoKey = projectId && sys ? `${projectId}:${sys.systemId}` : null;
+  const [exportId, setExportId] = useState<string | null>(null);
   const [missing422, setMissing422] = useState<MissingRequiredItem[] | null>(null);
   /** 422 SHD_MODEL_UNSUPPORTED: 서버 detail을 제목으로, 다시 골라야 하는 장비 항목 */
   const [model422, setModel422] = useState<{ title: string; items: MissingRequiredItem[] } | null>(null);
@@ -39,27 +41,51 @@ export function ExportsPage() {
   const [verKey, setVerKey] = useState(0);
   /** VERIFIER가 직접 넣는 출력 ID(검증 대상 목록 A07A는 서버에 없다) */
   const [openId, setOpenId] = useState('');
+  /** [열기]로 연 출력 ID. 계통이나 분석과 상관없이 검증 칸에만 쓴다 */
+  const [openedId, setOpenedId] = useState<string | null>(null);
   const job = useExportJob(exportId);
+  const opened = useExportJob(openedId);
+  /** 출력 요청 응답이 늦게 와도 지금 계통인지 가리려는 현재 키 */
+  const memoKeyRef = useRef(memoKey);
+  memoKeyRef.current = memoKey;
+  /** 마지막으로 불러온 계통 키. 작업을 처음 불러올 때(null에서 바뀔 때)는 [열기]로 연 출력을 두려고 따로 기억한다 */
+  const shownKey = useRef<string | null>(null);
+  // 계통을 바꾸면 그 계통의 마지막 출력을 불러오고 앞 계통의 422 안내를 지운다. 예전 저장 형식은 작업 ID만 키로 썼다
+  useEffect(() => {
+    const store = lastExport.get();
+    setExportId(memoKey ? store[memoKey] ?? (projectId ? store[projectId] : undefined) ?? null : null);
+    setMissing422(null);
+    setModel422(null);
+    if (shownKey.current && memoKey && memoKey !== shownKey.current) setOpenedId(null);
+    if (memoKey) shownKey.current = memoKey;
+  }, [memoKey, projectId]);
 
   // 마지막 단계라 검토가 끝나지 않았어도 도면 관련 데이터는 지울 수 있다.
   // 불러오는 중 화면과 출력 화면에서 같은 key를 써서, 분석을 다 불러와도 열린 확인 창이 닫히지 않게 한다
-  const forget = () => { const all = { ...lastExport.get() }; delete all[projectId!]; lastExport.set(all); };
+  const forget = () => {
+    lastExport.set(Object.fromEntries(Object.entries(lastExport.get()).filter(([k]) => k !== projectId && !k.startsWith(`${projectId}:`))));
+  };
   const deleteZone = projectId && project.data
     ? <DeleteProjectData key="delete-zone" projectId={projectId} projectName={project.data.name} onDeleted={forget} />
     : null;
 
-  const e = job.data;
+  const output = job.data;
+  const e = output && output.analysisId === a?.analysisId && output.systemId === sys?.systemId ? output : null;
+  // 검증 칸은 [열기]로 연 출력을 먼저 보인다. 열지 않았으면 지금 분석과 계통의 출력만 보인다
+  const verification = role === 'VERIFIER' && openedId ? opened.data : e;
   const openExport = () => {
     const id = openId.trim();
-    if (id) setExportId(id);
+    if (!id) return;
+    if (id === openedId) void opened.refetch();
+    else setOpenedId(id);
   };
   // 검증 담당자는 다른 사람의 작업을 열 수 없다(403). 작업이나 분석이 없어도 출력 ID로 출력을 열어 검증 기록을 등록한다
   const latsCard = (
     <div className="card pad20">
-      <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={e?.latsCheck?.status ?? 'UNVERIFIED'} /></div>
+      <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={verification?.latsCheck?.status ?? 'UNVERIFIED'} /></div>
       <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · SHDX 지원과 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
       <div className="vstep">
-        {LATS_STEPS.map((k) => <div key={k}><b>{STEP_LABEL[k]}</b>{fmtStep(e?.latsCheck?.steps?.[k])}</div>)}
+        {LATS_STEPS.map((k) => <div key={k}><b>{STEP_LABEL[k]}</b>{fmtStep(verification?.latsCheck?.steps?.[k])}</div>)}
       </div>
       {role === 'VERIFIER' ? (
         <div className="verbox">
@@ -69,14 +95,15 @@ export function ExportsPage() {
               onChange={(ev) => setOpenId(ev.target.value)} onKeyDown={(ev) => { if (ev.key === 'Enter') openExport(); }} />
             <button className="btn b-ghost sm" disabled={!openId.trim()} onClick={openExport}>열기</button>
           </div>
-          {e && <div className="row fs13"><span className="num" style={{ flex: 1 }}>{e.exportId} · {e.format} · v{e.reviewVersion}</span><Badge s={e.state} />
-            <button className="btn b-ghost sm" style={{ minHeight: 30 }} disabled={e.state !== 'READY' || !e.sha256} onClick={() => { setVerKey((n) => n + 1); setVerOpen(true); }}>결과 등록</button></div>}
-          {job.error && <div className="mut12">{(job.error as Error).message}</div>}
+          {verification && <div className="row fs13"><span className="num" style={{ flex: 1 }}>{verification.exportId} · {verification.systemId} · {verification.format} · v{verification.reviewVersion}</span><Badge s={verification.state} />
+            {verification.state === 'READY' && verification.downloadUrl && <a className="btn b-ghost sm" style={{ minHeight: 30 }} href={verification.downloadUrl}><Icon name="i-down" />내려받기</a>}
+            <button className="btn b-ghost sm" style={{ minHeight: 30 }} disabled={verification.state !== 'READY' || !verification.sha256} onClick={() => { setVerKey((n) => n + 1); setVerOpen(true); }}>결과 등록</button></div>}
+          {(openedId ? opened.error : job.error) && <div className="mut12">{((openedId ? opened.error : job.error) as Error).message}</div>}
         </div>
       ) : <div className="mut12" style={{ marginTop: 12 }}>검증 등록은 VERIFIER 전용입니다.</div>}
     </div>
   );
-  const verifyModal = <VerifyModal key={verKey} exportId={verOpen && e ? e.exportId : null} sha={e?.sha256 ?? ''} onClose={() => setVerOpen(false)} />;
+  const verifyModal = <VerifyModal key={verKey} exportId={verOpen && verification ? verification.exportId : null} sha={verification?.sha256 ?? ''} onClose={() => setVerOpen(false)} />;
 
   if (block || !a) {
     return (
@@ -91,7 +118,6 @@ export function ExportsPage() {
   }
 
   // 고른 계통(계통 · 도면에서 고른 것과 같다). 확정하지 않은 SHD 필수는 구간 행과 값 항목(장비 · 고저차 · 단위 …) 모두
-  const sys = currentSystem(a);
   const valueIds = new Set((a.valueItems ?? []).map((v) => v.itemId));
   const missing = [
     ...a.reviewItems.filter((i) => i.systemId === sys?.systemId && i.shdRequired && i.status !== 'CONFIRMED'),
@@ -106,13 +132,20 @@ export function ExportsPage() {
     setBusy(true);
     setMissing422(null);
     setModel422(null);
+    // 응답을 기다리는 동안 계통을 바꿀 수 있어 요청한 때의 키를 기억한다
+    const reqKey = memoKey!;
+    const same = () => memoKeyRef.current === reqKey;
     try {
       const r = await api.createExport(a.analysisId, { systemKey: sys.systemId, reviewVersion: a.reviewVersion, format: fmt, targetVersion: tv.trim(), requestId: newRequestId() });
-      setExportId(r.exportId);
-      lastExport.set({ ...lastExport.get(), [projectId!]: r.exportId });
+      if (same()) {
+        setExportId(r.exportId);
+        setOpenedId(null);
+      }
+      lastExport.set({ ...lastExport.get(), [reqKey]: r.exportId });
       void api.sendEvent({ name: 'export_requested', projectId: projectId!, analysisId: a.analysisId, at: new Date().toISOString(), props: { format: fmt } });
     } catch (err) {
       // 422는 code로 나눈다: 미확정 필수 항목 · 목록에 없는(종류가 다른) 장비 모델
+      if (!same()) return;
       if (err instanceof ApiError && err.status === 422 && err.code === 'SHD_MODEL_UNSUPPORTED') setModel422({ title: err.message, items: err.details?.missing ?? [] });
       else if (err instanceof ApiError && err.status === 422 && err.details?.missing) setMissing422(err.details.missing);
       else notify((err as Error).message);
@@ -188,6 +221,7 @@ export function ExportsPage() {
                 {running && <div style={{ marginBottom: 12 }}><Loading label={e.state === 'QUEUED' ? '대기열에서 순서 기다리는 중' : `${e.format} 파일 만드는 중`} hint="완료되면 내려받기 버튼이 나타납니다" /></div>}
                 <dl className="kv">
                   <dt>exportId</dt><dd>{e.exportId}</dd>
+                  <dt>출력 계통</dt><dd>{sys?.name ?? e.systemId}</dd>
                   <dt>형식 · targetVersion</dt><dd>{e.format} · {e.targetVersion}</dd>
                   <dt>출력 시점 검토 버전</dt><dd>v{e.reviewVersion}</dd>
                   <dt>SHA-256</dt><dd>{e.sha256 ? e.sha256.slice(0, 12) + '…' : '—'}</dd>
@@ -198,7 +232,7 @@ export function ExportsPage() {
                   : <span className="mut12">{e.state === 'READY' ? '다운로드 파일 없음' : e.state === 'FAILED' ? '출력 실패' : ''}</span>}
                 {e.isDemo && <div className="mut12" style={{ marginTop: 8 }}>Mock 모드: 실제 SHD 파일은 생성하지 않습니다.</div>}
               </>
-            ) : <div className="mut13">분석 상태와 출력 상태(QUEUED · RUNNING · READY · FAILED)는 따로 표시됩니다.</div>}
+            ) : !job.isLoading && <div className="mut13">선택한 계통의 파일을 받으려면 출력 생성을 누르세요.</div>}
           </div>
           {latsCard}
         </div>

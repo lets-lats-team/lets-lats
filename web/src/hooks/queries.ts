@@ -51,7 +51,7 @@ export const useAnalysis = (analysisId: string | null, systemKey: string | null 
     },
   });
 
-/** A07 폴링. READY · FAILED에서 멈춤 */
+/** A07 폴링. FAILED에서 멈추고 READY는 10분마다 다시 불러온다(내려받기 주소 유효시간 15분) */
 export const useExportJob = (exportId: string | null) =>
   useQuery({
     queryKey: qk.export(exportId ?? '-'),
@@ -59,7 +59,8 @@ export const useExportJob = (exportId: string | null) =>
     enabled: !!exportId,
     refetchInterval: (q) => {
       const d = q.state.data as ExportJob | undefined;
-      return d && (d.state === 'READY' || d.state === 'FAILED') ? false : POLL;
+      if (d?.state === 'READY') return 10 * 60_000;
+      return d?.state === 'FAILED' ? false : POLL;
     },
   });
 
