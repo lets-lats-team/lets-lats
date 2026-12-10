@@ -299,6 +299,79 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     }
   });
 
+  test('다른 계통을 고르거나 새로고침해도 이전 계통의 SHD 링크는 보이지 않고, 돌아오면 그 계통의 출력이 보인다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 화면');
+    await login(page);
+    await page.goto('/#exports?p=p_a');
+    const select = page.getByLabel('계통 선택');
+    await expect(select).toHaveValue('SYS-1');
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((k) => k.includes('letslats-mock-db-v3:'))!;
+      const db = JSON.parse(localStorage.getItem(key)!);
+      db.exports.ex_a = { ...db.exports.ex_p_done, exportId: 'ex_a', analysisId: 'an_p_a', downloadUrl: '/first-system.shd' };
+      localStorage.setItem(key, JSON.stringify(db));
+      localStorage.setItem('letslats-last-export', JSON.stringify({ 'p_a:SYS-1': 'ex_a' }));
+    });
+    await page.reload();
+
+    const download = page.getByRole('link', { name: '내려받기' });
+    await expect(download).toHaveAttribute('href', '/first-system.shd');
+    await select.selectOption('SYS-2');
+    await expect(select).toHaveValue('SYS-2');
+    await expect(download).toHaveCount(0);
+    await page.reload();
+    await expect(select).toHaveValue('SYS-2');
+    await expect(download).toHaveCount(0);
+    await select.selectOption('SYS-1');
+    await expect(download).toHaveAttribute('href', '/first-system.shd');
+  });
+
+  test('예전 저장 형식(작업 ID만 키)의 마지막 출력도 이 분석 · 계통과 맞으면 복원한다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 화면');
+    await login(page);
+    await page.goto('/#exports?p=p_a');
+    await expect(page.getByLabel('계통 선택')).toHaveValue('SYS-1');
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((k) => k.includes('letslats-mock-db-v3:'))!;
+      const db = JSON.parse(localStorage.getItem(key)!);
+      db.exports.ex_a = { ...db.exports.ex_p_done, exportId: 'ex_a', analysisId: 'an_p_a', downloadUrl: '/first-system.shd' };
+      localStorage.setItem(key, JSON.stringify(db));
+      localStorage.setItem('letslats-last-export', JSON.stringify({ p_a: 'ex_a' }));
+    });
+    await page.reload();
+    await expect(page.getByRole('link', { name: '내려받기' })).toHaveAttribute('href', '/first-system.shd');
+  });
+
+  test('검증 담당자의 출력 칸에는 다른 분석의 저장된 출력이 자동으로 뜨지 않고, 출력 ID로 열면 보인다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 화면');
+    await login(page);
+    await page.goto('/#exports?p=p_a');
+    await expect(page.getByLabel('계통 선택')).toHaveValue('SYS-1');
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((k) => k.includes('letslats-mock-db-v3:'))!;
+      const db = JSON.parse(localStorage.getItem(key)!);
+      // 같은 계통 키로 저장됐지만 이전 분석의 출력이다
+      db.exports.ex_old = { ...db.exports.ex_p_done, exportId: 'ex_old', analysisId: 'an_old', downloadUrl: '/old-analysis.shd' };
+      localStorage.setItem(key, JSON.stringify(db));
+      localStorage.setItem('letslats-last-export', JSON.stringify({ 'p_a:SYS-1': 'ex_old' }));
+    });
+    await becomeVerifier(page);
+    const box = page.locator('.verbox');
+    await expect(box).toBeVisible();
+    await expect(box.getByRole('link', { name: '내려받기' })).toHaveCount(0);
+    await expect(box.getByRole('button', { name: '결과 등록' })).toHaveCount(0);
+
+    await page.getByLabel('출력 ID').fill('ex_old');
+    await page.getByRole('button', { name: '열기', exact: true }).click();
+    await expect(box.getByRole('link', { name: '내려받기' })).toHaveAttribute('href', '/old-analysis.shd');
+    await expect(box.getByRole('button', { name: '결과 등록' })).toBeEnabled();
+
+    // 계통을 바꾸면 [열기]로 연 출력을 비우고 그 계통의 출력만 보인다
+    await page.getByLabel('계통 선택').selectOption('SYS-2');
+    await expect(box.getByRole('link', { name: '내려받기' })).toHaveCount(0);
+    await expect(box.getByRole('button', { name: '결과 등록' })).toHaveCount(0);
+  });
+
   /** 기본 계정(123)을 검증 담당자로 바꾼다. 목 모드에는 검증 담당 계정이 따로 없다 */
   async function becomeVerifier(page: Page) {
     await page.evaluate(() => new Promise<void>((done, fail) => {
@@ -416,18 +489,24 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     // 열린 작업과 마지막 출력을 지운다: 검증 담당자는 다른 사람의 작업을 열 수 없다(403).
     // 주소에서 작업을 먼저 빼고 지워야, 화면의 상태가 열린 작업을 다시 저장하지 않는다. 지운 뒤에는 바로 새로 고친다(becomeVerifier)
     await page.goto('/#exports');
-    await page.evaluate(() => {
+    await page.evaluate((id) => {
+      // 목 출력에는 파일 주소가 없어 검증 칸의 [내려받기]를 보려고 넣는다
+      const key = Object.keys(localStorage).find((k) => k.includes('letslats-mock-db-v3:'))!;
+      const db = JSON.parse(localStorage.getItem(key)!);
+      db.exports[id].downloadUrl = '/verify.shd';
+      localStorage.setItem(key, JSON.stringify(db));
       localStorage.removeItem('letslats-last-export');
       const ui = JSON.parse(localStorage.getItem('letslats-ui') ?? '{"state":{}}');
       ui.state.currentProjectId = null;
       localStorage.setItem('letslats-ui', JSON.stringify(ui));
-    });
+    }, exportId);
     await becomeVerifier(page);
     await expect(page.getByText('열린 작업이 없습니다.')).toBeVisible();
     await expect(page.getByRole('button', { name: /출력 생성/ })).toHaveCount(0);
 
     await page.getByLabel('출력 ID').fill(exportId);
     await page.getByRole('button', { name: '열기', exact: true }).click();
+    await expect(page.locator('.verbox').getByRole('link', { name: '내려받기' })).toHaveAttribute('href', '/verify.shd');
     await page.getByRole('button', { name: '결과 등록' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: /등록/ }).click();
