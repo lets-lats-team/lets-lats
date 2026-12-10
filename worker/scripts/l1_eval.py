@@ -25,20 +25,26 @@ from worker.gateway.context import WorkerContext  # noqa: E402
 from worker.gateway.routing import Routing  # noqa: E402
 from worker.gateway.run import run_role  # noqa: E402
 from worker.roles.contract import LAYER_ROLES, DocumentRef  # noqa: E402
-from worker.roles.l1_layer.module import PROMPT_VERSION, L1LayerModule  # noqa: E402
+from worker.roles.l1_layer.module import PROMPT_VERSION, L1LayerModule, diagram_copies  # noqa: E402
 
 OUT_OF_RANGE = "(범위 밖)"
+EXCLUDED = "제외(계통도 사본)"   # 모델에 보내지 않은 레이어. 화면은 해당 없음(UNKNOWN)으로 시작한다
 CORE = ("REFRIGERANT_PIPE", "DRAIN_PIPE", "DEMOLITION", "LEGEND_TABLE", "UNIT_LABEL")   # 냉매배관, 드레인, 철거, 기호표, 장비
 
 
-def score(answers: dict[str, str], results, log=(), primary: str | None = None) -> dict:
-    """맞음은 PENDING 후보의 역할이 정답과 같을 때. HELD와 후보 없음은 틀림. 핵심은 정답 역할이 CORE인 레이어"""
+def score(answers: dict[str, str], results, log=(), primary: str | None = None, excluded: frozenset[str] | set[str] = frozenset()) -> dict:
+    """맞음은 PENDING 후보의 역할이 정답과 같을 때. HELD와 후보 없음은 틀림. 핵심은 정답 역할이 CORE인 레이어.
+    excluded(계통도 사본)는 UNKNOWN으로 보고 정답이 UNKNOWN일 때만 맞다"""
     got = {r.pair_key: r for r in results if r.pair_key is not None}
     seen = Counter(r.pair_key for r in results)
     rows = []
     calls = {"calls": len(log), "latencyMs": sum(x[1] for x in log), "tokensIn": sum(x[2] for x in log),
              "tokensOut": sum(x[3] for x in log)}      # 예산의 호출 기록. 후보 0건 응답의 호출도 들어 있다
     for name, answer in answers.items():
+        if name in excluded:
+            rows.append({"name": name, "answer": answer, "role": "UNKNOWN", "status": EXCLUDED, "sure": None,
+                         "aiStatus": None, "ok": answer == "UNKNOWN"})
+            continue
         r = got.get(name)
         role = sure = hold = None
         if r and r.candidates:
@@ -57,7 +63,7 @@ def score(answers: dict[str, str], results, log=(), primary: str | None = None) 
     core = [x for x in rows if x["answer"] in CORE]
     return {**calls, "rows": rows, "total": len(rows), "correct": sum(x["ok"] for x in rows),
             "core": len(core), "coreCorrect": sum(x["ok"] for x in core),
-            "holds": sorted({x["status"] for x in rows} - {"PENDING"}),
+            "holds": sorted({x["status"] for x in rows} - {"PENDING", EXCLUDED}),
             # 작업 단위 보류(AI_NO_RESPONSE, AI_BUDGET)는 레이어 이름이 없어 따로 본다
             "taskHolds": [(r.target_key, r.hold_code) for r in results if r.pair_key is None],
             "outside": sorted(k for k in got if k not in answers)}
@@ -73,11 +79,11 @@ def run_once(module, args, answers, layers, routing, provider, verifier=None) ->
     budget = routing.budget()
     ctx = WorkerContext(uuid.uuid4(), layers, routing.limits("L1"))
     doc = DocumentRef(id=uuid.uuid4(), role="DRAWING", file_name=args.drawing.name, extension="dxf")
-    s = score(answers, run_role(module, ctx, doc, provider, budget, verifier), budget.log, provider.name)
+    s = score(answers, run_role(module, ctx, doc, provider, budget, verifier), budget.log, provider.name, diagram_copies(layers))
     s["usd"] = budget.usd
     s["maxLatencyMs"] = max((x[1] for x in budget.log), default=0)
     s["meanLatencyMs"] = round(s["latencyMs"] / s["calls"]) if s["calls"] else 0
-    s["heldCount"] = sum(x["status"] not in ("PENDING", "없음") for x in s["rows"])   # 모델이 빠뜨린 레이어는 보류가 아니다
+    s["heldCount"] = sum(x["status"] not in ("PENDING", "없음", EXCLUDED) for x in s["rows"])   # 모델이 빠뜨린 레이어는 보류가 아니다
     # 화면의 확인 필요(모름 또는 보류)가 틀린 답에 얼마나 붙는지. 채택 규칙 4는 아래 unsure로 본다
     flag = [x for x in s["rows"] if x["aiStatus"] in ("UNSURE", "HELD")]
     wrong = sum(not x["ok"] for x in s["rows"])
@@ -89,7 +95,7 @@ def run_once(module, args, answers, layers, routing, provider, verifier=None) ->
                    "wrong": sum(not x["ok"] for x in passed), "unsureWrong": sum(not x["ok"] and x["aiStatus"] == "UNSURE" for x in passed),
                    "right": sum(x["ok"] for x in passed), "unsureRight": sum(x["ok"] and x["aiStatus"] == "UNSURE" for x in passed)}
     if args.exclude_suffix:
-        kept = [x for x in s["rows"] if not x["name"].endswith(args.exclude_suffix)]
+        kept = [x for x in s["rows"] if not x["name"].casefold().endswith(args.exclude_suffix.casefold())]
         s["subtotal"] = {"excludeSuffix": args.exclude_suffix, "total": len(kept), "correct": sum(x["ok"] for x in kept)}
     return s
 
