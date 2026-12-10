@@ -1392,7 +1392,7 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
     segment = {"lengthKind": kind, "lengthM": length, "elbowCount": sum(elbows(p.points) for p in pipes) + bends + RISER_ELBOWS * runs,
             "heightDiffM": height, "riserFloors": floors, "liquidMm": liquid, "gasMm": gas, "legendSymbol": symbol,
             "diameterConflict": conflict, "pipes": [h for p in evidence for h in [p.handle, *p.duplicates]],
-            "estimated": (["riserLength", "riserElbows"] if floors else []) + (["pairedPlanar"] if companions else [])}
+            "estimated": (["riserLength"] if floors else []) + (["riserElbows"] if runs else []) + (["pairedPlanar"] if companions else [])}
     for e in path:
         edge_kind, i = g.edges[e][2]
         if edge_kind != "pipe" or i not in g.module_feeds:
