@@ -293,6 +293,30 @@ def test_l1_eval_scores_pending_matches_only(tmp_path, capsys):
     assert "핵심 정확도 1/2" in capsys.readouterr().out
 
 
+def test_l1_eval_scores_diagram_copy_as_unknown(tmp_path):
+    """계통도 사본은 모델에 보내지 않고 UNKNOWN으로 채점한다. 정답이 UNKNOWN이 아니면 틀림"""
+    import importlib.util
+    import ezdxf
+    spec = importlib.util.spec_from_file_location("l1_eval", Path(__file__).resolve().parents[1] / "scripts" / "l1_eval.py")
+    l1_eval = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(l1_eval)
+    doc = ezdxf.new()
+    for name in ("PIPE", "PIPE_dia"):                          # 소문자 사본도 접미사 소계에서 빠져야 한다
+        doc.modelspace().add_line((0, 0), (1, 0), dxfattribs={"layer": name})
+    doc.saveas(tmp_path / "d.dxf")
+    (tmp_path / "a.json").write_text(json.dumps({"PIPE": "REFRIGERANT_PIPE", "PIPE_dia": "UNKNOWN"}), encoding="utf-8")
+    reply = {"task": "LAYER_ROLE", "layers": [
+        {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": [], "sure": True, "reason": "시험 이유"}]}
+    s = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--exclude-suffix", "_DIA"],
+                     provider=Spy([reply], name="gpt-6-luna"))["runs"][0]
+    assert [(x["name"], x["status"], x["ok"]) for x in s["rows"]] == [
+        ("PIPE", "PENDING", True), ("PIPE_dia", "제외(계통도 사본)", True)]
+    assert (s["correct"], s["holds"], s["heldCount"]) == (2, [], 0)
+    assert (s["subtotal"]["total"], s["subtotal"]["correct"]) == (1, 1)
+    wrong = l1_eval.score({"PIPE_DIA": "REFRIGERANT_PIPE"}, [], excluded={"PIPE_DIA"})
+    assert wrong["rows"][0]["ok"] is False and wrong["holds"] == []
+
+
 def eval_once(tmp_path, provider):
     import importlib.util
     import ezdxf
