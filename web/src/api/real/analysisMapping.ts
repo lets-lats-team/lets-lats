@@ -133,6 +133,7 @@ function toReviewItems(v: View): ReviewItem[] {
       elementId: it.elementId ?? undefined,
       elbowCount: (adopted ?? original).elbowCount ?? null,
       riserElbowsEstimated: segment?.riserElbowsEstimated ?? false,
+      crossesFloors: original.lengthKind === 'FIELD_INPUT',
       history: revision ? [{ who: revision.changedBy?.displayName ?? '', what: revision.reason, at: revision.changedAt }] : [],
       updatedBy: revision?.changedBy?.displayName,
       updatedAt: revision?.changedAt,
