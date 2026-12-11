@@ -96,18 +96,25 @@ export function unitItem(unit: string | null | undefined, confirmed = false): Va
 }
 
 /**
- * 내역서 대조 Mock(계통에 속하지 않음). 모델로 센 줄 하나와, 내역서에 모델 없이 "냉방기준: 6.0kw"처럼
- * 용량만 적혀 (종류, 냉방 kW)별 대수로 센 줄 둘(#66)
+ * 문서 대조 Mock(계통에 속하지 않음, 실제 서버처럼 판정 · 원본 위치가 있다).
+ * - 모델로 센 줄(일치), 내역서에 모델 없이 "냉방기준: 6.0kw"처럼 용량만 적혀 (종류, 냉방 kW)별 대수로 센 줄 둘(#66)
+ * - 시방서의 용량 조건을 어긴 장비(조건 미충족 후보), 내역서에서 장비 행을 찾지 못한 경우(비교 보류)
  */
 export function comparisonItems(): ValueItem[] {
-  const base = { systemKey: null, elementId: null, valueType: 'COMPARISON' as const, adopted: null, status: 'PENDING' as const, holdCode: null, holdReason: '', shdRequired: false, modelCandidates: [] };
-  const row = (id: string, v: { kind: string; model: string | null; capacityKw: number | null; drawingValue: string; documentValue: string; difference: string; reason?: string }) => ({
-    ...base, itemId: `CMP-${id}`,
-    original: { valueType: 'COMPARISON' as const, unit: '대', reason: v.reason ?? null, ...v } as ValueItem['original'],
+  const base = { systemKey: null, elementId: null, valueType: 'COMPARISON' as const, adopted: null, holdReason: '', shdRequired: false, modelCandidates: [] };
+  const xlsx = (cell: string) => ({ kind: 'XLSX' as const, documentId: 'mock-boq', sourceRefId: `ref-${cell}`, sheet: '공내역서', cell });
+  const row = (id: string, verdict: ValueItem['verdict'], v: { kind: string | null; model?: string | null; capacityKw?: number | null; drawingValue?: string | null; documentValue?: string | null; difference?: string | null; unit?: string | null; reason?: string | null },
+    refs: ValueItem['sourceRefs'], held = false) => ({
+    ...base, itemId: `CMP-${id}`, verdict, sourceRefs: refs,
+    status: held ? 'HELD' as const : 'PENDING' as const, holdCode: null,
+    original: { valueType: 'COMPARISON' as const, model: null, capacityKw: null, drawingValue: null, documentValue: null, difference: null, unit: '대', reason: null, ...v } as ValueItem['original'],
   });
   return [
-    row('OU', { kind: 'OUTDOOR_UNIT', model: 'SAM-DVM-20HP', capacityKw: 56, drawingValue: '1', documentValue: '1', difference: '0' }),
-    row('IDU-6', { kind: 'INDOOR_UNIT', model: null, capacityKw: 6, drawingValue: '4', documentValue: '5', difference: '1', reason: '내역서에 모델 코드가 없어 냉방 용량으로 셌습니다' }),
-    row('IDU-7.2', { kind: 'INDOOR_UNIT', model: null, capacityKw: 7.2, drawingValue: '2', documentValue: '2', difference: '0' }),
+    row('IDU-6', 'DIFFERENT', { kind: 'INDOOR_UNIT', capacityKw: 6, drawingValue: '4', documentValue: '5', difference: '1' }, [xlsx('F27')]),
+    row('RULE-OU', 'CONDITION_UNMET', { kind: 'OUTDOOR_UNIT', model: 'SAM-DVM-20HP', drawingValue: '56 kW', documentValue: '≥ 61.6 kW', unit: null, reason: '시방서의 실외기 냉방 용량 조건보다 작습니다' },
+      [{ kind: 'PDF', documentId: 'mock-spec', sourceRefId: 'ref-spec', page: 12, clauseNo: '3.2.1', area: null }]),
+    row('DUCT', 'NOT_COMPARABLE', { kind: 'INDOOR_UNIT', documentValue: '3', reason: '내역서의 장비 모델을 확인할 수 없음' }, [xlsx('F31')], true),
+    row('OU', 'MATCH', { kind: 'OUTDOOR_UNIT', model: 'SAM-DVM-20HP', capacityKw: 56, drawingValue: '1', documentValue: '1', difference: '0' }, [xlsx('F12')]),
+    row('IDU-7.2', 'MATCH', { kind: 'INDOOR_UNIT', capacityKw: 7.2, drawingValue: '2', documentValue: '2', difference: '0' }, [xlsx('F28')]),
   ];
 }
