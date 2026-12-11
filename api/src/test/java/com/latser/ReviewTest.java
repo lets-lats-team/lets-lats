@@ -157,7 +157,7 @@ class ReviewTest {
         item(null, "compare:legacy", "COMPARISON", "PENDING",
                 "{\"valueType\":\"COMPARISON\",\"drawingValue\":\"3\",\"documentValue\":\"2\"}", null, false);
         item(null, "compare:held", "COMPARISON", "HELD", """
-                {"valueType":"COMPARISON","kind":"INDOOR_UNIT","model":"AM072","reason":"내역서 일부를 읽지 못함"}
+                {"valueType":"COMPARISON","kind":"INDOOR_UNIT","model":"AM072","capacityKw":6.0,"reason":"내역서 일부를 읽지 못함"}
                 """, null, false);
         jdbc.update("UPDATE review_item SET verdict = 'NOT_COMPARABLE' WHERE id = ?", item.get("compare:held"));
         jdbc.update("UPDATE analysis SET error_code = 'OPTIONAL_DOC_FAILED', suggested_inputs_json = ?::jsonb WHERE id = ?",
@@ -169,8 +169,10 @@ class ReviewTest {
         assertThat(held.get("verdict").asString()).isEqualTo("NOT_COMPARABLE");
         assertThat(held.get("original").get("kind").asString()).isEqualTo("INDOOR_UNIT");
         assertThat(held.get("original").get("model").asString()).isEqualTo("AM072");
+        assertThat(held.get("original").get("capacityKw").asDouble()).isEqualTo(6.0);
         assertThat(held.get("original").get("reason").asString()).isEqualTo("내역서 일부를 읽지 못함");
         assertThat(found("compare:legacy").get("original").get("drawingValue").asString()).isEqualTo("3");
+        assertThat(found("compare:legacy").get("original").path("capacityKw").isNull()).isTrue();
     }
 
     @Test

@@ -87,6 +87,7 @@ public sealed interface ReviewValue {
             @Schema(example = "1") @Nullable String difference,
             @Schema(example = "INDOOR_UNIT") @Nullable String kind,
             @Schema(example = "AM072BN4DBH1") @Nullable String model,
+            @Schema(example = "6.0") @Nullable Double capacityKw,
             @Schema(example = "내역서의 장비 모델을 확인할 수 없음") @Nullable String reason) implements ReviewValue {
     }
 }
