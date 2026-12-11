@@ -18,8 +18,8 @@ import { currentSystem, shdBlockers } from '../../lib/system';
 import { nameOfId, targetName } from '../../lib/names';
 import { latsCheckBody, overallResult, RESULT_UNDECIDED } from '../../lib/latsCheck';
 
-/** 실제 서버에는 SHD만 보낸다(시연). SHDX는 Mock에서만 고를 수 있다 */
-const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['SHDX', api.mode === 'mock' ? 'P0 · 실물 확인 전' : '준비 중', api.mode === 'mock'], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
+/** 실제 서버에는 SHD만 보낸다(시연). CSV · PDF는 시연 뒤 */
+const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
 /** 작업ID:계통키별 마지막 exportId (새로고침하거나 계통을 바꿔도 그 계통의 출력 상태 복원) */
 const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {});
 
@@ -83,7 +83,7 @@ export function ExportsPage() {
   const latsCard = (
     <div className="card pad20">
       <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={verification?.latsCheck?.status ?? 'UNVERIFIED'} /></div>
-      <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · SHDX 지원과 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
+      <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
       <div className="vstep">
         {LATS_STEPS.map((k) => <div key={k}><b>{STEP_LABEL[k]}</b>{fmtStep(verification?.latsCheck?.steps?.[k])}</div>)}
       </div>
@@ -160,7 +160,7 @@ export function ExportsPage() {
   };
 
   const label = (m: MissingRequiredItem) => targetName(m.targetKey) ?? nameOfId(a, m.itemId);
-  const list = missing422 ?? (fmt === 'SHD' || fmt === 'SHDX' ? missing.map((i) => ({ itemId: i.itemId, status: i.status, reason: i.holdReason || '확인 필요' })) : []);
+  const list = missing422 ?? (fmt === 'SHD' ? missing.map((i) => ({ itemId: i.itemId, status: i.status, reason: i.holdReason || '확인 필요' })) : []);
 
   return (
     <section className="view">

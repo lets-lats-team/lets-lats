@@ -144,7 +144,7 @@ test('A04: 계통을 고르면 systemKey · limit=200으로 부르고 nextCursor
 });
 
 test('A06 본문: systemKey와 SHD만 보낸다 · 보류 문구 · 단위(자동이면 보내지 않음)', () => {
-  expect(shdExportBody({ systemKey: 'ODU-1', reviewVersion: 4, format: 'SHDX', targetVersion: '1.9.14.0', requestId: 'r' }))
+  expect(shdExportBody({ systemKey: 'ODU-1', reviewVersion: 4, format: 'SHD', targetVersion: '1.9.14.0', requestId: 'r' }))
     .toEqual({ format: 'SHD', systemKey: 'ODU-1', reviewVersion: 4, targetVersion: '1.9.14.0', requestId: 'r' });
   expect(holdText('NEEDS_FLOOR_HEIGHT')).toBe('층고가 없어 수직 길이를 계산하지 못했습니다');
   expect(holdText('CAD_TOO_DEEP')).toBe('분기 단계가 너무 많습니다');

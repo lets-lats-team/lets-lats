@@ -31,11 +31,11 @@ test('다시 분석: A04 input 전부와 지금까지 지정한 배관 잇기를
   expect(r.floorHeightM).toBe(3.6);
 });
 
-test('실제 A03: 서버가 준비됐다는 연락 전에는 topologyHints를 빼고, 빈 값은 보내지 않는다', () => {
+test('실제 A03: 배관 잇기 지정은 늘 보내고, 빈 지정과 빈 값은 보내지 않는다', () => {
   const b = reanalysisBody(analysis, project, {});
-  expect(a03Body(b, false)).not.toHaveProperty('topologyHints');
-  expect(a03Body(b, true).topologyHints?.links).toHaveLength(1);
-  expect(a03Body({ ...b, scale: null, floorCount: undefined }, true)).not.toHaveProperty('scale');
+  expect(a03Body(b).topologyHints?.links).toHaveLength(1);
+  expect(a03Body({ ...b, topologyHints: { links: [], units: [] } })).not.toHaveProperty('topologyHints');
+  expect(a03Body({ ...b, scale: null, floorCount: undefined })).not.toHaveProperty('scale');
 });
 
 test('Mock 맞춰 보기: 좌표가 같은 지정만 맞고, 못 찾은 지정 수를 센다', () => {

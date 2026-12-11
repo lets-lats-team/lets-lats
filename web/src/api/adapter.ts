@@ -12,7 +12,7 @@ import { RealApiAdapter } from './real/realAdapter';
 export interface ApiAdapter {
   readonly mode: 'mock' | 'real';
 
-  /** UI-00. Assumption: 목록 API는 설계서에 없음 → real 모드에서도 브라우저 저장 목록 사용 */
+  /** A10. 실제 서버는 쪽(cursor)을 끝까지 이어 받는다 */
   listProjects(): Promise<Project[]>;
   getProject(projectId: string): Promise<Project>;
   /** A01 */
@@ -43,9 +43,9 @@ export interface ApiAdapter {
    * 배경이 없거나(404 BACKGROUND_NOT_FOUND) 분석이 아직 끝나지 않았으면(409 ANALYSIS_NOT_READY) null
    */
   getBackground(analysisId: string, signal?: AbortSignal): Promise<PreviewBackground | null>;
-  /** 전체 장비 모델 목록(GET /api/catalog/models, 초안 계약) */
+  /** A17 전체 LG 장비 모델 목록. 실외기는 시리즈(series)가 있다 */
   listModels(): Promise<CatalogModel[]>;
-  /** 배관 잇기용 배관 묶음과 열린 끝(GET /api/analyses/{id}/topology, 초안). 서버가 아직 주지 않으면 null */
+  /** A04B 배관 잇기용 배관 묶음과 열린 끝. 서버가 주지 못하면 null */
   getTopology(analysisId: string, signal?: AbortSignal): Promise<Topology | null>;
   /** A05 — 버전 충돌이면 ApiError(409, details.latest) */
   /** A05. 응답은 새 reviewVersion뿐이라 저장 뒤 A04를 다시 불러온다. current는 계약 모양으로 바꿀 때 쓰는 지금 분석 */
@@ -64,6 +64,4 @@ export interface ApiAdapter {
 }
 
 const mode = (import.meta.env.VITE_API_MODE ?? 'mock') === 'real' ? 'real' : 'mock';
-/** 배관 잇기 지정(topologyHints)을 A03에 보낼 수 있는지. Mock은 늘, 실제 서버는 VITE_TOPOLOGY_HINTS=true일 때만 */
-export const TOPOLOGY_HINTS_READY = mode === 'mock' || import.meta.env.VITE_TOPOLOGY_HINTS === 'true';
 export const api: ApiAdapter = mode === 'real' ? new RealApiAdapter() : new MockApiAdapter();
