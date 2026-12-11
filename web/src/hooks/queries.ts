@@ -28,7 +28,7 @@ export const useBackground = (analysisId: string | null, enabled: boolean) =>
     refetchOnWindowFocus: false,
   });
 
-/** 배관 잇기 데이터(초안 API). 역할을 확정한 분석이 끝난 뒤에만 부른다. 서버에 아직 없으면 null */
+/** 배관 잇기 데이터(A04B). 역할을 확정한 분석이 끝난 뒤에만 부른다. 서버가 주지 못하면 null */
 export const useTopology = (analysisId: string | null, enabled = true) =>
   useQuery({
     queryKey: qk.topology(analysisId ?? '-'),

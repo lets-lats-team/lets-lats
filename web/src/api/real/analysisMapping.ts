@@ -45,7 +45,7 @@ export function toLayer(l: Schemas['Layer']): Layer {
         status: candidate.status ?? 'SURE',
         reason: candidate.reason?.trim() || null,
         holdCode: candidate.holdCode ?? null,
-        disagreedRoles: ((candidate as { disagreedRoles?: string[] | null }).disagreedRoles ?? null)?.filter(Boolean) ?? null,
+        disagreedRoles: candidate.disagreedRoles?.filter(Boolean) ?? null,
       }
       : null,
   };
@@ -62,8 +62,7 @@ function toSystem(s: Schemas['SystemSummary']): SystemSummary {
 const VALUE_TYPES = ['SEGMENT_HEIGHT', 'SEGMENT_DIAMETER', 'EQUIPMENT', 'DRAWING_UNIT', 'COMPARISON'];
 function toValueItems(v: View): ValueItem[] {
   return v.reviewItems.filter((it) => VALUE_TYPES.includes(it.original.valueType)).map((it) => {
-    // modelCandidates는 PR 13과 함께 오는 초안 필드라 생성 타입에 아직 없다
-    const candidates = ((it as { modelCandidates?: ModelCandidate[] | null }).modelCandidates ?? []).filter((c) => c && c.model);
+    const candidates: ModelCandidate[] = (it.modelCandidates ?? []).filter((c) => c && c.model);
     const rev = it.lastRevision;
     return {
       itemId: it.itemId, systemKey: it.systemKey ?? null, elementId: it.elementId ?? null, valueType: it.original.valueType,
@@ -192,9 +191,9 @@ export function fromAnalysisView(v: View, systemKey: string | null = null): Anal
   };
 }
 
-/** A04 input 전부. 다시 분석할 때 그대로 다시 보낸다(topologyHints는 초안이라 생성 타입에 아직 없다) */
+/** A04 input 전부. 다시 분석할 때 그대로 다시 보낸다 */
 function toInput(i: View['input'] | undefined): Analysis['input'] {
-  const hints = (i as { topologyHints?: TopologyHints | null } | undefined)?.topologyHints ?? null;
+  const hints: TopologyHints | null = (i?.topologyHints as TopologyHints | null | undefined) ?? null;
   return {
     floorCount: i?.floorCount ?? null,
     floorHeightM: i?.floorHeightM ?? null,
@@ -240,13 +239,10 @@ export function fitToViewer(nodes: PlanNode[], items: ReviewItem[], pipes: Plain
 export const toViewer = (t: ViewFit, [x, y]: [number, number]): [number, number] =>
   [+(t.ox + (x - t.minX) * t.k).toFixed(2), +(t.oy + (t.maxY - y) * t.k).toFixed(2)];
 
-/**
- * A04A 응답 → 화면 배경. 점이 2개 안 되는 선과 숫자가 아닌 점은 버린다.
- * rooms는 서버에 새로 더하는 필드라 생성 타입에 아직 없다(없으면 빈 목록)
- */
+/** A04A 응답 → 화면 배경. 점이 2개 안 되는 선, 숫자가 아닌 점, 이름 없는 방은 버린다 */
 export function fromBackground(b: Schemas['PreviewBackground']): PreviewBackground {
   const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
-  const rooms = (b as { rooms?: { text?: string | null; x?: number; y?: number }[] | null }).rooms ?? [];
+  const rooms = b.rooms ?? [];
   return {
     polylines: (b.polylines ?? []).flatMap((l) => {
       const pts = (l.points ?? []).filter((p) => ok(p?.[0]) && ok(p?.[1])).map(([x, y]) => [x, y] as [number, number]);

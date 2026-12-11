@@ -35,11 +35,10 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
 }
 
 /**
- * 실제 서버로 보낼 A03 본문. 서버에 topologyHints가 올라갔다는 연락 전(hintsReady=false)에는 빼고 보낸다.
- * 값이 없는 선택 입력(null · undefined)은 보내지 않는다
+ * 실제 서버로 보낼 A03 본문. 값이 없는 선택 입력(null · undefined)과 빈 배관 잇기 지정은 보내지 않는다
  */
-export function a03Body(body: StartAnalysisBody, hintsReady: boolean): StartAnalysisBody {
+export function a03Body(body: StartAnalysisBody): StartAnalysisBody {
   const out = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined && v !== null)) as unknown as StartAnalysisBody;
-  if (!hintsReady || !out.topologyHints || (!out.topologyHints.links.length && !out.topologyHints.units.length)) delete out.topologyHints;
+  if (!out.topologyHints || (!out.topologyHints.links.length && !out.topologyHints.units.length)) delete out.topologyHints;
   return out;
 }

@@ -103,9 +103,9 @@ export class RealApiAdapter implements ApiAdapter {
     return drawingApi.registerDocument(projectId, body);
   }
   startAnalysis(projectId: string, body: StartAnalysisBody) {
-    return http<{ analysisId: string }>('POST', `/api/projects/${projectId}/analyses`, a03Body(body, import.meta.env.VITE_TOPOLOGY_HINTS === 'true'));
+    return http<{ analysisId: string }>('POST', `/api/projects/${projectId}/analyses`, a03Body(body));
   }
-  /** 배관 잇기(초안 API). 서버에 아직 없으면(404 · 405 · 501) null로 보고 화면은 안내를 숨긴다 */
+  /** A04B 배관 잇기. 서버가 주지 못하면(404 · 405 · 501) null로 보고 화면은 안내를 숨긴다 */
   async getTopology(analysisId: string, signal?: AbortSignal): Promise<Topology | null> {
     try {
       return await http<Topology>('GET', `/api/analyses/${analysisId}/topology`, undefined, signal);
@@ -139,7 +139,7 @@ export class RealApiAdapter implements ApiAdapter {
       throw e;
     }
   }
-  /** 전체 장비 모델(초안 API, PR 13). 배열이나 { items } 모두 받는다 */
+  /** A17 전체 장비 모델. 배열이나 { items } 모두 받는다 */
   async listModels(): Promise<CatalogModel[]> {
     const r = await http<CatalogModel[] | { items?: CatalogModel[]; models?: CatalogModel[] }>('GET', '/api/catalog/models');
     return (Array.isArray(r) ? r : r.items ?? r.models ?? []).filter((m) => m && m.model);
