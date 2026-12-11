@@ -4,7 +4,8 @@ from uuid import uuid4
 
 import pytest
 
-from worker.doc_compare import check_rules, compare_boq, model_from_spec, suggest_piping_mode
+from worker.doc_compare import (capacity_from_spec, check_rules, compare_boq, kind_from_item, model_from_spec,
+                                 suggest_piping_mode)
 from worker.roles.contract import AIResult, Candidate, Evidence
 
 BOQ, NOTICE, SPEC = uuid4(), uuid4(), uuid4()
@@ -16,9 +17,9 @@ def _result(value: dict, ev: Evidence, status="PENDING", hold=None) -> AIResult:
                     source=ev, calls=[])
 
 
-def _row(row, spec, qty, cls="ITEM", kind="EQUIPMENT", unit="EA", sheet="내역", **kw) -> AIResult:
+def _row(row, spec, qty, cls="ITEM", kind="EQUIPMENT", unit="EA", sheet="내역", item="장비", **kw) -> AIResult:
     ev = Evidence(kind="XLSX", document_id=BOQ, location={"sheet": sheet, "cell": f"F{row}"}, quote=str(qty))
-    return _result({"type": "ROW", "sheet": sheet, "row": row, "class": cls, "kind": kind, "item": "장비",
+    return _result({"type": "ROW", "sheet": sheet, "row": row, "class": cls, "kind": kind, "item": item,
                     "spec": spec, "unit": unit, "qty": qty}, ev, **kw)
 
 
@@ -38,6 +39,13 @@ def _by_model(lines):
 
 
 # ---------- compare_boq ----------
+
+def _cap_units(kw, n, kind="INDOOR_UNIT", start=1):
+    return [{"key": f"C-{kind}-{kw}-{i}", "kind": kind, "model": None, "capacityKw": kw} for i in range(start, start + n)]
+
+
+def _by_capacity(lines):
+    return {(x["kind"], x["capacityKw"]): x for x in lines if x["capacityKw"] is not None}
 
 def test_count_difference_is_document_minus_drawing():
     lines = _by_model(compare_boq(_units("XQ100AB01", 8), [_row(5, "XQ100AB01", 9)]))
@@ -485,3 +493,154 @@ def test_piping_mode_ignores_held_and_not_equal():
     assert suggest_piping_mode([_rule("NOTICE", "piping", "piping_mode", "=", "REUSE_PIPE", status="HELD",
                                       hold="AI_NO_EVIDENCE"),
                                 _rule("NOTICE", "piping", "piping_mode", "!=", "NEW_ROUTE")]) is None
+
+
+# ---------- 용량별 대조 (모델 코드 없는 내역서, 설계 밖) ----------
+
+@pytest.mark.parametrize("spec,kw", [
+    ("냉난방용 / 4way / 냉방기준: 6.0kw", 6.0),
+    ("냉방용량: 57kw/난방용량: 63kw", 57.0),             # 냉방과 난방이 함께 있으면 냉방
+    ("정격냉방: 8.3kw / 정격난방: 9.3kw / 판넬포함", 8.3),
+    ("4WAY, 냉방 5.2kW", 5.2),
+    ("천장형 23.3 ㎾", 23.3),
+    ("25HP", None),                                     # 마력은 환산 기준이 없다
+    ("16HP / 대기배출 저감장치부착 장비", None),
+    ("1등급 HP 10(냉방29.2)", None),                     # 단위 없는 숫자
+    ("6.0kW / 7.1kW", None),                            # 냉방 표시 없이 둘
+    ("냉방 5~7kW", None),                               # 범위
+    ("냉방 4kW 이상", None),                            # 조건
+    ("냉방 0kW", None),
+    ("", None),
+    # 검토에서 나온 오판정 (난방, 소비전력, 섞인 단위, 긴 붙임표 범위, 토막)
+    ("냉방/난방 7.2/8.0 kW", None),
+    ("냉방 7,200 W / 난방 8.0 kW", None),
+    ("냉방 소비전력 2.4kW", None),
+    ("냉방능력 6.0kW / 소비전력 1.8kW", 6.0),
+    ("냉방 5–7kW", None),
+    ("연간 24kWh", None),
+    ("AB12KWX01.1 냉방", None),
+    ("XQ100AB01 / XQ200AB01 / 냉방 6 kW", None),        # 모델이 모호한 행은 용량으로 넘기지 않는다
+    ("XQ100AB01 냉방 6 kW", None),
+    ("ZX-100A / ZX-100B / 냉방 7.2 kW", None),          # 8자보다 짧은 모델 토막
+    ("냉방 7200 W / HEATING 8.0 kW", None),
+    ("냉방 5kW – 7kW / 난방 8kW", None),
+    ("연간 6 kW·h", None),
+    ("천장형 4WAY 냉방 6.0kW", 6.0),                    # 숫자가 하나인 형식 글자는 모델이 아니다
+    ("천장형 4WAY R410A 냉방 6.0kW", None),             # 영문과 숫자가 둘 이상 섞인 토막은 모델일 수 있어 보류
+    ("XQ72 냉방 7.2 kW", None),
+    ("냉방 Input 2.5 kW / 난방 8.1 kW", None),
+    ("냉방 2.5 kW (입력) / 난방 8.1 kW", None),
+    ("냉방 6.0/8.0 kW", None),
+    ("냉방 ≤ 7.2 kW / 난방 8.1 kW", None),
+    ("냉방 > 6.0kW", None), ("냉방 < 6.0kW", None),
+    ("냉방 7200 W (난방 8.0 kW)", None),          # 냉방 칸에 난방 값이 함께 있다
+    ("냉방출력 6.0kW / 난방출력 6.8kW", 6.0),           # 처음 보는 꼬리말도 같은 규칙으로 읽는다
+    ("정격 냉방 (표준) 7.2kW / 난방 8.1kW", 7.2),
+    ("냉방 입력 1.9kW / 난방 8.1kW", None),
+    ("냉방 9.0kW / 냉방 소비전력 2.5kW", 9.0),
+])
+def test_capacity_from_spec(spec, kw):
+    assert capacity_from_spec(spec) == kw
+
+
+@pytest.mark.parametrize("item,kind", [
+    ("GHP 실외기", "OUTDOOR_UNIT"), ("시스템 냉난방기 실내기", "INDOOR_UNIT"), ("멀티 실외기(에너지효율 1등급)", "OUTDOOR_UNIT"),
+    ("천장형 냉난방기(4way)", None), ("실내기 및 실외기", None), ("", None),
+    ("실외기 제외 냉난방기", None), ("실내기(판넬 별도)", "INDOOR_UNIT"),
+])
+def test_kind_from_item(item, kind):
+    assert kind_from_item(item) == kind
+
+
+def test_capacity_rows_compared_per_kind():
+    rows = [_row(5, "냉방기준: 4.0kw", 6, item="시스템 냉난방기 실내기"),
+            _row(6, "냉방기준: 6.0kw", 16, item="시스템 냉난방기 실내기"),
+            _row(7, "냉방기준: 11.0kw", 4, item="시스템 냉난방기 실내기"),
+            _row(8, "25HP", 2, item="GHP 실외기")]
+    units = (_cap_units(4.0, 5) + _cap_units(6.0, 16) + _cap_units(11.02, 4)     # 11.02는 허용치 안이라 11.0
+             + _cap_units(7.2, 1) + _units(None, 2, "OUTDOOR_UNIT"))
+    out = compare_boq(units, rows)
+    lines = _by_capacity(out)
+    four = lines[("INDOOR_UNIT", 4.0)]
+    assert (four["verdict"], four["drawingValue"], four["documentValue"], four["difference"]) == ("DIFFERENT", "5", "6", "+1")
+    assert four["model"] is None and four["evidence"][0].location["cell"] == "F5" and len(four["unitKeys"]) == 5
+    assert lines[("INDOOR_UNIT", 6.0)]["verdict"] == "MATCH"
+    assert lines[("INDOOR_UNIT", 11.0)]["verdict"] == "MATCH" and len(lines[("INDOOR_UNIT", 11.0)]["unitKeys"]) == 4
+    extra = lines[("INDOOR_UNIT", 7.2)]                 # 도면에만 있는 용량
+    assert (extra["verdict"], extra["documentValue"], extra["difference"]) == ("DIFFERENT", "0", "-1")
+    # 실외기 마력 행과 모델 모르는 실외기는 실내기 줄을 막지 않고 따로 남는다
+    rest = [x for x in out if x["capacityKw"] is None]
+    assert [x["verdict"] for x in rest] == ["NOT_COMPARABLE", "NOT_COMPARABLE"]
+    assert "모델명이나 용량을 읽지 못함" in rest[0]["reason"] and rest[0]["evidence"][0].location["cell"] == "F8"
+    assert "도면 장비 2대의 모델을 모름" == rest[1]["reason"]
+
+
+def test_drawing_units_without_capacity_hold_only_their_kind():
+    rows = [_row(5, "냉방기준: 6.0kw", 3, item="실내기"), _row(6, "XQ200OD01", 1, item="실외기")]
+    units = _units(None, 3) + _units("XQ200OD01", 1, "OUTDOOR_UNIT")
+    out = compare_boq(units, rows)
+    six = _by_capacity(out)[("INDOOR_UNIT", 6.0)]
+    assert six["verdict"] == "NOT_COMPARABLE" and "용량을 모르는 장비가 3대" in six["reason"]
+    assert (six["documentValue"], six["difference"]) == ("3", None)
+    assert _by_model(out)["XQ200OD01"]["verdict"] == "MATCH"
+    assert out[-1]["kind"] == "INDOOR_UNIT" and out[-1]["reason"].startswith("도면 실내기 3대의 용량을 모르")
+    assert len(out[-1]["unitKeys"]) == 3
+
+
+@pytest.mark.parametrize("model_item", ["실내기", "장비"])     # 종류를 모르는 모델 행은 어느 종류든 될 수 있다
+def test_capacity_rows_mixed_with_model_rows_are_unknown(model_item):
+    rows = [_row(5, "XQ100AB01", 1, item=model_item), _row(6, "냉방 6.0kW", 2, item="실내기")]
+    out = compare_boq(_units("XQ100AB01", 1) + _cap_units(6.0, 2), rows)
+    assert not _by_capacity(out)
+    assert _by_model(out)["XQ100AB01"]["verdict"] == "NOT_COMPARABLE"
+    assert [x["reason"] for x in out[1:]] == ["내역서 장비 행 1개가 보류되었거나 모델명을 읽지 못함",
+                                               "도면 장비 2대의 모델을 모름"]
+
+
+def test_unknown_row_of_known_kind_does_not_block_other_kind_models():
+    rows = [_row(5, "XQ100AB01", 2, item="실내기"), _row(6, "25HP", 1, item="GHP 실외기")]
+    lines = _by_model(compare_boq(_units("XQ100AB01", 2) + _units(None, 1, "OUTDOOR_UNIT"), rows))
+    assert lines["XQ100AB01"]["verdict"] == "MATCH"
+    assert lines[None]["verdict"] == "NOT_COMPARABLE"
+
+
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("caps,units", [((6.0, 6.025), (6.0, 6.01)), ((3.20, 3.23), (3.22,))])   # 3.22-3.20은 경계값
+def test_capacities_within_tolerance_of_each_other_are_held(order, caps, units):
+    rows = [_row(5 + i, f"냉방 {c}kW", 1, item="실내기") for i, c in enumerate(caps)][::order]
+    out = compare_boq([u for i, c in enumerate(units) for u in _cap_units(c, 1, start=i)], rows)
+    assert all(x["verdict"] == "NOT_COMPARABLE" for x in out if x["capacityKw"] in caps)
+    assert out[-1]["kind"] == "INDOOR_UNIT" and "용량" in out[-1]["reason"]
+
+
+def test_ambiguous_model_row_is_not_capacity():
+    rows = [_row(5, "XQ100AB01 / XQ200AB01 / 냉방 6 kW", 1, item="실내기")]
+    out = compare_boq(_units("XQ300AB01", 1, kw=6.0), rows)
+    assert not _by_capacity(out) and {x["verdict"] for x in out} == {"NOT_COMPARABLE"}
+
+
+def test_conflicted_sheet_row_kind_is_unknown():
+    cols = [_result({"type": "COLUMNS", "sheet": "갑", "item": col, "spec": "B", "unit": "C", "qty": "D"},
+                    Evidence(kind="XLSX", document_id=BOQ, location={"sheet": "갑", "cell": "A1"})) for col in ("A", "E")]
+    rows = [*cols, _row(5, "25HP", 1, item="실외기", sheet="갑"), _row(6, "XQ100AB01", 1, item="실내기", sheet="을")]
+    lines = _by_model(compare_boq(_units("XQ100AB01", 1), rows))
+    assert lines["XQ100AB01"]["verdict"] == "NOT_COMPARABLE"          # 충돌 시트 행은 어느 종류든 될 수 있다
+
+
+def test_kindless_drawing_unit_holds_capacity_lines():
+    units = _cap_units(6.0, 1) + [{"key": "K", "kind": None, "model": "XQ300AB01", "capacityKw": 6.0}]
+    out = compare_boq(units, [_row(5, "냉방 6.0kW", 1, item="실내기")])
+    six = _by_capacity(out)[("INDOOR_UNIT", 6.0)]
+    assert six["verdict"] == "NOT_COMPARABLE" and "종류를 모르는 장비가 1대" in six["reason"]
+    model = _by_model(out)["XQ300AB01"]                 # 그 장비가 용량 행의 1대일 수 있다
+    assert model["verdict"] == "NOT_COMPARABLE" and model["difference"] is None
+
+
+def test_conflicted_sheet_without_equipment_rows_still_blocks():
+    cols = [_result({"type": "COLUMNS", "sheet": "갑", "item": col, "spec": "B", "unit": "C", "qty": "D"},
+                    Evidence(kind="XLSX", document_id=BOQ, location={"sheet": "갑", "cell": f"{col}1"}))
+            for col in ("A", "E")]
+    rows = [*cols, _row(5, "XQ100AB01", 1, kind="OTHER", sheet="갑"), _row(6, "XQ100AB01", 1, sheet="을")]
+    out = compare_boq(_units("XQ100AB01", 1), rows)
+    assert _by_model(out)["XQ100AB01"]["verdict"] == "NOT_COMPARABLE"
+    assert {e.location["cell"] for e in out[-1]["evidence"]} == {"A1", "E1"}
