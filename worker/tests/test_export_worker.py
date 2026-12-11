@@ -15,12 +15,12 @@ def _write_catalog(path: Path, payload) -> Path:
     return path
 
 
-def _sample_catalog(series: str = "MULTI V i (프리미엄)", lats_version: str = "1.9.14.0") -> dict:
+def _sample_catalog(lats_version: str = "1.9.14.0") -> dict:
     return {
         "latsVersion": lats_version,
-        "series": series,
         "models": [
-            {"model": "RPUW082X9V", "kind": "OUTDOOR_UNIT", "name": "실외기"},
+            {"model": "RPUW082X9V", "kind": "OUTDOOR_UNIT", "name": "실외기", "series": "MULTI V i (프리미엄)",
+             "combination": "RPUW082X9V", "typeCode": 147, "shdUnitId": "MODU_1391", "shdVerified": True},
             {"model": "RNW072PA2S", "kind": "INDOOR_UNIT", "name": "실내기"},
             {"model": "RNW100PA2S", "kind": "INDOOR_UNIT", "name": "실내기"},
         ],
@@ -34,10 +34,11 @@ def _single_indoor_snapshot(odu: str = "RPUW082X9V", idu: str = "RNW072PA2S", **
 
 # ---------- 카탈로그 엄격 로더 ----------
 
-def test_load_real_catalog_includes_all_106_models_including_eev_and_boiler():
+def test_load_real_catalog_includes_all_307_models_including_eev_and_boiler():
     cat = export_catalog.load_export_catalog()
     assert cat.lats_version == shd_tree.PROGRAM_VERSION == "1.9.14.0"
-    assert len(cat.series_by_key) == 106
+    assert len(cat.keys) == 307
+    assert len(cat.outdoors) == 246
     assert cat.has("RPUW082X9V", "OUTDOOR_UNIT")
     assert cat.has("RNW072PA2S", "INDOOR_UNIT")
     # API Catalog.java와 같게 A17 목록의 EEV KIT와 시스템 보일러도 허용한다
@@ -80,6 +81,17 @@ def test_strict_catalog_loader_rejects_broken_file_without_job_error(tmp_path, b
     assert not isinstance(exc.value, jobs.JobError)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("series", None), ("series", " "), ("combination", None), ("combination", "A,,B"), ("typeCode", None),
+    ("typeCode", "147"), ("typeCode", True), ("typeCode", 2**31), ("typeCode", -2**31 - 1), ("shdUnitId", None), ("shdUnitId", "DODU_1031"), ("shdVerified", None), ("shdVerified", "true"),
+])
+def test_strict_catalog_loader_requires_outdoor_shd_fields(tmp_path, field, value):
+    payload = _sample_catalog()
+    payload["models"][0].pop(field) if value is None else payload["models"][0].update({field: value})
+    with pytest.raises(RuntimeError):
+        export_catalog.load_export_catalog(_write_catalog(tmp_path / "models.json", payload))
+
+
 def test_strict_catalog_loader_does_not_cache_failures_and_recovers(tmp_path):
     path = tmp_path / "models.json"
     with pytest.raises(OSError):
@@ -90,6 +102,21 @@ def test_strict_catalog_loader_does_not_cache_failures_and_recovers(tmp_path):
     _write_catalog(path, _sample_catalog())
     cat = export_catalog.load_export_catalog(path)
     assert cat.has("RPUW082X9V", "OUTDOOR_UNIT")
+
+
+def test_worker_main_stops_on_broken_catalog_before_touching_queue(tmp_path, monkeypatch):
+    from worker import __main__ as entry
+
+    monkeypatch.setattr(export_catalog, "CATALOG_PATH", _write_catalog(tmp_path / "models.json", {"latsVersion": "1.9.14.0"}))
+
+    def untouched(*a, **k):
+        raise AssertionError("큐를 건드리면 안 됨")
+
+    monkeypatch.setattr(entry, "Storage", untouched)
+    monkeypatch.setattr(entry, "Db", untouched)
+    monkeypatch.setattr(entry, "run_once", untouched)
+    with pytest.raises(RuntimeError, match="models"):
+        entry.main()
 
 
 # ---------- 모델 재검사 ----------
@@ -156,19 +183,36 @@ def test_unsupported_or_mismatched_model_raises_shd_model_unsupported(snapshot):
     assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
 
 
-def test_mixed_product_series_in_same_system_raises_shd_model_unsupported(tmp_path):
-    payload = {
-        "latsVersion": "1.9.14.0",
-        "series": "SERIES_A",
-        "models": [
-            {"model": "RPUW082X9V", "kind": "OUTDOOR_UNIT", "series": "SERIES_A"},
-            {"model": "RNW072PA2S", "kind": "INDOOR_UNIT", "series": "SERIES_B"},
-        ],
-    }
-    cat = export_catalog.load_export_catalog(_write_catalog(tmp_path / "mixed.json", payload))
+def test_unverified_series_outdoor_raises_shd_model_unsupported(tmp_path):
+    payload = _sample_catalog()
+    payload["models"][0]["shdVerified"] = False
+    cat = export_catalog.load_export_catalog(_write_catalog(tmp_path / "unverified.json", payload))
     with pytest.raises(jobs.JobError) as exc:
         jobs.render_export(_single_indoor_snapshot(), target_version="1.9.14.0", catalog=cat)
     assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
+    assert "LATS에서 확인하지 않아" in str(exc.value)
+
+
+@pytest.mark.parametrize("odu,combination,unit_id,type_code", [
+    ("RP-W26FX9V", "RPUW14FX9V,RPUW12JX9V", "MODU_2154", 150),    # 여러 모듈, SUPER 5
+    ("RPUW122X9V", "RPUW122X9V", "MODU_1393", 147),               # 한 모듈, 틀과 ID가 다른 모델
+])
+def test_render_export_writes_catalog_outdoor_values(odu, combination, unit_id, type_code):
+    data = jobs.render_export(_single_indoor_snapshot(odu=odu), target_version="1.9.14.0")
+    system = shd_archive.read_shd(data)["000_ODU-1"]
+    unit = system["UnitObject"]
+    assert (unit["m_sCOMBINATION"], unit["m_strUnitID"]) == (combination, unit_id)
+    assert (system["m_iODUType"], unit["m_iCheckCode"]) == (type_code, type_code)
+    indoor = next(iter(unit["Child"].values()))
+    assert indoor["m_iCheckCode"] == type_code
+    assert next(iter(indoor["Child"].values()))["m_iCheckCode"] == type_code
+
+
+def test_ghp_model_checked_in_lats_is_accepted_by_real_catalog():
+    """종류 148(GHP LNG)은 2026-12-11 LATS에서 System Check를 마쳐 SHD를 만든다. 확인하지 않은 종류는 표본 카탈로그 시험이 본다"""
+    data = jobs.render_export(_single_indoor_snapshot(odu="GP-W450B9S"), target_version="1.9.14.0")
+    system = shd_archive.read_shd(data)["000_ODU-1"]
+    assert (system["m_iODUType"], system["UnitObject"]["m_sCOMBINATION"]) == (148, "GPUW200B9S,GPUW250B9S")
 
 
 @pytest.mark.parametrize("bad_snapshot", [

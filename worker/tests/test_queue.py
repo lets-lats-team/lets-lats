@@ -659,7 +659,7 @@ def test_export_stale_run_and_short_lease_write_nothing(db, raw):
     r = export_row(raw, export_id)
     expected_key = f"exports/{export_id}/attempt-2.shd"
     assert (r["state"], r["attempt_no"], r["lease_until"], r["error_code"]) == ("READY", 2, None, None)
-    assert (r["object_key"], r["module_version"]) == (expected_key, "shd-s8 1")
+    assert (r["object_key"], r["module_version"]) == (expected_key, "shd-s8 2")
     assert r["checksum_sha256"] == jobs.hashlib.sha256(storage.uploaded[expected_key]).hexdigest()
 
     # 실행 2가 READY로 끝낸 뒤 실행 1이 늦게 handle_export를 돌려도 S3 업로드 0건, DB 그대로
@@ -904,7 +904,7 @@ def test_export_worker_error_releases_lease_and_next_attempt_clears_error(db, ra
     r = export_row(raw, export_id)
     key = f"exports/{export_id}/attempt-2.shd"
     assert (r["state"], r["error_code"], r["attempt_no"], r["lease_until"]) == ("READY", None, 2, None)
-    assert (r["object_key"], r["module_version"]) == (key, "shd-s8 1")
+    assert (r["object_key"], r["module_version"]) == (key, "shd-s8 2")
     assert r["checksum_sha256"] == jobs.hashlib.sha256(storage.uploaded[key]).hexdigest()
     assert r["finished_at"] is not None
 

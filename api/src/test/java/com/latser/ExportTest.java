@@ -216,6 +216,15 @@ class ExportTest {
         result.andExpect(jsonPath("$.items[*].targetKey", contains("ODU-1:" + target)));
     }
 
+    /** 열어 본 시리즈(SUPER 5)의 여러 모듈 실외기는 받는다 */
+    @Test
+    void superFiveOutdoorIsAccepted() throws Exception {
+        jdbc.update("UPDATE review_item SET adopted_json = ?::jsonb WHERE analysis_id = ? AND target_key = ?",
+                model("OUTDOOR_UNIT", "RP-W26FX9V"), analysis, "ODU-1:odu");
+
+        export().andExpect(status().isAccepted());
+    }
+
     @Test
     void staleVersionUnknownSystemAndUnreadyAnalysisAreBlocked() throws Exception {
         ResultActions stale = export("ODU-1", 2, UUID.randomUUID());

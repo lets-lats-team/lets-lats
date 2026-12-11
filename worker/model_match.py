@@ -18,6 +18,8 @@ _EXCLUDED_INDOOR_TYPE_NAMES = ("EEV KIT", "시스템 보일러")
 
 _HYPHEN_NUM_LETTER = re.compile(r"(\d)-([a-z])")
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9가-힣]+")
+# 시리즈 순서가 정렬 순서다. MULTI V i를 먼저 두고 용량이 같으면 종류 코드가 작은 쪽(프리미엄)이 앞이라 기존 후보가 그대로 남는다
+_SERIES_ORDER = ("MULTI V i (프리미엄)", "SUPER 5", "MULTI V S", "GHP", "GHP HYBRID", "SUPER IV GEO", "SUPER II GEO")
 _HP_TEXT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:HP|마력)\b", re.I)
 
 _catalog: list[dict] | None = None
@@ -258,6 +260,21 @@ def _extract_hp(text: str | None) -> float | None:
     return val if val > 0 else None
 
 
+def _series_scope(*texts: str | None) -> set[str]:
+    """모델명과 형식 글자에서 용량 검색 대상 시리즈를 좁힌다(GHP와 GEO를 함께 쓰면 합친다)."""
+    text = " ".join(t for t in texts if t).casefold()
+    scope: set[str] = set()
+    if "ghp" in text or "가스" in text:
+        scope |= {"GHP", "GHP HYBRID"}
+    if "geo" in text or "지열" in text:
+        scope |= {"SUPER IV GEO", "SUPER II GEO"}
+    return scope or {"MULTI V i (프리미엄)", "SUPER 5", "MULTI V S"}
+
+
+def _series_rank(m: dict) -> int:
+    return _SERIES_ORDER.index(m["series"]) if m.get("series") in _SERIES_ORDER else len(_SERIES_ORDER)
+
+
 def candidates(
     kind: str,
     type_text: str | None,
@@ -286,15 +303,16 @@ def candidates(
         return [_candidate_dict(exact, "EXACT_MODEL")]
 
     if norm_kind == "OUTDOOR_UNIT":
-        outdoors = [m for m in catalog if m.get("kind") == "OUTDOOR_UNIT"]
+        scope = _series_scope(model, type_text)
+        outdoors = [m for m in catalog if m.get("kind") == "OUTDOOR_UNIT" and m.get("series") in scope]
         if cooling_kw is not None and math.isfinite(cooling_kw) and cooling_kw > 0:
             ranked = []
             for m in outdoors:
                 reason = _capacity_reason(float(m["coolingKw"]), float(cooling_kw))
                 if reason is not None:
-                    ranked.append((0 if reason == "SAME_CAPACITY" else 1, float(m["coolingKw"]), m["model"], m, reason))
-            ranked.sort(key=lambda x: x[:3])
-            return [_candidate_dict(m, r) for _, _, _, m, r in ranked[:limit]]
+                    ranked.append((0 if reason == "SAME_CAPACITY" else 1, _series_rank(m), float(m["coolingKw"]), m["typeCode"], m["model"], m, reason))
+            ranked.sort(key=lambda x: x[:5])
+            return [_candidate_dict(m, r) for _, _, _, _, _, m, r in ranked[:limit]]
         # kW가 없고 마력(HP)만 있을 때 카탈로그 hp로 고른다
         target_hp = hp if (hp is not None and math.isfinite(hp) and hp > 0) else _extract_hp(type_text)
         if target_hp is None:
@@ -306,9 +324,9 @@ def candidates(
                 continue
             reason = _capacity_reason(float(m_hp), float(target_hp))
             if reason is not None:
-                ranked.append((0 if reason == "SAME_CAPACITY" else 1, float(m_hp), m["model"], m, reason))
-        ranked.sort(key=lambda x: x[:3])
-        return [_candidate_dict(m, r) for _, _, _, m, r in ranked[:limit]]
+                ranked.append((0 if reason == "SAME_CAPACITY" else 1, _series_rank(m), float(m_hp), m["typeCode"], m["model"], m, reason))
+        ranked.sort(key=lambda x: x[:5])
+        return [_candidate_dict(m, r) for _, _, _, _, _, m, r in ranked[:limit]]
 
     # 실내기: 용량이 없으면 후보를 낼 수 없다
     if cooling_kw is None or not math.isfinite(cooling_kw) or cooling_kw <= 0:

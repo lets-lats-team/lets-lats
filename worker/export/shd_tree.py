@@ -6,7 +6,8 @@
           liquid_mm, gas_mm, height_diff_m은 없어도 된다. 관경은 LATS가 자동 선정으로 다시 정하는 자리값이다.
 만드는 것 캐스케이드와 균형형 Y 분기 트리만. 헤더 분기관은 빈 포트 때문에 System Check가 실패해 만들지 않는다.
 고정값    부속 0개, 프로젝트 경로 C:\\LATS\\HVAC, sVer 1.9.14.0, 분기관 모델 PBL-1601H2(자리값),
-          실외기 m_dChildCount 2(LATS 내보내기 관찰값), 루트 m_sCOMBINATION = 실외기 모델.
+          실외기 m_dChildCount 2(LATS 내보내기 관찰값). 실외기 m_sCOMBINATION, m_strUnitID, System m_iODUType과
+          장비 노드 m_iCheckCode는 카탈로그 값을 받고 안 받으면 템플릿 값(MULTI V i)이고 조합은 실외기 모델이다.
 템플릿    shd_template.json. LATS 1.9.13.23이 내보낸 test_A.shdx의 노드 값에서 개인 경로와 로그를 지웠다.
 """
 from __future__ import annotations
@@ -44,8 +45,9 @@ def equivalent_length(real_m: float, elbows: int, liquid_mm: float | None, into_
     return real_m + elbows * eq + (BRANCH_FITTING_M if into_branch else 0.0)
 
 
-def build_tree(snap: dict) -> dict:
-    """스냅샷 → 중간 트리. 어긋나면 SnapshotError."""
+def build_tree(snap: dict, *, outdoor_combination: str | None = None, outdoor_unit_id: str | None = None,
+               type_code: int | None = None) -> dict:
+    """스냅샷 → 중간 트리. 어긋나면 SnapshotError. 실외기 값은 카탈로그에서 받는다(시리즈마다 다르다)."""
     if not isinstance(snap, dict) or not isinstance(snap.get("outdoor"), dict):
         raise SnapshotError("스냅샷과 outdoor는 객체여야 함")
     model = _text(snap["outdoor"].get("model"), "outdoor.model")
@@ -57,12 +59,17 @@ def build_tree(snap: dict) -> dict:
     system["m_sSystemName"] = system_name
 
     odu = _node("OUTDOOR", model)
-    odu.update(m_sCOMBINATION=model, m_sSystemName=system_name, m_dDepth=0, m_dChildNum=0,
+    odu.update(m_sCOMBINATION=outdoor_combination or model, m_sSystemName=system_name, m_dDepth=0, m_dChildNum=0,
                m_dChildCount=OUTDOOR_CHILD_COUNT)
     tags = itertools.count(1)                         # 실내기 태그 "1", "2", ... (트리 순서)
     first = _build(snap.get("root"), depth=1, child_num=0, tags=tags, branches=itertools.count(1), path="root",
                    level=1)
     odu["Child"] = {f"0_{first['m_strUnitID']}": first}
+    if outdoor_unit_id is not None:
+        odu["m_strUnitID"] = outdoor_unit_id
+    if type_code is not None:
+        system["m_iODUType"] = type_code
+        _set_check_code(odu, type_code)
     system["UnitObject"] = odu
     return {"ProjectInfo": project, f"000_{system_name}": system}
 
@@ -122,6 +129,12 @@ def _build(n: Any, depth: int, child_num: int, tags, branches, path: str, level:
         room.update(m_dDepth=depth, m_dChildNum=0, m_dChildCount=0, m_fHeightDiff=node["m_fHeightDiff"])
         node["Child"] = {"0_": room}                    # 실내기마다 방 노드 정확히 1개
     return node
+
+
+def _set_check_code(node: dict, code: int) -> None:
+    node["m_iCheckCode"] = code
+    for child in node.get("Child", {}).values():
+        _set_check_code(child, code)
 
 
 def _node(kind: str, model: str) -> dict:

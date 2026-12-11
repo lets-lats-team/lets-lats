@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # 저장소 루�
 
 import ezdxf  # noqa: E402
 
+from worker.export.catalog import load_export_catalog  # noqa: E402
 from worker.export.shd_archive import read_shd, write_shd  # noqa: E402
 from worker.export.shd_tree import UNIT_TYPE, build_tree  # noqa: E402
 
@@ -155,7 +156,7 @@ def check_shd(data: bytes, key: str, values: dict[str, dict], synthetic: bool) -
         require([values[f"{key}:seg-{n}:length"]["lengthM"] for n in (1, 2, 3)] == [5.5, 3.0, 4.0], f"구간 길이 {values}")
         expected = {"system_name": key, "outdoor": {"model": values[f"{key}:odu"]["model"]},
                     "root": node("BRANCH", 1, children=[node("INDOOR", n + 1, model=values[f"{key}:idu-{n}"]["model"]) for n in (1, 2)])}
-        require(data == write_shd(build_tree(expected)), "SHD가 확정한 값으로 만든 파일과 다름")
+        require(data == write_shd(build_tree(expected, **load_export_catalog().build_kwargs(expected["outdoor"]["model"]))), "SHD가 확정한 값으로 만든 파일과 다름")
         return
     found = []
 

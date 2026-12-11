@@ -15,9 +15,9 @@ def test_catalog_schema_and_model_counts():
     outdoors = [m for m in models if m["kind"] == "OUTDOOR_UNIT"]
     indoors = [m for m in models if m["kind"] == "INDOOR_UNIT"]
 
-    assert len(outdoors) == 45
+    assert len(outdoors) == 246
     assert len(indoors) == 61
-    assert len(models) == 106
+    assert len(models) == 307
 
     required = {"model", "kind", "name", "typeCode", "typeName", "coolingKw"}
     for item in models:
@@ -80,15 +80,43 @@ def test_excluded_indoor_types_never_returned():
 
 
 def test_capacity_next_larger_and_125_percent_cutoff():
-    # 28.0 kW 실외기 -> 바로 위 29.2 kW (RPUW102X9V)가 첫 후보, 28*1.25=35.0 이하만 포함
+    # 28.0 kW 실외기 -> 같은 용량 28 kW 모델이 먼저이고 바로 위 29.2 kW (RPUW102X9V)가 다음, 28*1.25=35.0 이하만 포함
     out = candidates("OUTDOOR_UNIT", None, 28.0, limit=10)
-    assert out[0]["model"] == "RPUW102X9V"
-    assert out[0]["reason"] == "NEXT_LARGER"
+    assert out[0]["reason"] == "SAME_CAPACITY"
+    assert out[1]["model"] == "RPUW102X9V"
+    assert out[1]["reason"] == "NEXT_LARGER"
     assert all(28.0 <= c["coolingKw"] <= 28.0 * 1.25 for c in out)
 
     # 16.0 kW 실내기는 1.25배(20.0 kW) 안에 들어오는 모델이 없어 빈 목록이다
     assert candidates("INDOOR_UNIT", "4WAY", 16.0) == []
     assert candidates("INDOOR_UNIT", "미지형식", 16.0) == []
+
+
+def test_outdoor_series_scope_and_order():
+    def series(text, kw=None, hp=None, model=None):
+        by_model = {m["model"]: m["series"] for m in model_match._load_catalog() if m["kind"] == "OUTDOOR_UNIT"}
+        return [by_model[c["model"]] for c in candidates("OUTDOOR_UNIT", text, kw, limit=99, model=model, hp=hp)]
+
+    # 글자가 없으면 MULTI V i, SUPER 5, MULTI V S만 보고 같은 용량 안에서 시리즈 순서로 나온다
+    plain = series(None, 23.3)
+    assert plain[0] == "MULTI V i (프리미엄)" and set(plain) <= {"MULTI V i (프리미엄)", "SUPER 5", "MULTI V S"}
+    assert plain.index("SUPER 5") > plain.index("MULTI V i (프리미엄)")
+    # GHP나 가스는 GHP와 GHP HYBRID, GEO나 지열은 두 GEO 시리즈, 둘 다 있으면 합친다
+    # 56 kW에는 네 시리즈 모두 모델이 있어 빈 목록으로 통과하지 못한다
+    ghp, geo = {"GHP", "GHP HYBRID"}, {"SUPER IV GEO", "SUPER II GEO"}
+    assert set(series("GHP 실외기", 56)) == ghp
+    assert set(series("가스 히트펌프", 56)) == ghp
+    assert set(series("geo 지열", 56)) == geo
+    assert set(series("GHP GEO", 56)) == ghp | geo
+    # 정확한 모델명은 시리즈와 상관없이 그 모델이다
+    assert series("GHP", None, model="RP-W26FX9V") == ["SUPER 5"]
+    # 마력만 있는 경우도 같은 규칙이다
+    assert series(None, None, hp=8)[0] == "MULTI V i (프리미엄)"
+    # 20마력은 두 시리즈 묶음 모두 실제 후보가 있어 빈 목록으로 통과하지 않는다. 같은 마력이 먼저다
+    ghp_hp = series("GHP", None, hp=20)
+    assert set(ghp_hp) == {"GHP", "GHP HYBRID"} and ghp_hp[0] == "GHP"
+    geo_hp = series("지열", None, hp=20)
+    assert set(geo_hp) == {"SUPER IV GEO", "SUPER II GEO"} and geo_hp[0] == "SUPER IV GEO"
 
 
 def test_outdoor_hp_fallback_when_kw_missing():
