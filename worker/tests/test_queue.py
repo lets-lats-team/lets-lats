@@ -550,7 +550,7 @@ def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
     seg1 = next(i for i in items if i["target_key"] == "ODU-1:seg-1:length")
     assert (seg1["shd_required"], seg1["original_json"]["lengthKind"]) == (True, "FIELD_INPUT")
     assert row(raw, analysis)["topology_meta_json"] == {"unmatchedLinkHints": 0, "unmatchedUnitHints": 0}
-    assert "s3s4-4" in row(raw, analysis)["parser_version"]
+    assert "s3s4-5" in row(raw, analysis)["parser_version"]
 
 
 def test_topology_meta_stores_unmatched_hints_and_is_null_on_first_analysis(db, raw, tmp_path):

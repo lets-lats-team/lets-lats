@@ -183,18 +183,25 @@ class _Reader:
         self.pipe_text = []
         self.pipe_owners = {}
         self.pipe_ends = {}
+        self.riser_floors: dict[str, tuple[int, int]] = {}      # 입상 구멍 핸들 → (위층, 아래층)
+        self.floor_bounds: list[tuple[int, list]] = []          # LATS 층 경계 (층 번호, 닫힌 외곽 좌표)
+        self.pipe_orig: dict[int, tuple] = {}                   # 배관 순번(source) → 분할 전 (시작, 끝) 좌표
+        self.floor_unusable = False                             # 믿을 수 없는 층 경계가 하나라도 있으면 층 판정 전체를 보류
+        self._bound_seen: set[str] = set()
+        self._multi = 0                                         # 여러 번 놓이는 MINSERT 블록 안 깊이
         self.bounds = {}
         self.skipped = 0
         self._useful: dict[str, bool] = {}
+        self._has_bound: dict[str, bool] = {}
         self._visit(doc.modelspace(), Matrix44(), "", 0)
 
     def role_of(self, e) -> str | None:
         return self.role.get(e.dxf.layer.casefold())
 
-    def _block_useful(self, name: str) -> bool:
-        """읽을 개체가 블록 안 어디든(중첩 포함) 있는지. 건축 배경 블록을 펴지 않으려고 이름별로 기억한다.
+    def _block_any(self, name: str, cache: dict, test) -> bool:
+        """test를 만족하는 개체가 블록 안 어디든(중첩 포함) 있는지. 건축 배경 블록을 펴지 않으려고 이름별로 기억한다.
         깊이와 상관없는 값만 기억한다. 깊이 한도는 _visit이 따로 지킨다"""
-        if name not in self._useful:
+        if name not in cache:
             seen, stack, found = set(), [name], False
             while stack and not found:
                 block = self.doc.blocks.get(stack.pop())
@@ -202,14 +209,22 @@ class _Reader:
                     continue
                 seen.add(block.name)
                 for e in block:
-                    if self.role_of(e) in ("REFRIGERANT_PIPE", "LEGEND_TABLE", *NODE_ROLES) or (
-                            e.dxftype() == "INSERT" and "PIT_ID" in _xdata(e)):
+                    if test(e):
                         found = True
                         break
                     if e.dxftype() == "INSERT":
                         stack.append(e.dxf.name)
-            self._useful[name] = found
-        return self._useful[name]
+            cache[name] = found
+        return cache[name]
+
+    def _block_useful(self, name: str) -> bool:
+        return self._block_any(name, self._useful, lambda e: self.role_of(e) in (
+            "REFRIGERANT_PIPE", "LEGEND_TABLE", *NODE_ROLES) or (e.dxftype() == "INSERT" and "PIT_ID" in _xdata(e)) or (
+            e.has_xdata("LATS_RISERHOLE") or e.has_xdata("LATS_BOUNDARY")))
+
+    def _lost_boundary(self, e) -> bool:
+        """읽지 못한 INSERT 안에 층 경계가 있으면 조용히 빠지지 않게 층 판정 전체를 보류한다"""
+        return e.dxftype() == "INSERT" and self._block_any(e.dxf.name, self._has_bound, lambda b: b.has_xdata("LATS_BOUNDARY"))
 
     def _visit(self, entities, matrix, group, depth, inherited="0"):
         for e in entities:
@@ -217,13 +232,40 @@ class _Reader:
                 self._entity(e, matrix, group, depth, inherited)
             except Exception:
                 self.skipped += 1
+                try:
+                    self.floor_unusable |= e.has_xdata("LATS_BOUNDARY") or self._lost_boundary(e)
+                except Exception:                    # 경계 검사마저 못 하면 경계가 있을 수 있다고 본다
+                    self.floor_unusable = True
 
     def _entity(self, e, matrix, group, depth, inherited):
         kind = e.dxftype()
         layer = inherited if e.dxf.layer == "0" else e.dxf.layer
         role = self.role.get(layer.casefold())
+        if e.has_xdata("LATS_RISERHOLE"):
+            ints = [v for code, v in e.get_xdata("LATS_RISERHOLE") if code == 1070]
+            if len(ints) == 3 and ints[1] > ints[2] > 0:       # 지하층 번호 체계를 확인하기 전까지 0 이하는 쓰지 않는다
+                h, v = e.dxf.handle.upper(), (ints[1], ints[2])
+                self.riser_floors[h] = v if self.riser_floors.get(h, v) == v else None      # 같은 핸들에 다른 값이 오면 버린다
+        if e.has_xdata("LATS_BOUNDARY"):
+            ints = [v for code, v in e.get_xdata("LATS_BOUNDARY") if code == 1070]
+            if ints[:1] == [1]:     # 첫 값 1이 층 경계다(층 바닥 삽입은 3)
+                # 경계 하나라도 믿을 수 없으면 층 판정 전체를 보류
+                ok = kind in ("LWPOLYLINE", "POLYLINE") and e.is_closed and len(ints) == 2 and ints[1] > 0 and not self._multi and e.dxf.handle not in self._bound_seen
+                self._bound_seen.add(e.dxf.handle)
+                points, bad = _polyline_points(e, matrix) if ok else ([], True)
+                ok = ok and not bad and len(points) >= 4 and not any(p[2] for p in points[:-1])
+                if ok:
+                    x0, y0 = points[0][:2]      # 큰 좌표에서 자리소실이 나지 않게 첫 꼭짓점 기준으로 잰다
+                    area = abs(sum((a[0] - x0) * (b[1] - y0) - (b[0] - x0) * (a[1] - y0) for a, b in zip(points, points[1:]))) / 2
+                    span = max(max(p[k] for p in points) - min(p[k] for p in points) for k in (0, 1))
+                    ok = area > 1e-9 * span ** 2
+                if ok:
+                    self.floor_bounds.append((ints[1], [p[:2] for p in points]))
+                else:
+                    self.floor_unusable = True
         if kind == "INSERT":
             xdata = _xdata(e)
+            descended = False
             if role in NODE_ROLES or "PIT_ID" in xdata:
                 if "LATS_PARENT" not in xdata:
                     self._node(e, matrix, layer, role, xdata, group)
@@ -233,10 +275,18 @@ class _Reader:
                     start = len(self.pipes)
                     first_text = len(self.pipe_text)
                     transform = e.matrix44() @ matrix
-                    self._visit(block, transform, group or e.dxf.handle, depth + 1, layer)
+                    many = e.dxf.row_count > 1 or e.dxf.column_count > 1
+                    descended = True
+                    self._multi += many
+                    try:
+                        self._visit(block, transform, group or e.dxf.handle, depth + 1, layer)
+                    finally:
+                        self._multi -= many
                     if role == "REFRIGERANT_PIPE" and len(self.pipes) - start >= 3:
                         self.pipe_blocks.append((e.dxf.handle, group, layer, start, len(self.pipes),
                                                  (block.block_record_handle, layer), transform, len(self.pipe_text) > first_text))
+            if not descended:
+                self.floor_unusable |= self._lost_boundary(e)
         elif role == "UNIT_LABEL" and kind in ("LINE", "POLYLINE", "LWPOLYLINE", "ARC", "CIRCLE"):
             self.shapes.append((e, matrix, group, layer))
         elif role in ("REFRIGERANT_PIPE", "PIPE_TAG") and kind in ("LINE", "ARC", "LWPOLYLINE", "POLYLINE", "SPLINE"):
@@ -404,6 +454,7 @@ class _Graph:
         self.directed_risers: set[int] = set()   # 수동 배관 잇기 간선 인덱스(u -> v가 +delta)
         self.adj: dict = defaultdict(list)
         tol, self.tie = PORT_MM / scale_mm, TIE_MM / scale_mm
+        self.port_tol = tol
         removed, blocks = cad_terminals.block_fittings(reader.pipes, reader.pipe_blocks, scale_mm)
         for h, group, layer, center, ports in blocks:
             reader.nodes.append(Node(h, group, layer, "BRANCH_FITTING", center, {}, {}, ports=ports))
@@ -418,6 +469,7 @@ class _Graph:
                 ports.add(p, (i, k > 0))
         for i, pipe in enumerate(reader.pipes):
             pipe.source = i
+            reader.pipe_orig[i] = pipe.points[0][:2], pipe.points[-1][:2]
         cad_terminals.split_tees(reader, scale_mm, ports)
         reader.pipes = cad_terminals.unique_strokes(reader.pipes)
         loose = _Grid(tol)
@@ -940,6 +992,26 @@ def _pit_scope(n):
     return str(value) if value is not None else None
 
 
+def _hole_end(g, v):
+    """이을 끝 v의 연결 정보가 가리키는 입상 구멍의 (위층, 아래층)과 배관 끝 좌표.
+    배관 분할 전의 시작 끝이면 첫 핸들, 끝 끝이면 둘째 핸들만 본다. 분할로 생긴 중간 끝은 구멍이 없다"""
+    a, _, (kind, k) = g.edges[g.adj[v][0]]
+    pipe = g.r.pipes[k] if kind == "pipe" else None
+    refs, orig = pipe and g.r.pipe_ends.get(pipe.handle), pipe and g.r.pipe_orig.get(pipe.source)
+    if not refs or not orig:
+        return None
+    p = pipe.points[0 if a == v else -1][:2]
+    hit = [i for i in (0, 1) if math.dist(p, orig[i]) <= g.port_tol]
+    hole = g.r.riser_floors.get(refs[hit[0]]) if len(hit) == 1 else None
+    return (hole, p) if hole else None
+
+
+def _floor_at(g, p):
+    """좌표 p가 든 LATS 층 경계의 층 번호. 정확히 하나일 때만 값을 준다"""
+    found = {n for n, ring in g.r.floor_bounds if geo.outline_distance(p, [ring], True) == 0}
+    return found.pop() if len(found) == 1 and not g.r.floor_unusable else None
+
+
 def _join_owned_fragments(g):
     """장비의 명시 참조가 실외기와 층 조각을 하나씩 가리킬 때만 입상을 잇는다."""
     if not g.r.pipe_owners and not any("OWNER_ID" in n.xdata or "LATS_RELATIONOBJECT" in n.xdata for n in g.r.nodes):
@@ -996,7 +1068,15 @@ def _join_owned_fragments(g):
         if len(top) == len(bottom) == 1 and top[0] is not None and bottom[0] is not None:
             a, b = top[0], bottom[0]
             g.kind[a] = g.kind[b] = "PASS"
-            g._edge(a, b, ("riser", None))
+            hole_a, hole_b = _hole_end(g, a), _hole_end(g, b)
+            span = None
+            # 구멍은 위층과 아래층을, 층 경계는 실외기 쪽에서 실내기 쪽으로의 방향을 준다. 둘이 맞아야 층 차이(층(b) - 층(a))를 쓴다
+            if hole_a and hole_b and hole_a[0] == hole_b[0]:
+                fa, fb = _floor_at(g, hole_a[1]), _floor_at(g, hole_b[1])
+                span = fb - fa if {fa, fb} == set(hole_a[0]) else None
+            e = g._edge(a, b, ("riser", span))
+            if span is not None:
+                g.directed_risers.add(e)
 
 
 def _infer_leaves(g, verts):
@@ -1562,7 +1642,7 @@ def _finish_items(s: dict, insunits: str) -> None:
         stack += n.get("children", [])
     for seg in graph["segments"]:
         t = f"{key}:{seg['targetKey']}"
-        missing_h = "CAD_UNREADABLE" if seg["riserFloors"] is None else "NEEDS_FLOOR_HEIGHT"
+        missing_h = "CAD_NO_RISER_FLOORS" if seg["riserFloors"] is None else "NEEDS_FLOOR_HEIGHT"
         # 단위를 모르면 계산한 길이를 믿을 수 없다. 고저차는 층고로 계산해 도면 단위와 상관없다
         length_hold = missing_h if seg["lengthM"] is None else None if unit else "NEEDS_UNIT"
         at = None
