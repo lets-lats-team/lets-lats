@@ -13,7 +13,7 @@ import { TrashButton } from '../features/projects/TrashBin';
 
 const RAIL: { v: View; icon: string; tag?: string }[] = [
   { v: 'projects', icon: 'i-list' }, { v: 'register', icon: 'i-up' }, { v: 'layers', icon: 'i-layers' }, { v: 'review', icon: 'i-branch' }, { v: 'values', icon: 'i-check' },
-  { v: 'table', icon: 'i-table' }, { v: 'summary', icon: 'i-shield' }, { v: 'compare', icon: 'i-cols', tag: 'P2' }, { v: 'exports', icon: 'i-send' },
+  { v: 'table', icon: 'i-table' }, { v: 'summary', icon: 'i-shield' }, { v: 'compare', icon: 'i-cols' }, { v: 'exports', icon: 'i-send' },
 ];
 
 function stateBadge(state?: string, stage?: string) {
