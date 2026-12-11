@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
-import type { Analysis, PlanNode, ReviewItem } from '../../api/contracts';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
+import type { Analysis, PlanNode, PreviewBackground, ReviewItem, ViewFit } from '../../api/contracts';
+import { toViewer } from '../../api/real/analysisMapping';
+import { useBackground } from '../../hooks/queries';
 import { Icon } from '../../components/Sprite';
 import { safeStorage } from '../../lib/util';
 import { useTheme } from '../../lib/theme';
@@ -12,8 +14,7 @@ const cadThemeStore = safeStorage<'light' | 'dark' | null>('letslats-cad-theme',
 
 /**
  * 도면 뷰어 (SVG 좌표 기반 벡터 렌더링).
- * - 2D 미리보기 형식(SVG · 이미지 · 좌표)은 백엔드 미정 → 지금은 A04의 nodes · reviewItems 좌표로 그립니다.
- *   형식이 확정되면 `PlanLayer`만 교체하면 됩니다 (어댑터 구조).
+ * - A04의 nodes · reviewItems 좌표로 배관과 장비를 그리고, preview.hasBackground면 그 아래에 A04A 건축 배경(건물 선 · 방 이름)을 깐다.
  * - 휠 · 핀치 확대, 드래그 이동, 맞춤 보기, 전체 화면, 레이어 토글, 선택 구간 강조.
  */
 
@@ -28,8 +29,8 @@ const FULL: VB = { x: 0, y: 0, w: 1000, h: 700 };
 export const segPoints = (it: ReviewItem, nodes: Record<string, PlanNode>): [number, number][] =>
   it.points ?? [[nodes[it.from].x, nodes[it.from].y], [nodes[it.to].x, nodes[it.to].y]];
 
-export function CadViewer({ analysis, selected, onSelect, focusKey, sample, children, marks, compact }: {
-  analysis: Analysis; selected: string | null; onSelect: (id: string) => void; focusKey: number; sample: boolean; children?: ReactNode;
+export function CadViewer({ analysis, selected, onSelect, focusKey, children, marks, compact }: {
+  analysis: Analysis; selected: string | null; onSelect: (id: string) => void; focusKey: number; children?: ReactNode;
   /** 확인할 구간 표시 (itemId → 필수 누락 · 검토 필요). 구간 가운데에 번호 표식을 그린다 */
   marks?: Record<string, 'missing' | 'review'>;
   /** 좁은 자리(카드 · 시트)에 넣을 때: 범례 · 레이어 패널을 숨긴다 */
@@ -56,6 +57,8 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const drag = useRef<{ x: number; y: number; vb: VB; moved: boolean; pinch?: number } | null>(null);
   const nodes = Object.fromEntries(analysis.nodes.map((n) => [n.id, n]));
+  // 배경은 배관 · 장비와 따로 불러온다. 불러오는 중이거나 실패해도 배관과 장비는 먼저 그린다
+  const bg = useBackground(analysis.analysisId, !!analysis.hasBackground);
 
   const zoom = useCallback((f: number, cx?: number, cy?: number) => {
     setVb((v) => {
@@ -165,8 +168,8 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
         onDoubleClick={() => setVb(FULL)}
       >
         <rect x={-2000} y={-2000} width={5000} height={5000} fill="var(--cad-bg)" />
-        {/* 예시 건물 · 타 계통 선은 Mock 교육용 도면에서만. 실제 도면은 건축 배경(A04A)이 아직 없어 배관과 장비만 그린다 */}
-        {layers.arch && analysis.isDemo && <Arch sample={sample} />}
+        {/* 건축 배경(A04A): 배관 · 장비 아래 겹. 타 계통 선은 Mock 교육용 도면에서만 */}
+        {layers.arch && bg.data && analysis.viewFit && <Arch bg={bg.data} fit={analysis.viewFit} />}
         {layers.other && analysis.isDemo && <g className="other"><line x1="760" y1="60" x2="760" y2="640" /></g>}
         {/* 검토 항목이 없는 배관(이어지지 않은 계통 · 연결관): 누를 수 없는 선 */}
         {layers.pipe && analysis.pipes?.map((pp) => (
@@ -273,21 +276,17 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, sample, chil
   );
 }
 
-function Arch({ sample }: { sample: boolean }) {
-  const L = (k: string, a: number, b: number, c: number, d: number) => <line key={k} x1={a} y1={b} x2={c} y2={d} stroke="#BDB6B0" strokeWidth="3" />;
-  const rooms: [number, number, string][] = sample
-    ? [[135, 90, '강의실 501'], [325, 90, '강의실 502'], [515, 90, '강의실 503'], [695, 90, '연구실 504'], [870, 90, '연구실 505'], [150, 620, '강의실 506'], [365, 620, '세미나실'], [585, 620, '강의실 508'], [830, 620, '강의실 509']]
-    : [];
+/**
+ * 건축 배경. 선은 수천 개일 수 있어 <path> 하나로 묶어 그린다. 좌표는 배관과 같은 변환(viewFit)으로 옮긴다.
+ * 방 이름은 뷰어 좌표 크기의 글자라 확대하면 함께 커진다
+ */
+function Arch({ bg, fit }: { bg: PreviewBackground; fit: ViewFit }) {
+  const d = useMemo(() => bg.polylines.map((l) => 'M' + l.map((p) => toViewer(fit, p).join(' ')).join('L')).join(''), [bg, fit]);
+  const rooms = useMemo(() => bg.rooms.map((r) => ({ ...r, at: toViewer(fit, [r.x, r.y]) })), [bg, fit]);
   return (
-    <g className="arch">
-      <rect className="w" x="40" y="40" width="920" height="620" fill="none" stroke="#BDB6B0" strokeWidth="6" />
-      {L('c1', 40, 330, 960, 330)}
-      {L('c2', 40, 400, 960, 400)}
-      {[230, 420, 610, 780].map((x) => L(`u${x}`, x, 40, x, 330))}
-      {[260, 470, 700].map((x) => L(`d${x}`, x, 400, x, 660))}
-      {[120, 320, 510, 690, 860].map((x) => <rect key={`a${x}`} className="d" x={x} y="326" width="40" height="8" />)}
-      {[140, 360, 580, 820].map((x) => <rect key={`b${x}`} className="d" x={x} y="396" width="40" height="8" />)}
-      {rooms.map(([x, y, t]) => <text key={t} className="lbl" x={x} y={y} textAnchor="middle" style={{ fontWeight: 500, fill: '#8b848a' }}>{t}</text>)}
+    <g className="arch" aria-hidden>
+      <path d={d} fill="none" stroke="var(--cad-arch)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      {rooms.map((r, i) => <text key={i} className="room" x={r.at[0]} y={r.at[1]} textAnchor="middle" dominantBaseline="middle">{r.text}</text>)}
     </g>
   );
 }

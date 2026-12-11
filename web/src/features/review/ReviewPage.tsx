@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/adapter';
 import { ApiError, type Analysis, type ReviewAction, type ReviewItem, type ReviewStatus } from '../../api/contracts';
 import { MockApiAdapter } from '../../api/mock/mockAdapter';
-import { SAMPLE_DRAWING } from '../../api/mock/data';
 import { Badge, Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
@@ -53,7 +52,7 @@ export function useReviewReady() {
 }
 
 export function ReviewPage() {
-  const { projectId, project, a, block } = useReviewReady();
+  const { projectId, a, block } = useReviewReady();
   const { selectedItemId, select, notify } = useUi();
   const actorName = useSession((s) => s.account?.displayName ?? '담당자');
   const save = useSaveReviews(a?.analysisId ?? null, a ?? undefined);
@@ -104,7 +103,6 @@ export function ReviewPage() {
 
   const ref = a.reference;
   const sysName = currentSystem(a)?.name ?? '';
-  const sample = project.data?.drawing?.fileName === SAMPLE_DRAWING;
 
   return (
     <section className="view" id="v-review">
@@ -163,7 +161,7 @@ export function ReviewPage() {
             ))}
           </div>
         </aside>
-        <CadViewer analysis={a} selected={selectedItemId} onSelect={(id) => { pick(id, false); }} focusKey={focusKey} sample={sample}>
+        <CadViewer analysis={a} selected={selectedItemId} onSelect={(id) => { pick(id, false); }} focusKey={focusKey}>
           <Guide view="review" float />
         </CadViewer>
         <aside className="rp" aria-label="상세 검토" aria-live="polite">

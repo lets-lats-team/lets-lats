@@ -135,7 +135,7 @@ export function SummaryPage() {
 
         <aside className="sum-map" aria-label="도면에서 위치 보기">
           <CadViewer analysis={a} selected={selectedItemId} onSelect={(id) => { select(id); if (marks[id]) openFocus(id); }}
-            focusKey={focusKey} sample={false} marks={marks} />
+            focusKey={focusKey} marks={marks} />
         </aside>
       </div>
 
@@ -247,7 +247,7 @@ function BulkSheet({ a, nodes, cand, excluded, busy, onClose, onConfirm }: {
       <p className="mut13">모두 도면 선 · 글자에서 바로 읽은 값이고 보류 · AI 추천 · 차이가 없습니다.</p>
       {peek && (
         <div className="bulk-peek">
-          <CadViewer analysis={a} selected={peek} onSelect={open} focusKey={fk} sample={false} compact />
+          <CadViewer analysis={a} selected={peek} onSelect={open} focusKey={fk} compact />
           <button className="btn b-ghost sm" onClick={() => setPeek(null)}><Icon name="i-x" />도면 닫기</button>
         </div>
       )}
@@ -318,7 +318,7 @@ function FocusSheet({ ids, groups, start, a, nodes, projectId, projectName, busy
       {it ? (
         <>
           <div className="focus-map">
-            <CadViewer analysis={a} selected={it.itemId} onSelect={() => undefined} focusKey={fk} sample={false} compact
+            <CadViewer analysis={a} selected={it.itemId} onSelect={() => undefined} focusKey={fk} compact
               marks={{ [it.itemId]: group === 'missing' ? 'missing' : 'review' }} />
           </div>
           <FocusItem key={it.itemId + a.reviewVersion} it={it} a={a} nodes={nodes} busy={busy} submit={submit} onNext={next}

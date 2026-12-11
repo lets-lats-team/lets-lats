@@ -277,12 +277,14 @@
 /* 도면만 라이트 · 다크 (CadViewer 해 · 달 버튼). 화면 테마와 따로 고를 수 있다 */
 .viewer.cad-light {
   --cad-bg: #fbfaf7; --cad-arch: #bdb6b0; --cad-pipe: #0e7490; --cad-br: #BE185D; --cad-unit: #1d4ed8; --cad-sel: #7c3aed; --cad-other: #9ca3af;
-  --cad-lbl: #4b4650; --cad-unit-fill: #fff;
+  --cad-lbl: #4b4650; --cad-unit-fill: #fff; --cad-room: #8b848a;
 }
 .viewer.cad-dark {
   --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f472b6; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
-  --cad-lbl: #d8dce2; --cad-unit-fill: #161b22;
+  --cad-lbl: #d8dce2; --cad-unit-fill: #161b22; --cad-room: #6b727d;
 }
+/* 건축 배경(A04A)의 방 이름: 배경 선보다 진한 회색. 뷰어 좌표 크기라 확대하면 함께 커진다 */
+#cad .arch .room { font: 500 13px var(--n, Inter, sans-serif); fill: var(--cad-room, #8b848a); pointer-events: none; }
 
 /* 도면 관련 데이터 삭제 (A16) — 산출물 화면 맨 아래 */
 .btn.b-danger { background: var(--brand); color: #fff; }
@@ -472,3 +474,7 @@
 .vals-catalog { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; max-height: 50vh; overflow: auto; }
 .vals-catalog button { width: 100%; display: grid; gap: 2px; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--t1); cursor: pointer; }
 .vals-catalog button:hover { border-color: var(--brand); }
+.vals-catalog .vals-cat-group { display: grid; gap: 6px; }
+.vals-catalog .vals-cat-group + .vals-cat-group { margin-top: 8px; }
+.vals-catalog .vals-cat-group h3 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 6px 2px; font-size: 13px; background: var(--card); color: var(--t1); }
+.vals-catalog .vals-cat-group ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

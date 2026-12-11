@@ -1,5 +1,5 @@
 import type {
-  Analysis, AppEvent, CatalogModel, ReviewSaved, Topology, CreateExportBody, CreateProjectBody, ExportJob, LatsCheckBody, Project,
+  Analysis, AppEvent, CatalogModel, PreviewBackground, ReviewSaved, Topology, CreateExportBody, CreateProjectBody, ExportJob, LatsCheckBody, Project,
   DocumentCreated, RegisterDocumentBody, ReviewPatchBody, StartAnalysisBody, UploadRequestBody, UploadTicket,
 } from './contracts';
 import { MockApiAdapter } from './mock/mockAdapter';
@@ -38,6 +38,11 @@ export interface ApiAdapter {
    * 없으면 첫 계통을 고른다. 고른 계통은 Analysis.systemKey로 돌려준다
    */
   getAnalysis(analysisId: string, signal?: AbortSignal, systemKey?: string | null): Promise<Analysis>;
+  /**
+   * A04A 건축 배경(건물 선 · 방 이름). A04 preview.hasBackground가 true일 때만, 분석 하나에 한 번 부른다(계통이 바뀌어도 같다).
+   * 배경이 없거나(404 BACKGROUND_NOT_FOUND) 분석이 아직 끝나지 않았으면(409 ANALYSIS_NOT_READY) null
+   */
+  getBackground(analysisId: string, signal?: AbortSignal): Promise<PreviewBackground | null>;
   /** 전체 장비 모델 목록(GET /api/catalog/models, 초안 계약) */
   listModels(): Promise<CatalogModel[]>;
   /** 배관 잇기용 배관 묶음과 열린 끝(GET /api/analyses/{id}/topology, 초안). 서버가 아직 주지 않으면 null */

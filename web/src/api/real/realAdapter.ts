@@ -2,11 +2,12 @@ import type { ApiAdapter } from '../adapter';
 import {
   ApiError, type Analysis, type AppEvent, type CreateExportBody, type CreateProjectBody,
   type ExportJob, type LatsCheckBody, type Project, type RegisterDocumentBody, type ReviewPatchBody,
-  type StartAnalysisBody, type Topology, type CatalogModel, type ReviewSaved, type UploadRequestBody, type UploadTicket,
+  type StartAnalysisBody, type Topology, type CatalogModel, type PreviewBackground, type ReviewSaved, type UploadRequestBody, type UploadTicket,
 } from '../contracts';
 import type { components } from '../generated/openapi';
 import { loadAnalysis, shdExportBody } from './loadAnalysis';
 import { fromExportView } from './exportMapping';
+import { fromBackground } from './analysisMapping';
 import { problemError, type Problem } from './problem';
 import { a03Body } from '../../lib/reanalysis';
 import { toReviewChanges } from '../../lib/reviewChanges';
@@ -128,6 +129,15 @@ export class RealApiAdapter implements ApiAdapter {
   /** A06. 계약은 systemKey로 받고, 시연에서는 SHD만 보낸다 */
   createExport(analysisId: string, body: CreateExportBody) {
     return http<{ exportId: string }>('POST', `/api/analyses/${analysisId}/exports`, shdExportBody(body));
+  }
+  /** A04A. 404(배경 레이어 없음) · 409(분석 미완료)는 배경 없이 그리도록 null */
+  async getBackground(analysisId: string, signal?: AbortSignal): Promise<PreviewBackground | null> {
+    try {
+      return fromBackground(await http<components['schemas']['PreviewBackground']>('GET', `/api/analyses/${analysisId}/background`, undefined, signal));
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
   }
   /** 전체 장비 모델(초안 API, PR 13). 배열이나 { items } 모두 받는다 */
   async listModels(): Promise<CatalogModel[]> {
