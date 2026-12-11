@@ -283,8 +283,8 @@
   --cad-bg: #0f1216; --cad-arch: #3a4049; --cad-pipe: #2ec4d6; --cad-br: #f472b6; --cad-unit: #73a9ff; --cad-sel: #b794f6; --cad-other: #5a616b;
   --cad-lbl: #d8dce2; --cad-unit-fill: #161b22; --cad-room: #6b727d;
 }
-/* 건축 배경(A04A)의 방 이름: 배경 선보다 진한 회색. 뷰어 좌표 크기라 확대하면 함께 커진다 */
-#cad .arch .room { font: 500 13px var(--n, Inter, sans-serif); fill: var(--cad-room, #8b848a); pointer-events: none; }
+/* 건축 배경(A04A)의 방 이름: 배경 선보다 진한 회색. 화면 글자 크기 11로 고정(확대해도 같다) */
+#cad .arch .room { font: 500 11px var(--n, Inter, sans-serif); fill: var(--cad-room, #8b848a); pointer-events: none; }
 
 /* 도면 관련 데이터 삭제 (A16) — 산출물 화면 맨 아래 */
 .btn.b-danger { background: var(--brand); color: #fff; }

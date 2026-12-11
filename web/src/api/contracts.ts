@@ -205,6 +205,8 @@ export interface ReviewItem {
   /** 원본 엘보 수(길이를 고쳐 보낼 때 그대로 싣는다) */
   elbowCount?: number | null;
   riserElbowsEstimated?: boolean;
+  /** 층을 건너는 구간(원본 길이 종류가 현장 입력값). 도면에서 점선과 "층 이동"으로 그린다 */
+  crossesFloors?: boolean;
   history: ReviewHistory[];
   updatedBy?: string;
   updatedAt?: string;

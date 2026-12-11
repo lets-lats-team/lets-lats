@@ -203,14 +203,15 @@ label.f{display:grid;gap:6px;font-size:13px;font-weight:700}label.f em{font-styl
 
 #cad{width:100%;height:100%;display:block;cursor:grab;touch-action:none;background:var(--cad-bg)}#cad.drag{cursor:grabbing}
 #cad .arch line,#cad .arch rect.w{stroke:var(--cad-arch)}#cad .arch rect.d{fill:var(--cad-bg)}
-#cad .seg{fill:none;stroke:var(--cad-pipe);stroke-width:5;stroke-linecap:round;stroke-linejoin:round;cursor:pointer}
-#cad .hit{fill:none;stroke:transparent;stroke-width:22;cursor:pointer;stroke-linecap:round}
-#cad .seg.HELD{stroke-dasharray:12 7}#cad .seg.on{stroke:var(--cad-sel);stroke-width:7}
-#cad .seg.plain{stroke-width:4;opacity:.75;cursor:default;pointer-events:none}
-#cad .halo{fill:none;stroke:var(--cad-sel);stroke-opacity:.18;stroke-width:22;stroke-linecap:round;pointer-events:none}
-#cad .flow{fill:none;stroke:#fff;stroke-width:2;stroke-dasharray:6 18;animation:flow 1.4s linear infinite;pointer-events:none;opacity:.8}
-#cad .br{fill:var(--cad-br);stroke:#fff;stroke-width:2}#cad .unit rect.o{fill:var(--cad-unit-fill,#fff);stroke:var(--cad-unit);stroke-width:4}#cad .unit rect.i{fill:var(--cad-unit);fill-opacity:.18}#cad .unit.on rect.o{stroke:var(--cad-sel);stroke-width:6}
-#cad .ou rect{fill:var(--cad-unit)}#cad .lbl{font:600 15px var(--n);fill:var(--cad-lbl,#4b4650);paint-order:stroke;stroke:var(--cad-bg);stroke-width:5px;pointer-events:none}
+/* 배관 선은 확대해도 화면 굵기가 같다(non-scaling-stroke). 굵기 · 점선 간격은 화면 px */
+#cad .seg{fill:none;stroke:var(--cad-pipe);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;cursor:pointer;vector-effect:non-scaling-stroke}
+#cad .hit{fill:none;stroke:transparent;stroke-width:14;cursor:pointer;stroke-linecap:round;vector-effect:non-scaling-stroke}
+#cad .seg.HELD{stroke-dasharray:9 6}#cad .seg.riser{stroke-dasharray:6 5;stroke-width:4}#cad .seg.on{stroke:var(--cad-sel);stroke-width:4.5}
+#cad .seg.plain{stroke-width:2.5;opacity:.75;cursor:default;pointer-events:none}
+#cad .halo{fill:none;stroke:var(--cad-sel);stroke-opacity:.18;stroke-width:14;stroke-linecap:round;pointer-events:none;vector-effect:non-scaling-stroke}
+#cad .flow{fill:none;stroke:#fff;stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-dasharray:6 18;animation:flow 1.4s linear infinite;pointer-events:none;opacity:.8}
+#cad .br{fill:var(--cad-br);stroke:#fff;stroke-width:1.5}#cad .unit rect.o{fill:var(--cad-unit-fill,#fff);stroke:var(--cad-unit);stroke-width:2}#cad .unit rect.i{fill:var(--cad-unit);fill-opacity:.18}#cad .unit.on rect.o{stroke:var(--cad-sel);stroke-width:3}
+#cad .ou rect{fill:var(--cad-unit)}#cad .lbl{font:600 11px var(--n);fill:var(--cad-lbl,#4b4650);paint-order:stroke;stroke:var(--cad-bg);stroke-width:3px;pointer-events:none}
 #cad .other line{stroke:var(--cad-other);stroke-width:3;stroke-dasharray:14 8}#cad .xing{fill:var(--cad-bg);stroke:var(--cad-pipe);stroke-width:3}
 .vt{position:absolute;right:14px;top:14px;display:grid;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:0 8px 24px -14px #2121214d}
 .vt button{width:36px;height:36px;border:0;background:transparent;border-radius:8px;display:grid;place-items:center}.vt button:hover{background:var(--sub)}.vt button[aria-pressed=true]{background:var(--tint);color:var(--brand)}
