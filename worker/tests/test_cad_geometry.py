@@ -332,6 +332,246 @@ def test_owner_riser_requires_one_component_and_one_end_on_both_sides(duplicate)
         assert any(i.get("holdCode") == "CAD_UNREADABLE" for i in out["systems"][0]["items"])
 
 
+FLOOR_ENDS = ((4, 1000), (2, 5000))     # (층 번호, 이을 끝점 x). 실외기 쪽 끝이 4층 경계 안, 실내기 쪽 끝이 2층 경계 안
+
+
+def lats_riser(top_hole=(0, 4, 2), bottom_hole=(0, 4, 2), boundaries=FLOOR_ENDS, far_hole=False, wrapped=False,
+               arc=False, pit_x=None, tee=False, odd=None, repeat_pipe=False):
+    """옥상 조각(실외기와 배관 하나)과 아래층 조각(배관 하나와 실내기)을 장비 참조로 잇는다.
+    두 끝 배관의 연결 정보가 입상 구멍을 가리키고 이을 끝점 둘레에 LATS 층 경계(닫힌 폴리선)가 있다.
+    boundaries 항목은 (층 번호, 중심 x) 또는 (층 번호, 중심 x, 닫힘 여부)다. wrapped면 구멍과 경계를 역할 없는 블록에 담아 옮겨 넣는다.
+    arc면 경계 한 변이 원호다. pit_x면 위쪽 배관의 이을 끝(x=1000)을 그 x에 삽입한 피트의 접속점으로 받는다.
+    tee면 위쪽 배관을 x=2000까지 늘리고(끝 구멍) 중간(x=1000)에 다른 두 블록의 배관을 닿게 해 분할점이 열린 끝으로 남긴다.
+    odd는 (경계 순번, 종류)다. 종류는 arc(한 변이 원호), flat(일직선 위 세 점), records(층 레코드 둘),
+    minsert(블록을 열 둘짜리 배열로 -5000에 삽입), twice(같은 블록을 -5000과 -8000에 삽입)다.
+    repeat_pipe면 위쪽 배관을 블록에 담고 20000 떨어진 곳에 한 번 더 삽입한다. "nested"면 그 두 삽입을 바깥 블록에 담는다"""
+    doc = blank()
+    for app in ("LATS_NODELINK", "LATS_LINKER", "LATS_RISERHOLE", "LATS_BOUNDARY"):
+        doc.appids.new(app)
+    doc.blocks.new("HOLE")
+    m = doc.modelspace()
+    shift = 10000 if wrapped else 0
+    holder = doc.blocks.new("WRAP") if wrapped else m
+    holes = []
+    for floors in (top_hole, bottom_hole):
+        hole = holder.add_blockref("HOLE", (9000 - shift, 0), dxfattribs={"layer": "LATS_EQ_RISERHOLE"})
+        if floors:
+            hole.set_xdata("LATS_RISERHOLE", [(1002, "{"), *[(1070, v) for v in floors], (1002, "}")])
+        holes.append(hole)
+    for n, (floor, cx, *closed) in enumerate(boundaries):
+        kind = odd[1] if odd and odd[0] == n else ""
+        corners = ((-500, 0), (0, 0), (500, 0)) if kind == "flat" else ((-500, -500), (500, -500), (500, 500), (-500, 500))
+        target = doc.blocks.new("BND") if kind in ("minsert", "twice") else holder
+        ring = target.add_lwpolyline([(cx - shift + dx, dy, 0.1 if (arc or kind == "arc") and k == 0 else 0) for k, (dx, dy) in enumerate(corners)],
+                                     format="xyb", close=closed[0] if closed else True, dxfattribs={"layer": "LATS_BOUND_FLOOR"})
+        record = [(1070, 1), (1070, floor)] * (2 if kind == "records" else 1)
+        ring.set_xdata("LATS_BOUNDARY", [(1002, "{"), *record, (1000, "RF" if floor == 4 else f"{floor}F"), (1002, "}")])
+        if kind == "minsert":
+            holder.add_blockref("BND", (-5000, 0), dxfattribs={"column_count": 2, "column_spacing": 5000})
+        if kind == "twice":
+            holder.add_blockref("BND", (-5000, 0))
+            holder.add_blockref("BND", (-8000, 0))
+    if wrapped:
+        m.add_blockref("WRAP", (shift, 0))
+    root = unit(m, (0, 0), "OUTDOOR")
+    leaf = unit(m, (8000, 0), "INDOOR")
+    # 이을 끝은 위쪽 배관의 끝, 아래쪽 배관의 시작이다. 연결 정보는 (시작 쪽, 끝 쪽) 순서다
+    refs = [(root.dxf.handle, holes[0].dxf.handle), (holes[1].dxf.handle, leaf.dxf.handle)]
+    if far_hole:
+        refs[0] = refs[0][::-1]
+    if pit_x is not None:
+        pit = doc.blocks.new("PITP")
+        pit.add_point((1000 - pit_x, 0))        # 삽입점에서 떨어진 접속점
+        xdata(m.add_blockref("PITP", (pit_x, 0), dxfattribs={"layer": "PIT"}), PIT_ID=1)
+    if tee:
+        for k, y in enumerate((500, -500)):
+            stub = doc.blocks.new(f"STUB{k}")
+            stub.add_lwpolyline([(1000, y), (1000, 0)])
+            m.add_blockref(stub.name, (0, 0), dxfattribs={"layer": "PIPE"})
+    for k, ((a, b), ends) in enumerate(zip([((0, 0), (2000 if tee else 1000, 0)), ((5000, 0), (8000, 0))], refs)):
+        wrap = doc.blocks.new("PIPEB") if repeat_pipe and k == 0 else m
+        pipe = wrap.add_lwpolyline([(*a, 0), (*b, 0)], format="xyb", dxfattribs={"layer": "PIPE"})
+        if wrap is not m:
+            outer = doc.blocks.new("OUTERP") if repeat_pipe == "nested" else m
+            outer.add_blockref("PIPEB", (0, 0))
+            outer.add_blockref("PIPEB", (0, 20000))
+            if outer is not m:
+                m.add_blockref("OUTERP", (0, 0))
+        pipe.set_xdata("LATS_NODELINK", [(1005, h) for h in ends])
+    pipe.set_xdata("LATS_LINKER", [(1005, root.dxf.handle)])
+    return doc
+
+
+def riser_items(out):
+    return {i["holdCode"] for i in out["systems"][0]["items"] if i["targetKey"].endswith(("seg-1:length", "seg-1:height"))}
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_lats_riser_going_down_is_negative(wrapped):
+    out = cg.build(lats_riser(wrapped=wrapped), ROLES, {"floorHeightM": 4.0})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"], segment["lengthKind"]) == (2, -8.0, 12.0, "FIELD_INPUT")
+    assert not [i for i in out["systems"][0]["items"] if "seg-" in i["targetKey"] and i.get("holdCode")]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_lats_riser_going_up_is_positive(wrapped):
+    out = cg.build(lats_riser(boundaries=((2, 1000), (4, 5000)), wrapped=wrapped), ROLES, {"floorHeightM": 4.0})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"]) == (2, 8.0, 12.0)
+    assert out["systems"][0]["graph"]["root"]["height_diff_m"] == 8.0
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"boundaries": ()},
+    {"boundaries": ((4, 1000), (3, 1000), (2, 5000))},          # 한 끝점이 두 층 경계 안
+    {"boundaries": ((4, 1000), (4, 5000))},                     # 두 끝이 같은 층
+    {"boundaries": ((4, 1000), (3, 5000))},                     # 구멍 값 [4, 2]와 맞지 않음
+    {"boundaries": ((4, 1000, False), (2, 5000))},              # 닫히지 않은 경계
+    {"boundaries": ((4, 1000),)},                               # 한쪽 끝만 경계 안
+    {"far_hole": True},                                         # 구멍이 이을 끝이 아닌 반대편 끝에 있음
+    {"top_hole": (0, 4, 3)},                                    # 두 구멍 값이 다름
+    {"arc": True},                                              # 원호 구간이 있는 경계는 쓰지 않음
+    {"tee": True},                                              # 분할점의 열린 끝에는 원래 끝의 구멍을 물려주지 않음
+    {"pit_x": 2000, "boundaries": ((4, 2000), (2, 5000))},      # 접속점은 경계 밖이고 피트 삽입점만 경계 안
+])
+def test_lats_riser_direction_failures_hold_with_no_riser_floors(kwargs):
+    out = cg.build(lats_riser(**kwargs), ROLES, {"floorHeightM": 4.0})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"]) == (None, None, None)
+    assert riser_items(out) == {"CAD_NO_RISER_FLOORS"}
+
+
+# 경계 하나라도 믿을 수 없으면 층 판정 전체를 보류한다. 믿을 수 있는 경계만 보면 층이 하나로 굳는 도면이다
+@pytest.mark.parametrize("boundaries, odd", [
+    (((4, 1000), (3, 1000), (2, 5000)), (1, "arc")),            # 원호 경계를 버려 4층으로 굳히지 않음
+    (((4, 1000), (3, 1000), (2, 5000)), (1, "minsert")),       # 배열의 둘째 사본이 4층 경계와 겹침
+    (((4, 1000), (3, 1000), (2, 5000)), (1, "twice")),          # 같은 경계 블록이 두 번 놓임
+    (((4, 1000), (2, 5000)), (0, "flat")),                      # 넓이 0인 경계
+    (((4, 1000), (2, 5000)), (0, "records")),                   # 한 경계에 층 레코드 둘
+])
+def test_lats_riser_one_unusable_boundary_holds_every_floor(boundaries, odd):
+    out = cg.build(lats_riser(boundaries=boundaries, odd=odd), ROLES, {"floorHeightM": 4.0})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"]) == (None, None, None)
+    assert riser_items(out) == {"CAD_NO_RISER_FLOORS"}
+
+
+def test_lats_riser_same_pipe_block_inserted_twice_keeps_the_first_riser():
+    out = cg.build(lats_riser(repeat_pipe=True), ROLES, {"floorHeightM": 4.0})
+    segment, = [s for s in out["systems"][0]["graph"]["segments"] if s["riserFloors"] is not None]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"]) == (2, -8.0, 12.0)
+
+
+def test_lats_riser_same_pipe_block_inserted_twice_inside_an_outer_block_keeps_the_first_riser():
+    out = cg.build(lats_riser(repeat_pipe="nested"), ROLES, {"floorHeightM": 4.0})
+    segment, = [s for s in out["systems"][0]["graph"]["segments"] if s["riserFloors"] is not None]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"]) == (2, -8.0, 12.0)
+
+
+@pytest.mark.parametrize("origin, length", [((19472123.456, -20868789.123), 1000), ((2e8, 5e8), 50000)])
+def test_collinear_floor_boundary_at_large_coordinates_is_unusable(origin, length):
+    doc = blank()
+    if "LATS_BOUNDARY" not in doc.appids:
+        doc.appids.new("LATS_BOUNDARY")
+    c, s_ = math.cos(0.6), math.sin(0.6)
+    ring = doc.modelspace().add_lwpolyline([(origin[0] + t * c, origin[1] + t * s_) for t in (0, length / 2, length)],
+                                           close=True, dxfattribs={"layer": "LATS_BOUND_FLOOR"})
+    ring.set_xdata("LATS_BOUNDARY", [(1002, "{"), (1070, 1), (1070, 2), (1002, "}")])
+    reader = cg._Reader(doc, ROLES)
+    assert reader.floor_unusable and not reader.floor_bounds
+
+
+@pytest.mark.parametrize("floor", [0, -1])
+def test_lats_riser_floor_numbers_at_or_below_zero_hold(floor):
+    # 경계에 0 이하 층 번호가 하나라도 있으면 층 판정 전체를 보류한다
+    out = cg.build(lats_riser(boundaries=((4, 1000), (2, 5000), (floor, 20000))), ROLES, {"floorHeightM": 4.0})
+    assert riser_items(out) == {"CAD_NO_RISER_FLOORS"}
+    # 구멍의 아래층이 0 이하면 구멍을 쓰지 않는다
+    doc = lats_riser((0, 4, floor), (0, 4, floor), ((4, 1000), (floor, 5000)))
+    assert cg._Reader(doc, ROLES).riser_floors == {}
+    out = cg.build(doc, ROLES, {"floorHeightM": 4.0})
+    assert riser_items(out) == {"CAD_NO_RISER_FLOORS"}
+
+
+def test_broken_insert_does_not_stop_reading_and_holds_floors(monkeypatch):
+    # INSERT 처리와 경계 검사가 모두 실패해도 분석은 이어지고 층 판정은 보류한다
+    doc = lats_riser((0, 4, 2), (0, 4, 2), ((4, 1000), (2, 5000)))
+    boundary_in_block(doc, doc.modelspace(), "BROKEN")
+    real = cg._Reader._entity
+
+    def entity(self, e, *a):
+        if e.dxftype() == "INSERT" and e.dxf.name == "BROKEN":
+            raise ValueError("broken")
+        return real(self, e, *a)
+
+    monkeypatch.setattr(cg._Reader, "_entity", entity)
+    monkeypatch.setattr(cg._Reader, "_lost_boundary", lambda self, e: (_ for _ in ()).throw(ValueError("broken")))
+    reader = cg._Reader(doc, ROLES)
+    assert reader.floor_unusable and reader.skipped >= 1
+
+
+def boundary_in_block(doc, host, name, insert_layer="0", **insert):
+    """LATS_BOUNDARY 층 경계 하나를 담은 블록 name을 host에 삽입한다"""
+    if "LATS_BOUNDARY" not in doc.appids:
+        doc.appids.new("LATS_BOUNDARY")
+    ring = doc.blocks.new(name).add_lwpolyline([(0, 0), (10, 0), (10, 10), (0, 10)], close=True)
+    ring.set_xdata("LATS_BOUNDARY", [(1002, "{"), (1070, 1), (1070, 2), (1002, "}")])
+    return host.add_blockref(name, (0, 0), dxfattribs={"layer": insert_layer, **insert})
+
+
+def test_floor_boundary_beyond_the_nesting_limit_is_unusable():
+    doc = blank()
+    chain = [doc.blocks.new(f"N{k}") for k in range(cg.MAX_NEST)]
+    for upper, lower in zip(chain, chain[1:]):
+        upper.add_blockref(lower.name, (0, 0))
+    boundary_in_block(doc, chain[-1], "LEAF")       # 깊이 한도에서 건너뛰는 삽입 안의 경계
+    doc.modelspace().add_blockref("N0", (0, 0))
+    assert cg._Reader(doc, ROLES).floor_unusable
+
+
+def test_floor_boundary_inside_a_block_skipped_as_a_node_is_unusable():
+    doc = blank()
+    boundary_in_block(doc, doc.modelspace(), "LEAF", insert_layer="ID")
+    assert cg._Reader(doc, ROLES).floor_unusable
+
+
+@pytest.mark.parametrize("rows, columns, unusable", [(0, 2, True), (2, 0, True), (1, 1, False)])
+def test_floor_boundary_in_an_array_block_is_unusable(rows, columns, unusable):
+    doc = blank()
+    ref = boundary_in_block(doc, doc.modelspace(), "LEAF")
+    ref.dxf.__dict__.update(row_count=rows, column_count=columns)      # ezdxf의 값 검사는 0을 1로 바꾼다. 파일에서 읽은 0을 흉내 낸다
+    reader = cg._Reader(doc, ROLES)
+    assert reader.floor_unusable is unusable
+    assert len(reader.floor_bounds) == (not unusable)
+
+
+def test_lats_riser_floor_uses_the_pipe_end_not_the_pit_insert_point():
+    out = cg.build(lats_riser(pit_x=2000), ROLES, {"floorHeightM": 4.0})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert (segment["riserFloors"], segment["heightDiffM"]) == (2, -8.0)
+
+
+def test_lats_riser_holes_with_other_floors_hold():
+    out = cg.build(lats_riser((0, 4, 1), (0, 4, 1)), ROLES, {"floorHeightM": 4.0})
+    assert riser_items(out) == {"CAD_NO_RISER_FLOORS"}
+
+
+@pytest.mark.parametrize("top, bottom", [((0, 4, 2), (0, 4, 3)), ((0, 4, 2), None), (None, (0, 4, 2)), ((0, 2, 4), (0, 2, 4)), ((4, 2), (4, 2))])
+def test_lats_riser_holes_that_disagree_or_are_missing_stay_held(top, bottom):
+    out = cg.build(lats_riser(top, bottom), ROLES, {"floorHeightM": 4.0})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"]) == (None, None, None)
+    assert riser_items(out) == {"CAD_NO_RISER_FLOORS"}
+
+
+def test_lats_riser_floors_without_floor_height_need_floor_height():
+    out = cg.build(lats_riser(), ROLES, {})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert segment["riserFloors"] == 2
+    assert riser_items(out) == {"NEEDS_FLOOR_HEIGHT"}
+
+
 def test_pit_endpoint_kind_hint_and_conflicting_indoor_owners():
     doc = blank()
     m = doc.modelspace()
