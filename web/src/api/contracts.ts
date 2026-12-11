@@ -122,6 +122,18 @@ export interface Layer {
   aiCandidate: LayerAiCandidate | null;
 }
 export interface PlainPipe { elementId: string; points: [number, number][] }
+/**
+ * 미리보기 좌표(mm, y 위쪽)를 도면 뷰어 좌표(1000 × 700, y 아래쪽)로 바꾸는 값.
+ * 뷰어 x = ox + (x - minX) × k, 뷰어 y = oy + (maxY - y) × k. 건축 배경(A04A)을 배관과 같은 자리에 그릴 때 쓴다
+ */
+export interface ViewFit { minX: number; maxY: number; k: number; ox: number; oy: number }
+/**
+ * A04A 건축 배경. 좌표는 A04 미리보기와 같은 mm, y 위쪽. rooms는 서버에 새로 더하는 필드라 없으면 빈 목록으로 둔다
+ */
+export interface PreviewBackground {
+  polylines: [number, number][][];
+  rooms: { text: string; x: number; y: number }[];
+}
 export interface PlanNode { id: string; label: string; kind: 'OU' | 'BRANCH' | 'IDU'; x: number; y: number; model?: string }
 export interface SystemSummary {
   systemId: string;
@@ -140,7 +152,13 @@ export type ValueType = ReviewValue['valueType'];
 /** 장비 모델 후보(초안 계약, PR 13). reason 예: SAME_CAPACITY */
 export interface ModelCandidate { model: string; name?: string | null; coolingKw?: number | null; reason?: string | null }
 /** 전체 모델 목록(GET /api/catalog/models, 초안) */
-export interface CatalogModel { model: string; name?: string | null; coolingKw?: number | null; kind?: string | null }
+export interface CatalogModel {
+  model: string; name?: string | null; coolingKw?: number | null; kind?: string | null;
+  /** 실외기 시리즈 이름(예: SUPER 5). 실내기는 null. 서버에 들어오기 전이라 없을 수도 있다 */
+  series?: string | null;
+}
+/** 실외기 시리즈를 보일 순서. 여기 없는 시리즈는 뒤에 이름 순으로 붙인다 */
+export const OUTDOOR_SERIES: readonly string[] = ['MULTI V i (프리미엄)', 'SUPER 5', 'MULTI V S', 'GHP', 'GHP HYBRID', 'SUPER IV GEO', 'SUPER II GEO'];
 export interface ValueItem {
   itemId: string;
   systemKey: string | null;
@@ -239,6 +257,10 @@ export interface Analysis {
    * 누를 수 없는 선으로 그리기만 한다. 좌표는 nodes와 같은 뷰어 좌표
    */
   pipes?: PlainPipe[];
+  /** A04 preview.hasBackground. true일 때만 건축 배경(A04A)을 부른다 */
+  hasBackground?: boolean;
+  /** nodes · reviewItems · pipes를 뷰어 좌표로 옮긴 값. 건축 배경도 같은 값으로 옮긴다. 없으면 배경을 그리지 않는다 */
+  viewFit?: ViewFit | null;
   reviewVersion: number;
   compareVersion: number;
   reference: ReferenceTotals | null;
