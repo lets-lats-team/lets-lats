@@ -99,10 +99,9 @@ _KW = r"(?<![A-Za-z0-9.,])(\d+(?:\.\d+)?) ?(?:kW|㎾)(?![A-Za-z])"     # 24kWh, 
 _KW_ANY = re.compile(_KW, re.I)
 # 장비 하나의 정격이 아닌 표현: 범위(5~7kW), 단위를 나눠 쓴 값(6.0/8.0 kW), 부등호와 조건(≤ 7.2kW, 4kW 이상), kW·h
 _KW_NOT_SIZE = re.compile(rf"\d ?(?:kW|㎾)? ?[{_DASHES}] ?\d|\d ?/ ?\d+(?:\.\d+)? ?(?:kW|㎾)|(?:kW|㎾) ?[·・*/.]? ?h"
-                          r"|[≤≥⩽⩾]|<=|>=|이상|이하|초과|미만", re.I)
-# kW가 하나여도 난방이나 전력 값일 수 있는 문구. 있으면 '냉방'이 있고 전력 낱말이 없는 칸의 값만 받는다
+                          r"|[<>≤≥⩽⩾]|이상|이하|초과|미만", re.I)
+# kW가 하나여도 난방이나 전력 값일 수 있는 문구. 있으면 '냉방'이 있고 이 낱말이 없는 칸의 값만 받는다
 _KW_OTHER = re.compile(r"난방|전력|소비|입력|heat|power|input|consum", re.I)
-_POWER = re.compile(r"전력|소비|입력|input|power|consum", re.I)
 _FIELD = re.compile(r"[/,|;]")
 _NOT_KIND = re.compile(r"제외|미포함|불포함")
 
@@ -120,13 +119,13 @@ def _code_like(text: str) -> bool:
 
 def capacity_from_spec(spec: str) -> float | None:
     """내역서 규격 칸의 냉방 용량(kW). 모델일 수 있는 토막이 없을 때만 읽는다. 난방, 전력 문구가 없으면 kW 값 하나,
-    있으면 '/ , | ;'로 나눈 칸 가운데 '냉방'이 있고 전력 낱말이 없는 칸의 kW 값 하나. 마력(HP)은 환산 기준이 설계에 없어 None.
+    있으면 '/ , | ;'로 나눈 칸 가운데 '냉방'이 있고 난방, 전력 낱말이 없는 칸의 kW 값 하나. 마력(HP)은 환산 기준이 설계에 없어 None.
     '냉방기준: 6.0kw' → 6.0, '냉방용량: 57kw/난방용량: 63kw' → 57.0."""
     text = normalize_text(spec or "")
     if _model_codes(text) != set() or _code_like(text) or _KW_NOT_SIZE.search(text):
         return None
     if _KW_OTHER.search(text):
-        found = {float(x) for field in _FIELD.split(text) if "냉방" in field and not _POWER.search(field)
+        found = {float(x) for field in _FIELD.split(text) if "냉방" in field and not _KW_OTHER.search(field)
                  for x in _KW_ANY.findall(field)}
     else:
         found = {float(x) for x in _KW_ANY.findall(text)}
