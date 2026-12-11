@@ -126,7 +126,7 @@ export function ReviewPage() {
           )}
           <span style={{ flex: 1 }} />
           <button className="btn b-ghost sm" onClick={() => setBulk(true)}>계통 일괄 확정</button>
-          {(a.valueItems?.length ?? 0) > 0 && <button className="btn b-ghost sm" onClick={() => go('values', projectId)}>SHD 값 확인 {shdBlockers(a) ? `(남은 필수 ${shdBlockers(a)})` : ''}</button>}
+          {(a.valueItems ?? []).some((v) => v.valueType !== 'COMPARISON') && <button className="btn b-ghost sm" onClick={() => go('values', projectId)}>SHD 값 확인 {shdBlockers(a) ? `(남은 필수 ${shdBlockers(a)})` : ''}</button>}
           <button className="btn b-ghost sm" onClick={() => go('table', projectId)}><Icon name="i-table" />배관 상세표</button>
           <button className="btn b-sec sm" onClick={() => go('exports', projectId)}>산출물 →</button>
         </div>

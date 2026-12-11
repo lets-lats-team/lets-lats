@@ -174,7 +174,14 @@ export interface ValueItem {
   lastBy?: string;
   lastAt?: string;
   lastReason?: string;
+  /** 문서 대조 판정(COMPARISON 항목만). 그 밖에는 null */
+  verdict?: Verdict | null;
+  /** 원본 위치(도면 객체, 내역서 시트 · 셀, 시방서 · 공고문 쪽 · 조항 …) */
+  sourceRefs?: DocSourceRef[];
 }
+/** 문서 대조 판정: MATCH 일치 · DIFFERENT 차이 · CONDITION_UNMET 조건 미충족 후보 · NOT_COMPARABLE 비교 보류 */
+export type Verdict = components['schemas']['Verdict'];
+export type DocSourceRef = components['schemas']['SourceRef'];
 
 export type LengthType = '평면 계산값' | '수직 보정값' | '설계 실장' | '상당장' | '현장 입력값';
 export interface ReviewHistory { who: string; what: string; at: string }

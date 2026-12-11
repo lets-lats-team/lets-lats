@@ -10,7 +10,7 @@ import { useSession } from '../../api/session';
 import { currentSystem, shdBlockers } from '../../lib/system';
 import { holdText, needsFloorHeight, needsLink } from '../../lib/triage';
 import { elementName } from '../../lib/names';
-import { bySeries, comparisonLabel, KIND_LABEL } from '../../lib/catalog';
+import { bySeries, KIND_LABEL } from '../../lib/catalog';
 import { go, useRoute } from '../../lib/router';
 import { useUi } from '../../store/uiStore';
 import { useReviewReady } from '../review/ReviewPage';
@@ -35,13 +35,13 @@ function Values({ a }: { a: Analysis }) {
   const actor = useSession((s) => s.account?.displayName) ?? '담당자';
   const save = useSaveReviews(a.analysisId, a);
   const [only, setOnly] = useState(true);
-  const items = a.valueItems ?? [];
+  // 문서 대조 항목은 문서 대조 화면에서 본다
+  const items = (a.valueItems ?? []).filter((v) => v.valueType !== 'COMPARISON');
   const show = (v: ValueItem) => !only || v.status !== 'CONFIRMED';
   const unit = items.filter((v) => v.valueType === 'DRAWING_UNIT');
   const equip = items.filter((v) => v.valueType === 'EQUIPMENT');
   const height = items.filter((v) => v.valueType === 'SEGMENT_HEIGHT');
   const dia = items.filter((v) => v.valueType === 'SEGMENT_DIAMETER');
-  const cmp = items.filter((v) => v.valueType === 'COMPARISON');
   const left = shdBlockers(a);
   const rowName = useMemo(() => {
     const nodes = Object.fromEntries(a.nodes.map((n) => [n.id, n.label]));
@@ -116,12 +116,6 @@ function Values({ a }: { a: Analysis }) {
         <div className="card pad20 vals-sec">
           <h2>관경 <span className="mut12">기존 배관을 다시 쓸 때만 SHD 필수</span></h2>
           {dia.filter(show).map((v) => <DiameterRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} busy={busy} submit={submit} />)}
-        </div>
-      )}
-      {cmp.filter(show).length > 0 && (
-        <div className="card pad20 vals-sec">
-          <h2>내역서 대조 <span className="mut12">도면에서 센 값과 내역서 값. 보기만 하는 칸이며 SHD 출력과는 따로입니다</span></h2>
-          {cmp.filter(show).map((v) => <ComparisonRow key={v.itemId} v={v} />)}
         </div>
       )}
     </section>
@@ -228,19 +222,6 @@ function DiameterRow({ v, label, busy, submit }: { v: ValueItem; label: string; 
       {redirected(v) ? <Redirect v={v} /> : <button type="button" className="btn b-pri sm" disabled={busy || !ok}
         onClick={() => submit([{ itemId: v.itemId, action: 'CONFIRM', reason: changed ? '관경 수정' : '확인', ...(changed ? { full: { valueType: 'SEGMENT_DIAMETER', gasMm: num(g), liquidMm: num(l), legendSymbol: cur.legendSymbol ?? null } } : {}) }], `${label} 관경 확정`)}>확정</button>}
       <HoldButton v={v} busy={busy} submit={submit} />
-    </div>
-  );
-}
-
-function ComparisonRow({ v }: { v: ValueItem }) {
-  const c = valueOf<'COMPARISON'>(v);
-  const u = c.unit ? ` ${c.unit}` : '';
-  const val = (x: string | null | undefined) => (x == null || x === '' ? '—' : `${x}${u}`);
-  return (
-    <div className="vals-row">
-      <span className="vals-name"><b>{comparisonLabel(c)}</b>{c.reason && <span className="mut12">{c.reason}</span>}</span>
-      <State v={v} />
-      <span className="mut13">도면 <b className="num">{val(c.drawingValue)}</b> · 내역서 <b className="num">{val(c.documentValue)}</b>{c.difference && c.difference !== '0' ? <> · 차이 <b className="num">{c.difference}{u}</b></> : null}</span>
     </div>
   );
 }

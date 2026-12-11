@@ -77,13 +77,12 @@ test.describe('Mock 화면', () => {
     await expect(arch.locator('path')).toHaveCount(1);
   });
 
-  test('실외기 모델 목록이 시리즈별로 묶이고, 용량으로 센 대조 줄은 "실내기 6 kW"로 보인다', async ({ page, isMobile }) => {
+  test('실외기 모델 목록이 시리즈별로 묶이고, SHD 값 확인에는 문서 대조 줄이 없다', async ({ page, isMobile }) => {
     test.skip(isMobile, '데스크톱 화면');
     await login(page);
     await page.goto('/#values?p=p_a');
-    const cmp = page.locator('.vals-sec', { hasText: '내역서 대조' });
-    await expect(cmp.getByText('실내기 6 kW')).toBeVisible();
-    await expect(cmp.getByText('실내기 7.2 kW')).toBeVisible();
+    await expect(page.locator('.vals-sec', { hasText: '장비 모델' })).toBeVisible();
+    await expect(page.getByText('실내기 6 kW')).toHaveCount(0);
 
     const ou = page.locator('.vals-eq').filter({ hasText: 'SAM-DVM-20HP' }).first();
     await ou.getByRole('button', { name: '전체 목록' }).click();
@@ -94,5 +93,37 @@ test.describe('Mock 화면', () => {
       ['MULTI V i (프리미엄)', 'SUPER 5', 'MULTI V S', 'GHP', 'GHP HYBRID', 'SUPER IV GEO', 'SUPER II GEO'],
     );
     await expect(dialog.getByRole('group', { name: 'SUPER 5' }).getByRole('button', { name: /RPUW200X9E/ })).toBeVisible();
+  });
+});
+
+test('원본 위치: 등록한 문서 이름과 시트 · 셀, 쪽 · 조항으로 적는다', async () => {
+  const { sourceText } = await import('../src/lib/compare');
+  const docs = [{ documentId: 'd1', fileName: '공내역서.xlsx' }, { documentId: 'd2', fileName: '시방서.pdf' }];
+  expect(sourceText({ kind: 'XLSX', documentId: 'd1', sourceRefId: 's', sheet: '내역', cell: 'F27' }, docs)).toBe('공내역서.xlsx · 내역 F27');
+  expect(sourceText({ kind: 'PDF', documentId: 'd2', sourceRefId: 's', page: 12, clauseNo: '3.2.1', area: null }, docs)).toBe('시방서.pdf · 12쪽 · 3.2.1');
+  expect(sourceText({ kind: 'XLSX', documentId: 'x', sourceRefId: 's', sheet: '내역', cell: 'A1' }, docs)).toBe('내역서 · 내역 A1');
+});
+
+test.describe('문서 대조 화면(Mock)', () => {
+  test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
+
+  test('실제 대조 항목을 판정 순서로 보이고, 판정 · 검토 상태 · 원본 위치를 따로 보이며 판정으로 거른다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '데스크톱 화면');
+    await login(page);
+    await page.goto('/#compare?p=p_a');
+    await expect(page.getByText('가상')).toHaveCount(0);
+    await expect(page.getByText('P2')).toHaveCount(0);
+    const rows = page.locator('.cmp-table tbody tr');
+    await expect(rows).toHaveCount(5);
+    // 차이 → 조건 미충족 → 비교 보류 → 일치
+    await expect(rows.nth(0)).toContainText('실내기 6 kW');
+    await expect(rows.nth(0)).toContainText('차이');
+    await expect(rows.nth(0)).toContainText('공내역서 F27');
+    await expect(rows.nth(1)).toContainText('조건 미충족 후보');
+    await expect(rows.nth(1)).toContainText('12쪽 · 3.2.1');
+    await expect(rows.nth(2)).toContainText('비교 보류');
+    await expect(rows.nth(4)).toContainText('실내기 7.2 kW');
+    await page.getByRole('group', { name: '판정 거르기' }).getByRole('button', { name: /^일치/ }).click();
+    await expect(rows).toHaveCount(2);
   });
 });
