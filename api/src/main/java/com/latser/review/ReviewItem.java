@@ -21,7 +21,7 @@ public record ReviewItem(
         ReviewValue original,
         @Nullable ReviewValue adopted,
         @Schema(description = "보류 코드. 알려진 값: AI_NO_RESPONSE, AI_UNREADABLE, AI_DISAGREE, AI_NO_EVIDENCE, AI_NOT_ATTACHED, "
-                + "AI_OUT_OF_DOMAIN, AI_CONFLICT, AI_BUDGET, AI_DISABLED, USER_HELD, NEEDS_FLOOR_HEIGHT, NEEDS_UNIT, CAD_UNREADABLE, "
+                + "AI_OUT_OF_DOMAIN, AI_CONFLICT, AI_BUDGET, AI_DISABLED, USER_HELD, NEEDS_FLOOR_HEIGHT, NEEDS_UNIT, CAD_UNREADABLE, CAD_NO_RISER_FLOORS, "
                 + "CAD_CONFLICT, CAD_DISCONNECTED, CAD_NO_OUTDOOR, CAD_MULTIPLE_OUTDOOR, CAD_UNKNOWN_UNIT_KIND, CAD_NOT_BINARY, "
                 + "CAD_CYCLE, CAD_TOO_DEEP. 새 값이 더해질 수 있다",
                 example = "USER_HELD") @Nullable String holdCode,

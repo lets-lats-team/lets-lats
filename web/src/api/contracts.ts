@@ -43,7 +43,7 @@ export type HoldCode =
   /** Assumption: 벡터 판독 단계의 보류 사유 코드(설계서 문구 기반) */
   | 'NO_VERTICAL_EVIDENCE' | 'NO_SCALE_EVIDENCE' | 'DIAMETER_UNCLEAR'
   /** 서버(PR 13) 보류 코드. 새 값이 더해질 수 있다 */
-  | 'NEEDS_FLOOR_HEIGHT' | 'NEEDS_UNIT' | 'CAD_UNREADABLE' | 'CAD_CONFLICT' | 'CAD_DISCONNECTED' | 'CAD_NO_OUTDOOR'
+  | 'NEEDS_FLOOR_HEIGHT' | 'NEEDS_UNIT' | 'CAD_UNREADABLE' | 'CAD_NO_RISER_FLOORS' | 'CAD_CONFLICT' | 'CAD_DISCONNECTED' | 'CAD_NO_OUTDOOR'
   | 'CAD_UNKNOWN_UNIT_KIND' | 'CAD_MULTIPLE_OUTDOOR' | 'CAD_NOT_BINARY' | 'CAD_CYCLE' | 'CAD_TOO_DEEP' | 'USER_HELD' | (string & {});
 
 /* ---------- 원본 근거 ---------- */

@@ -5,7 +5,7 @@ import { toReviewChanges } from '../src/lib/reviewChanges';
 import { loadAnalysis, shdExportBody } from '../src/api/real/loadAnalysis';
 import { fromExportView } from '../src/api/real/exportMapping';
 import { latsCheckBody, overallResult } from '../src/lib/latsCheck';
-import { holdText } from '../src/lib/triage';
+import { holdText, inputKindOf, needsFloorHeight, needsLink, tierOf, whyLong } from '../src/lib/triage';
 import { reanalysisBody } from '../src/lib/reanalysis';
 
 type View = components['schemas']['AnalysisView'];
@@ -148,6 +148,13 @@ test('A06 본문: systemKey와 SHD만 보낸다 · 보류 문구 · 단위(자�
     .toEqual({ format: 'SHD', systemKey: 'ODU-1', reviewVersion: 4, targetVersion: '1.9.14.0', requestId: 'r' });
   expect(holdText('NEEDS_FLOOR_HEIGHT')).toBe('층고가 없어 수직 길이를 계산하지 못했습니다');
   expect(holdText('CAD_TOO_DEEP')).toBe('분기 단계가 너무 많습니다');
+  expect(holdText('CAD_NO_RISER_FLOORS')).toBe('층 이동 정보가 없습니다');
+  const noRiser = { status: 'HELD', shdRequired: true, holdCode: 'CAD_NO_RISER_FLOORS' } as never;
+  expect(tierOf(noRiser)).toBe('missing');
+  expect(whyLong(noRiser)).toBe('도면에서 지나는 층 수와 방향을 확인하지 못했습니다. 원본에서 확인해 길이와 고저차를 직접 입력하세요.');
+  expect(inputKindOf(noRiser)).toBe('LENGTH');
+  expect(needsLink('CAD_NO_RISER_FLOORS')).toBe(false);
+  expect(needsFloorHeight('CAD_NO_RISER_FLOORS')).toBe(false);
   expect(holdText('CAD_NOT_BINARY')).toBe('헤더 또는 분기 연결 문제로 SHD를 만들 수 없습니다');
   expect(holdText('USER_HELD', '현장 확인 필요')).toBe('담당자가 보류했습니다 · 현장 확인 필요');
   expect(holdText('SOMETHING_NEW')).toBe('확인이 필요합니다');
