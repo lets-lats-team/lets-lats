@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import analysis_docs, cad_graph, model_match
+from . import analysis_docs, cad_background, cad_graph, model_match
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -195,6 +195,28 @@ def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
 SKELETON_GRAPH = {"systems": [{"key": skeleton.SYSTEM_KEY, "graph": skeleton.SNAPSHOT, "items": []}], "items": []}
 
 
+def upload_background(storage, analysis_id, attempt, doc, roles, mm_per_unit) -> str | None:
+    """건축 배경과 방 이름을 실행 번호가 붙은 키에 올리고 그 키를 돌려준다. 오래된 실행이 올린 파일은 어디에도 가리키지 않는다.
+    만들지 못하거나 올리지 못해도 분석은 이어 간다(경고만 남김)"""
+    started = time.perf_counter()
+    try:
+        background = cad_background.build(doc, roles, mm_per_unit)
+        if background is None:
+            return None
+        data = cad_background.to_json(background)
+        key = f"analyses/{analysis_id}/background-{attempt}.json"
+        storage.upload(key, data)
+    except cad_background.BackgroundLimit as e:
+        log.warning("analysis %s 배경 없이 진행: %s", analysis_id, e)
+        return None
+    except Exception:  # noqa: BLE001 - 배경은 선택 기능이라 실패해도 계통은 저장한다
+        log.warning("analysis %s 배경 실패, 배경 없이 진행", analysis_id, exc_info=True)
+        return None
+    log.info("analysis %s 배경 선 %d, 방 %d, %d바이트 %.1f ms", analysis_id, len(background["polylines"]),
+             len(background["rooms"]), len(data), (time.perf_counter() - started) * 1000)
+    return key
+
+
 def handle_analysis(db, storage, job: dict) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         # 원본 이름(한글, 공백)은 변환 도구에 넘기지 않는다
@@ -263,6 +285,8 @@ def handle_analysis(db, storage, job: dict) -> None:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 문서 또는 AI 단계에서 멈춤", job["id"], job["attempt"])
             return
     options = {"documents": documents} if documents is not None else {}
+    if roles is not None and (key := upload_background(storage, job["id"], job["attempt"], doc, roles, graph.get("mmPerUnit"))):
+        options["background"] = key
     if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, graph, candidates, roles, **options):
         log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])
 
@@ -409,7 +433,8 @@ class Db:
                                 (*params, export_id, attempt))
         return cur.rowcount == 1
 
-    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None, *, documents=None) -> bool:
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None, *, documents=None,
+                        background=None) -> bool:
         """정상 완료. 레이어, 계통(graph: cad_graph.build 결과 모양), 검토 항목을 한 트랜잭션에 쓴다.
         앞선 시도가 남긴 error_code를 지운다. 오래된 실행이면 아무것도 쓰지 않고 False.
 
@@ -423,6 +448,8 @@ class Db:
             "unmatchedLinkHints": int(stats.get("unmatchedLinkHints", 0)),
             "unmatchedUnitHints": int(stats.get("unmatchedUnitHints", 0)),
         }
+        if topology_meta and background:
+            topology_meta["background"] = background       # 파일을 올린 뒤에만 키를 적는다. A04의 hasBackground가 이 값이다
         with self.conn.transaction():
             if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = %s, lease_until = NULL,
                              finished_at = now(), error_code = %s, suggested_inputs_json = %s,

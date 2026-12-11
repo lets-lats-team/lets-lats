@@ -496,6 +496,29 @@ def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monke
                                                                               "effort": "medium"}}
 
 
+def test_background_flag_is_saved_only_after_upload(db, raw, tmp_path):
+    """A04A: 파일을 올린 분석만 topology_meta_json.background에 올린 파일의 키가 들어간다. 올리기에 실패해도 분석은 REVIEW로 끝난다"""
+    doc = ezdxf.new()
+    doc.units = 4
+    doc.layers.add("ARCH")
+    doc.modelspace().add_line((0, 0), (5000, 0), dxfattribs={"layer": "ARCH"})
+    path = tmp_path / "plan.dxf"
+    doc.saveas(path)
+    inputs = {"layerRoles": {"ARCH": "ARCH_BACKGROUND"}, "pipingMode": "NEW_ROUTE"}
+    meta = {"unmatchedLinkHints": 0, "unmatchedUnitHints": 0}
+
+    uploaded, _ = queued(raw, input_json=inputs)
+    storage = Storage(path)
+    jobs.run_once(db, storage)
+    assert row(raw, uploaded)["topology_meta_json"] == {**meta, "background": f"analyses/{uploaded}/background-1.json"}
+    assert list(storage.uploaded) == [f"analyses/{uploaded}/background-1.json"]
+
+    failed, _ = queued(raw, input_json=inputs)
+    jobs.run_once(db, Storage(path, upload_error=OSError("S3 끊김")))
+    assert row(raw, failed)["state"] == "REVIEW"
+    assert row(raw, failed)["topology_meta_json"] == meta
+
+
 def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
     """역할을 확정한 분석: 도면의 계통과 검토 항목을 쓰고 stage는 NULL, role은 확정값이다. 기호표 항목은 계통 없이 들어간다(PR 12)"""
     from .test_cad_graph import ROLES, drawing

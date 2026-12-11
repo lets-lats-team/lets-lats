@@ -180,8 +180,10 @@ class FakeDb:
         self.calls.append(("extend_lease", analysis_id, attempt))
         return self.lease_ok
 
-    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None, documents=None):
+    def finish_analysis(self, analysis_id, attempt, layers, suggested, graph, candidates=None, roles=None, documents=None,
+                        background=None):
         self.calls.append(("finish_analysis", analysis_id, layers, graph, roles))
+        self.background = background
         self.suggested, self.candidates = suggested, candidates
         self.documents = documents
         return True
