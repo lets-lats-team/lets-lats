@@ -36,6 +36,7 @@ const HOLD: Partial<Record<HoldCode | string, { short: string; guide: string; in
   NEEDS_FLOOR_HEIGHT: { short: '층고가 없어 수직 길이를 계산하지 못했습니다', guide: '층고가 없어 수직 길이를 계산하지 못했습니다. 레이어 역할 화면에서 층고를 넣고 다시 분석하면 구간 길이와 고저차를 함께 계산합니다.', input: 'FLOOR_HEIGHT' },
   NEEDS_UNIT: { short: '도면의 단위를 알 수 없습니다', guide: '도면의 단위를 알 수 없습니다. 레이어 역할에서 단위(mm · m)를 정해 다시 분석하거나 값을 직접 넣어 주세요.', input: 'LENGTH' },
   CAD_UNREADABLE: { short: '도면에서 값을 찾지 못했습니다', guide: '도면에서 값을 찾지 못했습니다. 원본 위치를 보고 직접 입력하세요.', input: 'LENGTH' },
+  CAD_NO_RISER_FLOORS: { short: '층 이동 정보가 없습니다', guide: '도면에서 지나는 층 수와 방향을 확인하지 못했습니다. 원본에서 확인해 길이와 고저차를 직접 입력하세요.', input: 'LENGTH' },
   CAD_CONFLICT: { short: '도면의 값이 서로 다릅니다', guide: '도면의 값이 서로 다릅니다. 원본 위치를 보고 맞는 값을 고르세요.', input: 'LENGTH' },
   // 이어지지 않은 계통: 서버가 확정을 받지 않는다. 값을 넣지 않고 배관 잇기로 보낸다(input: LINK)
   CAD_DISCONNECTED: { short: '배관이 중간에 끊겨 있습니다', guide: '배관이 중간에 끊겨 있습니다. 배관 잇기로 이어 주세요.', input: 'LINK' },
