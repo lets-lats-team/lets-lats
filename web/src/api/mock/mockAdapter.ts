@@ -5,13 +5,14 @@ import {
   ApiError, LAYER_ROLE_LABEL, type Analysis, type AnalysisErrorCode, type AppEvent, type CreateExportBody, type CreateProjectBody,
   type DocumentCreated, type DocumentMeta, type ExportJob, type LatsCheckBody, type LayerAiCandidate, type LayerRole, type MissingRequiredItem, type Project,
   type RegisterDocumentBody, type ReviewItem, type ReviewPatchBody, type StartAnalysisBody, type UploadRequestBody,
-  type UploadTicket, type AnalysisScope, type Topology, type TopologyHints, type ValueItem, type CatalogModel, type ReviewSaved,
+  type UploadTicket, type AnalysisScope, type Topology, type TopologyHints, type ValueItem, type CatalogModel, type PreviewBackground, type ReviewSaved,
 } from '../contracts';
 import { fromExportView } from '../real/exportMapping';
 import type { components } from '../generated/openapi';
 import { BIG_DRAWING, buildPlan, SAMPLE_DRAWING } from './data';
 import { brokenTopology, completeTopology } from './topology';
-import { defaultValues, MOCK_MODELS, secondSystem, unitItem } from './reviewValues';
+import { mockBackground, MOCK_VIEW_FIT } from './background';
+import { comparisonItems, defaultValues, MOCK_MODELS, secondSystem, unitItem } from './reviewValues';
 
 /** 배관 잇기 Mock: 이 도면들은 계통이 이미 다 이어져 있고, 그 밖의 도면(A동 등)은 끊긴 배관 묶음이 나온다 */
 const COMPLETE_DRAWINGS = [SAMPLE_DRAWING, '산학협력관_3F_C.dwg'];
@@ -157,7 +158,7 @@ function systemsOf(sa: StoredAnalysis, plan: ReturnType<typeof buildPlan>) {
 function valuesOf(sa: StoredAnalysis, systems: ReturnType<typeof systemsOf>): ValueItem[] {
   if (sa.values) return sa.values;
   const confirmed = !!sa.valuesConfirmed;
-  return [unitItem(sa.unit, confirmed), ...systems.flatMap((s) => defaultValues(s.key, s.nodes, s.items, confirmed))];
+  return [unitItem(sa.unit, confirmed), ...systems.flatMap((s) => defaultValues(s.key, s.nodes, s.items, confirmed)), ...comparisonItems()];
 }
 const unconfirmed = (rows: ReviewItem[], values: ValueItem[], key: string) =>
   rows.filter((i) => i.shdRequired && i.status !== 'CONFIRMED').length
@@ -193,6 +194,7 @@ function materialize(sa: StoredAnalysis, systemKey?: string | null): Analysis {
   const cur = all.find((s) => s.key === systemKey) ?? all[0];
   return {
     ...base, state: 'REVIEW', stage: 'SYSTEM_REVIEW', layers: plan.layers, nodes: cur.nodes, reference: cur.key === 'SYS-1' ? plan.reference : null,
+    hasBackground: true, viewFit: MOCK_VIEW_FIT,
     reviewItems: cur.items.map((r) => ({ ...r, elementId: r.elementId ?? r.itemId })),
     systemKey: cur.key,
     valueItems: values.filter((v) => v.systemKey === cur.key || v.systemKey === null),
@@ -433,6 +435,15 @@ export class MockApiAdapter implements ApiAdapter {
     const sa = load().analyses[analysisId];
     if (!sa) throw new ApiError(404, 'NOT_FOUND', '분석을 찾을 수 없습니다.');
     return materialize(sa, systemKey);
+  }
+  /** A04A. 실제 서버처럼 계통 검토 단계가 아니면 409 대신 null(배경 없이 그린다) */
+  async getBackground(analysisId: string, signal?: AbortSignal): Promise<PreviewBackground | null> {
+    await sleep(150 + Math.random() * 200, signal);
+    const sa = load().analyses[analysisId];
+    if (!sa) return null;
+    const a = materialize(sa);
+    if (a.state !== 'REVIEW' || !a.hasBackground) return null;
+    return mockBackground(sa.drawingName === SAMPLE_DRAWING);
   }
   async listModels(): Promise<CatalogModel[]> {
     await latency();

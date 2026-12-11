@@ -10,7 +10,7 @@ import { buildPlan } from './data';
  * - SEGMENT_DIAMETER: 앞 구간 두 개의 관경(새 배관이라 SHD 필수 아님)
  */
 
-/** 전체 모델 목록(GET /api/catalog/models 초안). 실제는 106개 */
+/** 전체 모델 목록(GET /api/catalog/models 초안). 실제는 246개(실외기 7개 시리즈). 실외기만 series가 있다 */
 export const MOCK_MODELS: CatalogModel[] = [
   { model: 'RNW072QT2S', name: '천장형 카세트 4Way', coolingKw: 7.2, kind: 'INDOOR_UNIT' },
   { model: 'RNW052QT2S', name: '천장형 카세트 4Way', coolingKw: 5.2, kind: 'INDOOR_UNIT' },
@@ -19,9 +19,16 @@ export const MOCK_MODELS: CatalogModel[] = [
   { model: 'RNW072BE2S', name: '천장형 카세트 1Way', coolingKw: 7.2, kind: 'INDOOR_UNIT' },
   { model: 'RNW056DR2S', name: '덕트형', coolingKw: 5.6, kind: 'INDOOR_UNIT' },
   { model: 'RNW036SV2S', name: '벽걸이형', coolingKw: 3.6, kind: 'INDOOR_UNIT' },
-  { model: 'RPUW200X9E', name: 'Multi V 5 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT' },
-  { model: 'RPUW160X9E', name: 'Multi V 5 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT' },
-  { model: 'RPUW100X9E', name: 'Multi V 5 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT' },
+  { model: 'RPUW200X9E', name: 'Multi V 5 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'SUPER 5' },
+  { model: 'RPUW160X9E', name: 'Multi V 5 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT', series: 'SUPER 5' },
+  { model: 'RPUW100X9E', name: 'Multi V 5 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT', series: 'SUPER 5' },
+  { model: 'RPUW200A9P', name: 'MULTI V i 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'MULTI V i (프리미엄)' },
+  { model: 'RPUW120A9P', name: 'MULTI V i 실외기 12HP', coolingKw: 33.6, kind: 'OUTDOOR_UNIT', series: 'MULTI V i (프리미엄)' },
+  { model: 'RPUQ080S9S', name: 'MULTI V S 실외기 8HP', coolingKw: 22.4, kind: 'OUTDOOR_UNIT', series: 'MULTI V S' },
+  { model: 'RPUG200G2S', name: 'GHP 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'GHP' },
+  { model: 'RPUG200H2S', name: 'GHP HYBRID 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'GHP HYBRID' },
+  { model: 'RPUW160G4E', name: 'SUPER IV GEO 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT', series: 'SUPER IV GEO' },
+  { model: 'RPUW100G2E', name: 'SUPER II GEO 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT', series: 'SUPER II GEO' },
 ];
 
 /** A동 도면은 계통이 둘이다(계통을 바꿔 보는 시험용). 두 번째 계통은 노드 · 구간 ID가 겹치지 않게 앞에 붙인다 */
@@ -86,4 +93,21 @@ export function unitItem(unit: string | null | undefined, confirmed = false): Va
     original: { valueType: 'DRAWING_UNIT', unit: unit === 'M' ? 'M' : 'MM', scale: 100 },
     adopted: null, status: confirmed ? 'CONFIRMED' : unit ? 'PENDING' : 'HELD', holdCode: confirmed || unit ? null : 'NEEDS_UNIT', holdReason: '',
   };
+}
+
+/**
+ * 내역서 대조 Mock(계통에 속하지 않음). 모델로 센 줄 하나와, 내역서에 모델 없이 "냉방기준: 6.0kw"처럼
+ * 용량만 적혀 (종류, 냉방 kW)별 대수로 센 줄 둘(#66)
+ */
+export function comparisonItems(): ValueItem[] {
+  const base = { systemKey: null, elementId: null, valueType: 'COMPARISON' as const, adopted: null, status: 'PENDING' as const, holdCode: null, holdReason: '', shdRequired: false, modelCandidates: [] };
+  const row = (id: string, v: { kind: string; model: string | null; capacityKw: number | null; drawingValue: string; documentValue: string; difference: string; reason?: string }) => ({
+    ...base, itemId: `CMP-${id}`,
+    original: { valueType: 'COMPARISON' as const, unit: '대', reason: v.reason ?? null, ...v } as ValueItem['original'],
+  });
+  return [
+    row('OU', { kind: 'OUTDOOR_UNIT', model: 'SAM-DVM-20HP', capacityKw: 56, drawingValue: '1', documentValue: '1', difference: '0' }),
+    row('IDU-6', { kind: 'INDOOR_UNIT', model: null, capacityKw: 6, drawingValue: '4', documentValue: '5', difference: '1', reason: '내역서에 모델 코드가 없어 냉방 용량으로 셌습니다' }),
+    row('IDU-7.2', { kind: 'INDOOR_UNIT', model: null, capacityKw: 7.2, drawingValue: '2', documentValue: '2', difference: '0' }),
+  ];
 }

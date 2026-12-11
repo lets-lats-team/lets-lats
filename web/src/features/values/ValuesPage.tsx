@@ -10,6 +10,7 @@ import { useSession } from '../../api/session';
 import { currentSystem, shdBlockers } from '../../lib/system';
 import { holdText, needsFloorHeight, needsLink } from '../../lib/triage';
 import { elementName } from '../../lib/names';
+import { bySeries, comparisonLabel, KIND_LABEL } from '../../lib/catalog';
 import { go, useRoute } from '../../lib/router';
 import { useUi } from '../../store/uiStore';
 import { useReviewReady } from '../review/ReviewPage';
@@ -40,6 +41,7 @@ function Values({ a }: { a: Analysis }) {
   const equip = items.filter((v) => v.valueType === 'EQUIPMENT');
   const height = items.filter((v) => v.valueType === 'SEGMENT_HEIGHT');
   const dia = items.filter((v) => v.valueType === 'SEGMENT_DIAMETER');
+  const cmp = items.filter((v) => v.valueType === 'COMPARISON');
   const left = shdBlockers(a);
   const rowName = useMemo(() => {
     const nodes = Object.fromEntries(a.nodes.map((n) => [n.id, n.label]));
@@ -114,6 +116,12 @@ function Values({ a }: { a: Analysis }) {
         <div className="card pad20 vals-sec">
           <h2>관경 <span className="mut12">기존 배관을 다시 쓸 때만 SHD 필수</span></h2>
           {dia.filter(show).map((v) => <DiameterRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} busy={busy} submit={submit} />)}
+        </div>
+      )}
+      {cmp.filter(show).length > 0 && (
+        <div className="card pad20 vals-sec">
+          <h2>내역서 대조 <span className="mut12">도면에서 센 값과 내역서 값. 보기만 하는 칸이며 SHD 출력과는 따로입니다</span></h2>
+          {cmp.filter(show).map((v) => <ComparisonRow key={v.itemId} v={v} />)}
         </div>
       )}
     </section>
@@ -224,10 +232,22 @@ function DiameterRow({ v, label, busy, submit }: { v: ValueItem; label: string; 
   );
 }
 
+function ComparisonRow({ v }: { v: ValueItem }) {
+  const c = valueOf<'COMPARISON'>(v);
+  const u = c.unit ? ` ${c.unit}` : '';
+  const val = (x: string | null | undefined) => (x == null || x === '' ? '—' : `${x}${u}`);
+  return (
+    <div className="vals-row">
+      <span className="vals-name"><b>{comparisonLabel(c)}</b>{c.reason && <span className="mut12">{c.reason}</span>}</span>
+      <State v={v} />
+      <span className="mut13">도면 <b className="num">{val(c.drawingValue)}</b> · 내역서 <b className="num">{val(c.documentValue)}</b>{c.difference && c.difference !== '0' ? <> · 차이 <b className="num">{c.difference}{u}</b></> : null}</span>
+    </div>
+  );
+}
+
 /** 고른 모델. kw는 전체 목록에서 골랐을 때 그 목록의 용량(undefined면 후보에서 고름) */
 interface Pick { model: string; kw?: number | null }
 
-const KIND_LABEL: Record<string, string> = { OUTDOOR_UNIT: '실외기', INDOOR_UNIT: '실내기' };
 
 /**
  * 장비 모델: 도면의 다른 회사 모델을 LG 모델로 바꾼다. 후보를 먼저 보이고, 원하는 것이 없으면 전체 목록에서 고른다.
@@ -313,7 +333,12 @@ function CatalogPicker({ item, onClose, onPick }: { item: ValueItem | null; onCl
   const kind = (item.original as Of<'EQUIPMENT'>).elementKind;
   const list: CatalogModel[] = (q.data ?? [])
     .filter((m) => !m.kind || m.kind === kind)
-    .filter((m) => !text.trim() || `${m.model} ${m.name ?? ''} ${m.coolingKw ?? ''}`.toLowerCase().includes(text.trim().toLowerCase()));
+    .filter((m) => !text.trim() || `${m.model} ${m.name ?? ''} ${m.coolingKw ?? ''} ${m.series ?? ''}`.toLowerCase().includes(text.trim().toLowerCase()));
+  // 실외기는 시리즈별로 묶는다(실내기는 모든 시리즈에 같아 묶지 않는다)
+  const groups = kind === 'OUTDOOR_UNIT' ? bySeries(list) : [{ series: null, models: list }];
+  const row = (m: CatalogModel) => (
+    <li key={m.model}><button type="button" onClick={() => onPick(m)}><b>{m.model}</b><span className="mut12">{m.name ?? ''}{m.coolingKw != null ? ` · ${m.coolingKw} kW` : ''}</span></button></li>
+  );
   return (
     <Modal open onClose={onClose} label="모델 목록">
       <h2>LG 모델 고르기 <span className="mut12">{KIND_LABEL[kind] ?? kind}</span></h2>
@@ -321,12 +346,18 @@ function CatalogPicker({ item, onClose, onPick }: { item: ValueItem | null; onCl
       {q.isLoading ? <p className="mut13">목록을 불러오는 중입니다.</p>
         : q.error ? <p className="info err">모델 목록을 불러오지 못했습니다. {(q.error as Error).message}</p>
           : <ul className="vals-catalog">
-            {list.map((m) => (
-              <li key={m.model}><button type="button" onClick={() => onPick(m)}><b>{m.model}</b><span className="mut12">{m.name ?? ''}{m.coolingKw != null ? ` · ${m.coolingKw} kW` : ''}</span></button></li>
-            ))}
+            {groups.length === 1 && groups[0].series == null
+              ? groups[0].models.map(row)
+              : groups.map((g) => (
+                <li key={g.series ?? '-'} className="vals-cat-group">
+                  <h3>{g.series ?? '시리즈 없음'} <span className="mut12">{g.models.length}개</span></h3>
+                  <ul role="group" aria-label={g.series ?? '시리즈 없음'}>{g.models.map(row)}</ul>
+                </li>
+              ))}
             {!list.length && <li className="mut13">맞는 모델이 없습니다.</li>}
           </ul>}
       <div className="mact"><button className="btn b-ghost sm" onClick={onClose}>닫기</button></div>
     </Modal>
   );
 }
+

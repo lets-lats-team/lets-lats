@@ -1,6 +1,6 @@
 import type { components } from '../generated/openapi';
 import type {
-  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlainPipe, PlanNode, ReviewItem, SourceRef, SystemSummary, TopologyHints, ValueItem, ModelCandidate,
+  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlainPipe, PlanNode, PreviewBackground, ReviewItem, SourceRef, SystemSummary, TopologyHints, ValueItem, ModelCandidate, ViewFit,
 } from '../contracts';
 
 /**
@@ -58,8 +58,8 @@ function toSystem(s: Schemas['SystemSummary']): SystemSummary {
   };
 }
 
-/** 길이 말고 다른 값 항목(고저차 · 관경 · 장비 · 도면 단위). 문서 대조 · 기호표는 아직 화면이 없어 뺀다 */
-const VALUE_TYPES = ['SEGMENT_HEIGHT', 'SEGMENT_DIAMETER', 'EQUIPMENT', 'DRAWING_UNIT'];
+/** 길이 말고 다른 값 항목(고저차 · 관경 · 장비 · 도면 단위 · 내역서 대조). 기호표는 아직 화면이 없어 뺀다 */
+const VALUE_TYPES = ['SEGMENT_HEIGHT', 'SEGMENT_DIAMETER', 'EQUIPMENT', 'DRAWING_UNIT', 'COMPARISON'];
 function toValueItems(v: View): ValueItem[] {
   return v.reviewItems.filter((it) => VALUE_TYPES.includes(it.original.valueType)).map((it) => {
     // modelCandidates는 PR 13과 함께 오는 초안 필드라 생성 타입에 아직 없다
@@ -181,6 +181,7 @@ export function fromAnalysisView(v: View, systemKey: string | null = null): Anal
     systemKey,
     valueItems: toValueItems(v),
     ...(() => { const items = toReviewItems(v); return fitToViewer(toNodes(v.preview), items, toPipes(v, items)); })(),
+    hasBackground: v.preview?.hasBackground ?? false,
     reviewVersion: v.reviewVersion,
     compareVersion: v.compareVersion,
     reference: null,
@@ -213,9 +214,9 @@ function toInput(i: View['input'] | undefined): Analysis['input'] {
  * 비율을 지키고 여백 30을 두며, 큰 값을 그대로 SVG에 넣으면 확대할 때 선이 떨리므로 옮겨서 넣는다.
  * 원본 위치(sourceRef)는 바꾸지 않는다
  */
-export function fitToViewer(nodes: PlanNode[], items: ReviewItem[], pipes: PlainPipe[] = []): { nodes: PlanNode[]; reviewItems: ReviewItem[]; pipes: PlainPipe[] } {
+export function fitToViewer(nodes: PlanNode[], items: ReviewItem[], pipes: PlainPipe[] = []): { nodes: PlanNode[]; reviewItems: ReviewItem[]; pipes: PlainPipe[]; viewFit: ViewFit | null } {
   const pts: [number, number][] = [...nodes.map((n) => [n.x, n.y] as [number, number]), ...items.flatMap((i) => i.points ?? []), ...pipes.flatMap((p) => p.points)];
-  if (!pts.length) return { nodes, reviewItems: items, pipes };
+  if (!pts.length) return { nodes, reviewItems: items, pipes, viewFit: null };
   const xs = pts.map((p) => p[0]);
   const ys = pts.map((p) => p[1]);
   const minX = Math.min(...xs);
@@ -225,10 +226,32 @@ export function fitToViewer(nodes: PlanNode[], items: ReviewItem[], pipes: Plain
   const k = Math.min(940 / w, 640 / h);
   const ox = 30 + (940 - w * k) / 2;
   const oy = 30 + (640 - h * k) / 2;
-  const f = ([x, y]: [number, number]): [number, number] => [+(ox + (x - minX) * k).toFixed(2), +(oy + (maxY - y) * k).toFixed(2)];
+  const viewFit: ViewFit = { minX, maxY, k, ox, oy };
+  const f = (p: [number, number]) => toViewer(viewFit, p);
   return {
+    viewFit,
     nodes: nodes.map((n) => { const [x, y] = f([n.x, n.y]); return { ...n, x, y }; }),
     reviewItems: items.map((i) => (i.points ? { ...i, points: i.points.map(f) } : i)),
     pipes: pipes.map((p) => ({ ...p, points: p.points.map(f) })),
+  };
+}
+
+/** 미리보기 좌표 한 점을 뷰어 좌표로(소수 둘째 자리) */
+export const toViewer = (t: ViewFit, [x, y]: [number, number]): [number, number] =>
+  [+(t.ox + (x - t.minX) * t.k).toFixed(2), +(t.oy + (t.maxY - y) * t.k).toFixed(2)];
+
+/**
+ * A04A 응답 → 화면 배경. 점이 2개 안 되는 선과 숫자가 아닌 점은 버린다.
+ * rooms는 서버에 새로 더하는 필드라 생성 타입에 아직 없다(없으면 빈 목록)
+ */
+export function fromBackground(b: Schemas['PreviewBackground']): PreviewBackground {
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+  const rooms = (b as { rooms?: { text?: string | null; x?: number; y?: number }[] | null }).rooms ?? [];
+  return {
+    polylines: (b.polylines ?? []).flatMap((l) => {
+      const pts = (l.points ?? []).filter((p) => ok(p?.[0]) && ok(p?.[1])).map(([x, y]) => [x, y] as [number, number]);
+      return pts.length >= 2 ? [pts] : [];
+    }),
+    rooms: rooms.flatMap((r) => (r?.text?.trim() && ok(r.x) && ok(r.y) ? [{ text: r.text.trim(), x: r.x, y: r.y }] : [])),
   };
 }

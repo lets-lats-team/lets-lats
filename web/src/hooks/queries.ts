@@ -11,7 +11,22 @@ export const qk = {
   analysis: (id: string, systemKey?: string | null) => (systemKey === undefined ? ['analysis', id] as const : ['analysis', id, systemKey ?? '-'] as const),
   export: (id: string) => ['export', id] as const,
   topology: (id: string) => ['topology', id] as const,
+  background: (id: string) => ['background', id] as const,
 };
+
+/**
+ * A04A 건축 배경. preview.hasBackground가 true일 때만, 분석 하나에 한 번 부른다(계통이 바뀌어도 같은 값).
+ * 실패해도 알림 없이 배경만 빼고 그린다(배관과 장비는 이걸 기다리지 않는다)
+ */
+export const useBackground = (analysisId: string | null, enabled: boolean) =>
+  useQuery({
+    queryKey: qk.background(analysisId ?? '-'),
+    queryFn: ({ signal }) => api.getBackground(analysisId!, signal),
+    enabled: !!analysisId && enabled,
+    staleTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
 
 /** 배관 잇기 데이터(초안 API). 역할을 확정한 분석이 끝난 뒤에만 부른다. 서버에 아직 없으면 null */
 export const useTopology = (analysisId: string | null, enabled = true) =>
