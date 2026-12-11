@@ -22,7 +22,7 @@ export type KnownAnalysisErrorCode =
 export type AnalysisErrorCode = KnownAnalysisErrorCode | (string & {});
 export type ReviewStatus = 'PENDING' | 'CONFIRMED' | 'HELD';
 export type ExportState = 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED';
-export type ExportFormat = 'SHD' | 'SHDX' | 'CSV' | 'PDF';
+export type ExportFormat = 'SHD' | 'CSV' | 'PDF';
 export type LatsCheckStatus = 'UNVERIFIED' | 'PASS' | 'FAIL';
 export type CompareJudgement = 'MATCH' | 'DIFFERENT' | 'CONDITION_UNMET' | 'NOT_COMPARABLE';
 export type UserRole = 'USER' | 'VERIFIER';
@@ -103,8 +103,7 @@ export interface LayerAiCandidate {
   /** HELD일 때 보류 코드(AI_NO_EVIDENCE, AI_OUT_OF_DOMAIN). 그 밖에는 null */
   holdCode: string | null;
   /**
-   * AI_DISAGREE일 때 두 AI가 각각 낸 역할(앞이 주 AI). 보통 둘, 하나일 수도 있다. 그 밖에는 null.
-   * 아직 서버 main에 없는 초안 필드(2026-12-07 요청)라 없을 수도 있다
+   * AI_DISAGREE일 때 두 AI가 각각 낸 역할(앞이 주 AI). 보통 둘, 하나일 수도 있다. 그 밖에는 null
    */
   disagreedRoles?: string[] | null;
 }
@@ -149,12 +148,12 @@ export interface SystemSummary {
    그 밖의 값(고저차 · 관경 · 장비 · 도면 단위)은 ValueItem으로 따로 둔다. 같은 구간은 elementId가 같다 */
 export type ReviewValue = components['schemas']['ReviewValue'];
 export type ValueType = ReviewValue['valueType'];
-/** 장비 모델 후보(초안 계약, PR 13). reason 예: SAME_CAPACITY */
+/** 장비 모델 후보(A04 reviewItems[].modelCandidates). reason 예: SAME_CAPACITY */
 export interface ModelCandidate { model: string; name?: string | null; coolingKw?: number | null; reason?: string | null }
-/** 전체 모델 목록(GET /api/catalog/models, 초안) */
+/** 전체 모델 목록(A17 GET /api/catalog/models) */
 export interface CatalogModel {
   model: string; name?: string | null; coolingKw?: number | null; kind?: string | null;
-  /** 실외기 시리즈 이름(예: SUPER 5). 실내기는 null. 서버에 들어오기 전이라 없을 수도 있다 */
+  /** 실외기 시리즈 이름(예: SUPER 5). 실내기는 null */
   series?: string | null;
 }
 /** 실외기 시리즈를 보일 순서. 여기 없는 시리즈는 뒤에 이름 순으로 붙인다 */
@@ -297,8 +296,7 @@ export interface AnalysisInputValues {
 /** A03 · A04의 범위(건물, 층) */
 export interface AnalysisScope { building?: string | null; floors?: string[] | null }
 
-/* ---------- 배관 잇기 (GET /api/analyses/{id}/topology, A03 topologyHints) ----------
-   초안 계약(2026-12-07 프론트엔드 요청). 서버에 올라가기 전이라 이름이 바뀔 수 있다.
+/* ---------- 배관 잇기 (A04B GET /api/analyses/{id}/topology, A03 topologyHints) ----------
    좌표는 mm, y가 위쪽(A04 preview와 같다) */
 export type Point = [number, number];
 /** 끝: OPEN(이을 수 있는 열린 끝) · INDOOR(실내기가 닿음) · OUTDOOR · UNIT(종류 모름) */
@@ -346,7 +344,7 @@ export interface StartAnalysisBody {
   scale?: number | null;
   pipingMode?: string | null;
   layerRoles?: Record<string, LayerRole>;
-  /** 배관 잇기 지정(초안). 실제 서버에 올라갔다고 알리기 전에는 실제 A03에 보내지 않는다(realAdapter가 뺀다) */
+  /** 배관 잇기 지정. 비어 있으면 보내지 않는다(realAdapter) */
   topologyHints?: TopologyHints;
   /** 비우면 빼거나 null로 보낸다(빈 문자열 · 0 · NaN은 보내지 않는다) */
   floorCount?: number | null;

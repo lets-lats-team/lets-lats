@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, TOPOLOGY_HINTS_READY } from '../../api/adapter';
+import { api } from '../../api/adapter';
 import type { Point, TopologyFragment, TopologyHints } from '../../api/contracts';
 import { Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
@@ -195,7 +195,7 @@ export function PipeLinkPage() {
         </div>
         <span className="sp" />
         <button className="btn b-ghost sm" onClick={() => go('review', projectId)}>계통 · 도면으로</button>
-        <button className="btn b-pri sm" disabled={!changed || !TOPOLOGY_HINTS_READY} onClick={() => setConfirm(true)}>적용 · 새 분석 ({total})</button>
+        <button className="btn b-pri sm" disabled={!changed} onClick={() => setConfirm(true)}>적용 · 새 분석 ({total})</button>
       </div>
 
       {applied && (applied.links.length > 0 || applied.units.length > 0) && (
@@ -204,7 +204,6 @@ export function PipeLinkPage() {
           {sum.unmatched > 0 && <> · 지정 {sum.unmatched}개는 맞는 배관을 찾지 못했습니다. 아래 목록에서 지우고 다시 지정해 주세요.</>}
         </Info>
       )}
-      {!TOPOLOGY_HINTS_READY && <Info kind="warn">서버가 배관 잇기 지정을 받을 준비가 되기 전이라 [적용]을 할 수 없습니다. 지정은 미리 해 둘 수 있습니다.</Info>}
       {err != null && <ErrorBox error={err} />}
 
       <div className="mtabs lk-tabs">

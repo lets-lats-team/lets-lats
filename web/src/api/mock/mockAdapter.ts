@@ -245,7 +245,7 @@ function summarize(db: DB, p: Project): Project {
   const a = materialize(sa);
   const label = a.state === 'QUEUED' ? '대기열' : a.state === 'RUNNING' ? (a.stage === 'CONVERTING' ? '판독 중 · DWG 변환' : '판독 중 · 레이어 추출')
     : a.state === 'FAILED' ? failureShort(a.errorCode) : a.stage === 'LAYER_ROLES' ? '역할 지정 대기' : '검토 대기';
-  const shdSaved = Object.values(db.exports).some((e) => e.analysisId === sa.analysisId && (e.format === 'SHD' || e.format === 'SHDX'));
+  const shdSaved = Object.values(db.exports).some((e) => e.analysisId === sa.analysisId && e.format === 'SHD');
   const summary = a.stage === 'SYSTEM_REVIEW' ? summarizeAnalysis(a, shdSaved) : undefined;
   return { ...p, state: a.state, errorCode: a.errorCode, stageLabel: label, summary };
 }

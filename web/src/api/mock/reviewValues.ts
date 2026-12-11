@@ -10,7 +10,7 @@ import { buildPlan } from './data';
  * - SEGMENT_DIAMETER: 앞 구간 두 개의 관경(새 배관이라 SHD 필수 아님)
  */
 
-/** 전체 모델 목록(GET /api/catalog/models 초안). 실제는 246개(실외기 7개 시리즈). 실외기만 series가 있다 */
+/** 전체 모델 목록(GET /api/catalog/models 초안). 실제는 307개(실외기 246개 · 7개 시리즈, 실내기 61개). 실외기만 series가 있다 */
 export const MOCK_MODELS: CatalogModel[] = [
   { model: 'RNW072QT2S', name: '천장형 카세트 4Way', coolingKw: 7.2, kind: 'INDOOR_UNIT' },
   { model: 'RNW052QT2S', name: '천장형 카세트 4Way', coolingKw: 5.2, kind: 'INDOOR_UNIT' },

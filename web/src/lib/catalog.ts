@@ -19,12 +19,15 @@ type Comparison = Extract<ReviewValue, { valueType: 'COMPARISON' }>;
 
 /**
  * 내역서 대조 줄 이름. 모델이 있으면 모델로, 모델 없이 (종류, 냉방 kW)별로 센 줄(#66)이면 "실내기 6 kW"처럼 종류와 용량으로 보인다.
- * capacityKw는 서버에 새로 더하는 필드라 생성 타입에 아직 없다
+feature/comparison-capacity-kw
+
+ * capacityKw는 워커가 저장하지만 API 계약(ComparisonValue)에 아직 없어, 서버에 더해지기 전에는 실제 응답에 없다
+main
  */
 export function comparisonLabel(c: Comparison): string {
   const kind = c.kind ? KIND_LABEL[c.kind] ?? c.kind : '';
   if (c.model) return kind ? `${kind} ${c.model}` : c.model;
-  const kw = (c as { capacityKw?: number | null }).capacityKw;
+  const kw = c.capacityKw;
   if (typeof kw === 'number' && Number.isFinite(kw)) return `${kind || '장비'} ${+kw.toFixed(2)} kW`;
   return kind || '대조 항목';
 }

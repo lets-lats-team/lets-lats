@@ -3243,6 +3243,12 @@
         "type" : "object",
         "description" : "도면 값과 문서 값의 대조",
         "properties" : {
+          "capacityKw" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 6.0,
+            "nullable" : true
+          },
           "difference" : {
             "type" : "string",
             "example" : "1",

@@ -607,6 +607,11 @@ export interface components {
         CheckStepResult: "PASS" | "FAIL" | "SKIPPED";
         /** @description 도면 값과 문서 값의 대조 */
         ComparisonValue: {
+            /**
+             * Format: double
+             * @example 6
+             */
+            capacityKw?: number | null;
             /** @example 1 */
             difference?: string | null;
             /** @example 10 */
