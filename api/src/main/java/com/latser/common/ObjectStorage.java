@@ -1,5 +1,7 @@
 package com.latser.common;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -8,6 +10,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 import jakarta.annotation.PreDestroy;
 
@@ -128,6 +131,32 @@ public class ObjectStorage {
             throw new InvalidRequestException("objectKey", "업로드한 파일이 %d바이트를 넘습니다.".formatted(maxBytes));
         }
         return size;
+    }
+
+    /**
+     * 서버가 만든 작은 객체를 읽는다. 없으면 빈 값이다(404 판정은 requireUploaded와 같다).
+     * 크기 확인과 읽기 사이에 객체가 바뀔 수 있어 확인 요청을 믿지 않고 읽는 양에 직접 한도를 둔다.
+     * maxBytes를 넘으면 더 읽지 않고 예외를 던진다. 권한(403)이나 시간 초과도 그대로 던진다
+     */
+    public Optional<byte[]> readIfSmall(String key, long maxBytes) {
+        if (maxBytes <= 0 || maxBytes >= Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("maxBytes는 1 이상 %d 미만이어야 합니다.".formatted(Integer.MAX_VALUE));
+        }
+        try (var in = s3.getObject(b -> b.bucket(bucket).key(key))) {
+            byte[] data = in.readNBytes((int) maxBytes + 1);
+            if (data.length > maxBytes) {
+                in.abort();
+                throw new IllegalStateException("S3 객체가 %d바이트를 넘음(%s)".formatted(maxBytes, key));
+            }
+            return Optional.of(data);
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404) {
+                return Optional.empty();
+            }
+            throw e;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /**

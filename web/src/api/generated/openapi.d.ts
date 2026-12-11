@@ -32,8 +32,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * A04A 미리보기 배경(건축 선)
-         * @description preview.hasBackground가 false면 부르지 않는다.
+         * A04A 미리보기 배경(건축 선과 방 이름)
+         * @description preview.hasBackground가 false면 부르지 않는다. 분석이 끝난 뒤에는 바뀌지 않아 한 시간 캐시한다.
          */
         get: operations["getBackground"];
         put?: never;
@@ -1454,6 +1454,8 @@ export interface components {
         PreviewBackground: {
             bounds: components["schemas"]["Bounds"];
             polylines: components["schemas"]["Polyline"][];
+            /** @description 방 이름 글자와 위치(mm). 없으면 빈 목록 */
+            rooms: components["schemas"]["Room"][];
             /**
              * Format: double
              * @description 단순화 허용 오차(mm)
@@ -1695,6 +1697,26 @@ export interface components {
              * @example 3
              */
             revisionNo: number;
+        };
+        /** @description 방 이름 글자와 위치(mm). 없으면 빈 목록 */
+        Room: {
+            /**
+             * @description 방 이름
+             * @example 회의실
+             */
+            text: string;
+            /**
+             * Format: double
+             * @description 글자 위치 x(mm)
+             * @example 12500
+             */
+            x: number;
+            /**
+             * Format: double
+             * @description 글자 위치 y(mm)
+             * @example 8300
+             */
+            y: number;
         };
         /** @description A05 검토 저장. reviewVersion이 현재 값과 다르면 409 REVIEW_VERSION_CONFLICT */
         SaveReviewsRequest: {
