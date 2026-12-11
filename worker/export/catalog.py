@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,17 +16,31 @@ ALLOWED_KINDS = ("OUTDOOR_UNIT", "INDOOR_UNIT")
 
 
 @dataclass(frozen=True)
+class OutdoorShd:
+    """실외기 한 모델의 SHD 값. series는 LATS 시리즈, verified는 그 종류 코드를 LATS에서 열어 System Check까지 마쳤는지다."""
+
+    series: str
+    combination: str
+    type_code: int
+    unit_id: str
+    verified: bool
+
+
+@dataclass(frozen=True)
 class ExportCatalog:
-    """출력 직전 모델과 버전과 계열을 대조하는 카탈로그."""
+    """출력 직전 모델과 버전을 대조하고 실외기의 SHD 값을 내주는 카탈로그."""
 
     lats_version: str
-    series_by_key: dict[tuple[str, str], str]
+    keys: frozenset[tuple[str, str]]
+    outdoors: dict[str, OutdoorShd]
 
     def has(self, model: str, kind: str) -> bool:
-        return (model, kind) in self.series_by_key
+        return (model, kind) in self.keys
 
-    def series_of(self, model: str, kind: str) -> str | None:
-        return self.series_by_key.get((model, kind))
+    def build_kwargs(self, outdoor_model: str) -> dict:
+        """build_tree에 넘길 실외기 값. 워커와 골격 경로 시험이 같은 값을 쓴다."""
+        o = self.outdoors[outdoor_model]
+        return {"outdoor_combination": o.combination, "outdoor_unit_id": o.unit_id, "type_code": o.type_code}
 
 
 # 성공한 카탈로그만 파일 메타데이터(수정 시각, 크기)와 함께 캐시한다. 실패는 캐시하지 않는다.
@@ -50,15 +65,12 @@ def load_export_catalog(path: Path | None = None) -> ExportCatalog:
     if lats_version != PROGRAM_VERSION:
         raise RuntimeError(f"카탈로그 버전({lats_version})이 워커 지원 버전({PROGRAM_VERSION})과 다름: {target}")
 
-    default_series = raw.get("series")
-    if default_series is not None and (not isinstance(default_series, str) or not default_series.strip()):
-        raise RuntimeError(f"카탈로그 최상위 series가 올바르지 않음: {target}")
-
     models = raw.get("models")
     if not isinstance(models, list) or not models:
         raise RuntimeError(f"카탈로그 models가 비어 있음: {target}")
 
-    series_by_key: dict[tuple[str, str], str] = {}
+    keys: set[tuple[str, str]] = set()
+    outdoors: dict[str, OutdoorShd] = {}
     for idx, entry in enumerate(models):
         if not isinstance(entry, dict):
             raise RuntimeError(f"카탈로그 models[{idx}]가 객체가 아님: {target}")
@@ -68,39 +80,56 @@ def load_export_catalog(path: Path | None = None) -> ExportCatalog:
             raise RuntimeError(f"카탈로그 models[{idx}].model이 올바르지 않음({model!r}): {target}")
         if kind not in ALLOWED_KINDS:
             raise RuntimeError(f"카탈로그 models[{idx}].kind가 올바르지 않음({kind!r}): {target}")
-        series = entry["series"] if "series" in entry else default_series
-        if not isinstance(series, str) or not series.strip():
-            raise RuntimeError(f"카탈로그 models[{idx}]의 series가 비어 있음: {target}")
         key = (model, kind)
-        if key in series_by_key:
+        if key in keys:
             raise RuntimeError(f"카탈로그 models[{idx}]에 중복 항목이 있음({model!r}, {kind!r}): {target}")
-        series_by_key[key] = series
+        keys.add(key)
+        if kind == "OUTDOOR_UNIT":
+            outdoors[model] = _outdoor_shd(entry, f"models[{idx}]", target)
 
-    catalog = ExportCatalog(lats_version=lats_version, series_by_key=series_by_key)
+    catalog = ExportCatalog(lats_version=lats_version, keys=frozenset(keys), outdoors=outdoors)
     _cache[target] = (st.st_mtime_ns, st.st_size, catalog)
     return catalog
 
 
-def _check_model(catalog: ExportCatalog, value: Any, kind: str, path: str) -> str:
+def _outdoor_shd(entry: dict, where: str, target: Path) -> OutdoorShd:
+    series, combination, unit_id = entry.get("series"), entry.get("combination"), entry.get("shdUnitId")
+    type_code, verified = entry.get("typeCode"), entry.get("shdVerified")
+    if not isinstance(series, str) or not series.strip():
+        raise RuntimeError(f"카탈로그 {where}.series가 올바르지 않음: {target}")
+    if not isinstance(combination, str) or any(not part.strip() for part in combination.split(",")):
+        raise RuntimeError(f"카탈로그 {where}.combination이 올바르지 않음: {target}")
+    if not isinstance(type_code, int) or isinstance(type_code, bool) or not -2**31 <= type_code < 2**31:
+        raise RuntimeError(f"카탈로그 {where}.typeCode가 올바르지 않음: {target}")
+    if not isinstance(unit_id, str) or not re.fullmatch(r"MODU_[0-9]+", unit_id):
+        raise RuntimeError(f"카탈로그 {where}.shdUnitId가 올바르지 않음: {target}")
+    if not isinstance(verified, bool):
+        raise RuntimeError(f"카탈로그 {where}.shdVerified가 올바르지 않음: {target}")
+    return OutdoorShd(series, combination, type_code, unit_id, verified)
+
+
+def _check_model(catalog: ExportCatalog, value: Any, kind: str, path: str) -> None:
     if value is None or value == "":
         raise JobError("SHD_MODEL_UNSUPPORTED", f"{path}: 모델명이 비어 있음")
     if not isinstance(value, str):
         raise SnapshotError(f"{path}: 모델명은 문자열이어야 함 ({value!r})")
-    series = catalog.series_of(value, kind)
-    if series is None:
+    if not catalog.has(value, kind):
         raise JobError("SHD_MODEL_UNSUPPORTED", f"{path}: 카탈로그에 없거나 종류({kind})가 다른 모델 ({value})")
-    return series
+    if kind == "OUTDOOR_UNIT" and not catalog.outdoors[value].verified:
+        raise JobError("SHD_MODEL_UNSUPPORTED",
+                       f"{path}: {value}의 종류(typeCode {catalog.outdoors[value].type_code}, {catalog.outdoors[value].series})는 "
+                       "아직 LATS에서 확인하지 않아 SHD로 만들 수 없음")
 
 
 def validate_snapshot_models(snapshot: Any, catalog: ExportCatalog) -> None:
-    """스냅샷의 모든 실외기와 실내기 모델이 카탈로그에 정확히 있고 같은 제품 계열인지 검사한다.
+    """스냅샷의 모든 실외기와 실내기 모델이 카탈로그에 정확히 있고 실외기 종류를 LATS에서 확인했는지 검사한다.
 
     build_tree보다 먼저 호출해 앞뒤 공백이 붙은 모델명이 strip으로 통과하지 않게 막는다(Catalog.java와 같은 기준).
     """
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("outdoor"), dict):
         raise SnapshotError("스냅샷과 outdoor는 객체여야 함")
 
-    used_series = {_check_model(catalog, snapshot["outdoor"].get("model"), "OUTDOOR_UNIT", "outdoor.model")}
+    _check_model(catalog, snapshot["outdoor"].get("model"), "OUTDOOR_UNIT", "outdoor.model")
 
     def walk(node: Any, path: str, level: int) -> None:
         if not isinstance(node, dict):
@@ -117,10 +146,8 @@ def validate_snapshot_models(snapshot: Any, catalog: ExportCatalog) -> None:
         elif kind == "INDOOR":
             if children:
                 raise SnapshotError(f"{path}: 실내기 아래에 다른 장비를 둘 수 없음")
-            used_series.add(_check_model(catalog, node.get("model"), "INDOOR_UNIT", f"{path}.model"))
+            _check_model(catalog, node.get("model"), "INDOOR_UNIT", f"{path}.model")
         else:
             raise SnapshotError(f"{path}: type은 BRANCH나 INDOOR여야 함 ({kind!r})")
 
     walk(snapshot.get("root"), "root", 1)
-    if len(used_series) > 1:
-        raise JobError("SHD_MODEL_UNSUPPORTED", f"한 계통에 여러 제품 계열이 섞임 ({sorted(used_series)})")

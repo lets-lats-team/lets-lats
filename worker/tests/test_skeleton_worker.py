@@ -10,6 +10,7 @@ from worker import jobs, model_match
 from worker.cad import layer_summary, read_dxf, to_dxf
 from worker.cad_text import ScheduleRow
 from worker.export import skeleton
+from worker.export.catalog import load_export_catalog
 from worker.export.shd_archive import read_shd, write_shd
 from worker.export.shd_tree import build_tree
 from worker.gateway.providers.fake import FakeProvider
@@ -142,7 +143,7 @@ def test_unknown_extension_is_rejected(tmp_path):
 
 def test_render_export_matches_fixed_snapshot():
     data = jobs.render_export(skeleton.SNAPSHOT)
-    assert data == write_shd(build_tree(skeleton.SNAPSHOT))
+    assert data == write_shd(build_tree(skeleton.SNAPSHOT, **load_export_catalog().build_kwargs("RPUW082X9V")))
     read_shd(data)
 
 
@@ -383,7 +384,7 @@ def test_export_job_uploads_shd_and_checksum():
     db, storage = FakeDb(export={"id": "e1", "snapshot_json": skeleton.SNAPSHOT}), FakeStorage()
     assert jobs.run_once(db, storage) is True
     data = storage.uploaded["exports/e1/attempt-1.shd"]
-    assert db.calls == [("finish_export", "e1", 1, "exports/e1/attempt-1.shd", hashlib.sha256(data).hexdigest(), "shd-s8 1")]
+    assert db.calls == [("finish_export", "e1", 1, "exports/e1/attempt-1.shd", hashlib.sha256(data).hexdigest(), "shd-s8 2")]
 
 
 def test_idle_when_no_job():

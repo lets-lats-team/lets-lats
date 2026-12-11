@@ -4,6 +4,7 @@ import os
 import time
 from pathlib import Path
 
+from .export.catalog import load_export_catalog
 from .jobs import Db, Storage, run_once
 
 # DB 폴링이 성공할 때만 갱신한다. healthcheck는 변환 한도 300초와 AI 상한 480초를 더한 것보다 조금 긴 840초 안에 갱신됐는지 본다
@@ -13,6 +14,11 @@ ALIVE = Path("/tmp/worker.alive")
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     log = logging.getLogger("worker")
+    try:
+        load_export_catalog()       # 카탈로그가 깨졌으면 요청을 선점하기 전에 멈춘다
+    except Exception:
+        log.exception("출력 카탈로그를 읽지 못해 워커를 시작하지 않음")
+        raise
     storage = Storage()
     db = None
     while True:

@@ -30,8 +30,8 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s2-attrib1 floor1 s3s4-4 s9-1 doc1 ezdxf {ezdxf.__version__}"   # 판을 올리면 재사용 키가 바뀐다
-MODULE_VERSION = "shd-s8 1"
+PARSER_VERSION = f"s2-attrib1 floor1 s3s4-4 s9-2 doc1 ezdxf {ezdxf.__version__}"   # 판을 올리면 재사용 키가 바뀐다
+MODULE_VERSION = "shd-s8 2"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
 RETRY_DELAY = "5 seconds"       # 짧은 S3 장애 동안 세 번을 한꺼번에 쓰지 않게 다음 선점을 미룬다
@@ -45,7 +45,7 @@ def render_export(snapshot: dict, *, target_version: str | None = None, catalog=
         raise JobError("TARGET_VERSION_MISMATCH", f"지원하지 않는 LATS 버전: {target_version}")
     try:
         validate_snapshot_models(snapshot, cat)
-        tree = build_tree(snapshot)
+        tree = build_tree(snapshot, **cat.build_kwargs(snapshot["outdoor"]["model"]))
         data = write_shd(tree)
     except JobError:
         raise

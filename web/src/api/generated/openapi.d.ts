@@ -588,6 +588,11 @@ export interface components {
              * @example 인공지능 3.0 듀얼베인 카세트 - 일반
              */
             name: string;
+            /**
+             * @description LATS 제품 시리즈. 실외기만 있고 실내기는 시리즈가 없어 null이다
+             * @example SUPER 5
+             */
+            series?: string | null;
         };
         CheckStep: {
             /** @example 경고 0건 */
