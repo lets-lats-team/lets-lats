@@ -69,6 +69,7 @@ function toValueItems(v: View): ValueItem[] {
       original: it.original, adopted: it.adopted ?? null, status: it.status, holdCode: it.holdCode ?? null, holdReason: it.holdReason ?? '',
       shdRequired: it.shdRequired, modelCandidates: candidates,
       lastBy: rev?.changedBy?.displayName, lastAt: rev?.changedAt, lastReason: rev?.reason,
+      verdict: it.verdict ?? null, sourceRefs: it.sourceRefs ?? [],
     };
   });
 }
