@@ -22,8 +22,8 @@ final class PreviewBuilder {
         this.mmPerUnit = mmPerUnit;
     }
 
-    /** 그릴 것이 없는 계통(첫 분석의 고정 계통)은 null */
-    static Preview build(String systemKey, JsonNode graph) {
+    /** 그릴 것이 없는 계통(첫 분석의 고정 계통)은 null. hasBackground는 워커가 배경 파일을 올렸는지다 */
+    static Preview build(String systemKey, JsonNode graph, boolean hasBackground) {
         PreviewBuilder b = new PreviewBuilder(graph.path("mmPerUnit").asDouble(1));
         b.tag(graph.path("outdoor"));
         b.tags(graph.path("root"));
@@ -37,9 +37,8 @@ final class PreviewBuilder {
         }
         List<Double> x = b.elements.stream().flatMap(e -> e.points().stream()).map(List::getFirst).toList();
         List<Double> y = b.elements.stream().flatMap(e -> e.points().stream()).map(List::getLast).toList();
-        // shortcut: 건축 배경(A04A)은 아직 없다. 만들면 drawing_layer의 ARCH_BACKGROUND로 정한다
         return new Preview(systemKey, new Preview.Bounds(Collections.min(x), Collections.min(y), Collections.max(x),
-                Collections.max(y)), b.elements, false);
+                Collections.max(y)), b.elements, hasBackground);
     }
 
     /** 실외기부터 실내기까지 이은 계통 */

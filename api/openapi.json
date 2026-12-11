@@ -189,7 +189,7 @@
     },
     "/api/analyses/{analysisId}/background" : {
       "get" : {
-        "description" : "preview.hasBackground가 false면 부르지 않는다.",
+        "description" : "preview.hasBackground가 false면 부르지 않는다. 분석이 끝난 뒤에는 바뀌지 않아 한 시간 캐시한다.",
         "operationId" : "getBackground",
         "parameters" : [
           {
@@ -319,7 +319,7 @@
             "description" : "Conflict"
           }
         },
-        "summary" : "A04A 미리보기 배경(건축 선)",
+        "summary" : "A04A 미리보기 배경(건축 선과 방 이름)",
         "tags" : [
           "analysis-controller"
         ]
@@ -5037,6 +5037,13 @@
               "$ref" : "#/components/schemas/Polyline"
             }
           },
+          "rooms" : {
+            "type" : "array",
+            "description" : "방 이름 글자와 위치(mm). 없으면 빈 목록",
+            "items" : {
+              "$ref" : "#/components/schemas/Room"
+            }
+          },
           "simplifiedToleranceMm" : {
             "type" : "number",
             "format" : "double",
@@ -5047,6 +5054,7 @@
         "required" : [
           "bounds",
           "polylines",
+          "rooms",
           "simplifiedToleranceMm"
         ]
       },
@@ -5586,6 +5594,34 @@
           "changedBy",
           "reason",
           "revisionNo"
+        ]
+      },
+      "Room" : {
+        "type" : "object",
+        "description" : "방 이름 글자와 위치(mm). 없으면 빈 목록",
+        "properties" : {
+          "text" : {
+            "type" : "string",
+            "description" : "방 이름",
+            "example" : "회의실"
+          },
+          "x" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "글자 위치 x(mm)",
+            "example" : 12500.0
+          },
+          "y" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "글자 위치 y(mm)",
+            "example" : 8300.0
+          }
+        },
+        "required" : [
+          "text",
+          "x",
+          "y"
         ]
       },
       "SaveReviewsRequest" : {

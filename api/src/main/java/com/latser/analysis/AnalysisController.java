@@ -8,7 +8,7 @@ import com.latser.common.ErrorResponses;
 import com.latser.common.Examples;
 import com.latser.common.InvalidRequestException;
 import com.latser.common.NotFoundException;
-import com.latser.common.NotImplementedException;
+import com.latser.common.ObjectStorage;
 import com.latser.common.Scope;
 import com.latser.common.Skeleton;
 import com.latser.review.ReviewItem;
@@ -19,8 +19,10 @@ import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,6 +39,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -63,13 +66,18 @@ class AnalysisController {
     /** 분석 시도 한도. 계약상 3으로 고정이다 */
     static final int MAX_ATTEMPTS = 3;
 
+    /** 배경 파일 크기 한도. 60,000점이면 약 1.5 MB다 */
+    static final long BACKGROUND_MAX_BYTES = 5L * 1024 * 1024;
+
     private final AnalysisRepository analyses;
     private final JsonMapper json;
+    private final ObjectStorage storage;
 
     private final Access access;
     private final ReviewRepository reviews;
 
-    AnalysisController(AnalysisRepository analyses, JsonMapper json, Access access, ReviewRepository reviews) {
+    AnalysisController(AnalysisRepository analyses, JsonMapper json, Access access, ReviewRepository reviews, ObjectStorage storage) {
+        this.storage = storage;
         this.reviews = reviews;
         this.access = access;
         this.analyses = analyses;
@@ -161,7 +169,7 @@ class AnalysisController {
         // 검토 버전을 먼저 읽는다. 그 뒤에 A05가 끼어들면 옛 버전과 새 값이 나가고 다음 저장이 409라 덮어쓰지 않는다
         AnalysisRepository.Row row = analyses.find(analysisId).orElseThrow(NotFoundException::new);
         Preview preview = systemKey == null ? null : PreviewBuilder.build(systemKey,
-                json.readTree(analyses.graph(analysisId, systemKey).orElseThrow(NotFoundException::new)));
+                json.readTree(analyses.graph(analysisId, systemKey).orElseThrow(NotFoundException::new)), hasBackground(row));
         List<ReviewItem> items = reviews.items(analysisId, systemKey, status).stream()
                 .filter(i -> after == null || NaturalOrder.INSTANCE.compare(i.targetKey(), after) > 0)
                 .sorted(Comparator.comparing(ReviewItem::targetKey, NaturalOrder.INSTANCE))
@@ -298,10 +306,37 @@ class AnalysisController {
         return TopologyBuilder.build(entries, unmatchedLinks, unmatchedUnits);
     }
 
-    @Operation(summary = "A04A 미리보기 배경(건축 선)", description = "preview.hasBackground가 false면 부르지 않는다.")
+    /** 워커가 배경 파일을 올린 뒤에만 topology_meta_json.background에 그 파일의 키(문자열)가 들어간다. 이 분석 아래의 키만 쓴다 */
+    private String backgroundKey(UUID analysisId, AnalysisRepository.Row row) {
+        if (row.topologyMetaJson() == null) {
+            return null;
+        }
+        var node = json.readTree(row.topologyMetaJson()).path("background");
+        String prefix = "analyses/%s/".formatted(analysisId);
+        return node.isString() && node.asString().startsWith(prefix) ? node.asString() : null;
+    }
+
+    private boolean hasBackground(AnalysisRepository.Row row) {
+        return backgroundKey(row.id(), row) != null;
+    }
+
+    @Operation(summary = "A04A 미리보기 배경(건축 선과 방 이름)", description = "preview.hasBackground가 false면 부르지 않는다. 분석이 끝난 뒤에는 바뀌지 않아 한 시간 캐시한다.")
     @GetMapping("/api/analyses/{analysisId}/background")
     @ErrorResponses({UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, BACKGROUND_NOT_FOUND, ANALYSIS_NOT_READY})
-    PreviewBackground getBackground(@Parameter(example = Examples.ANALYSIS_ID) @PathVariable UUID analysisId) {
-        throw new NotImplementedException();
+    ResponseEntity<PreviewBackground> getBackground(@Parameter(example = Examples.ANALYSIS_ID) @PathVariable UUID analysisId,
+                                                    @AuthenticationPrincipal LoginUser user) {
+        access.requireAnalysisOwner(analysisId, user);
+        AnalysisRepository.Row row = analyses.find(analysisId).orElseThrow(NotFoundException::new);
+        if (row.state() != AnalysisState.REVIEW) {
+            throw new ApiException(ANALYSIS_NOT_READY, Map.of("currentState", row.state().name()));
+        }
+        String key = backgroundKey(analysisId, row);
+        if (key == null) {
+            throw new ApiException(BACKGROUND_NOT_FOUND);
+        }
+        byte[] data = storage.readIfSmall(key, BACKGROUND_MAX_BYTES)
+                .orElseThrow(() -> new ApiException(BACKGROUND_NOT_FOUND));
+        return ResponseEntity.ok().cacheControl(CacheControl.maxAge(Duration.ofHours(1)).cachePrivate())
+                .body(json.readValue(data, PreviewBackground.class));
     }
 }

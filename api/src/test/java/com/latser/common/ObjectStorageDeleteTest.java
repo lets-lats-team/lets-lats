@@ -8,6 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
@@ -23,11 +24,13 @@ import org.testcontainers.containers.wait.strategy.Wait;
 
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.S3Error;
@@ -125,6 +128,28 @@ class ObjectStorageDeleteTest {
         new ObjectStorage(mock(S3Presigner.class), fake, BUCKET).deletePrefixes(List.of("projects/p/"));
         verify(fake, never()).deleteObjects(any(DeleteObjectsRequest.class));
         verify(fake, never()).deleteObjects(any(Consumer.class));
+    }
+
+    @Test
+    void readIfSmallReadsUnderLimitAndRefusesOverLimit() {
+        s3.putObject(b -> b.bucket(BUCKET).key("read/small"), RequestBody.fromString("12345"));
+        assertThat(storage.readIfSmall("read/small", 5)).hasValueSatisfying(data -> assertThat(data).hasSize(5));
+        assertThatThrownBy(() -> storage.readIfSmall("read/small", 4)).isInstanceOf(IllegalStateException.class);
+        assertThat(storage.readIfSmall("read/none", 5)).isEmpty();
+        assertThatThrownBy(() -> storage.readIfSmall("read/small", 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> storage.readIfSmall("read/small", Integer.MAX_VALUE)).isInstanceOf(IllegalArgumentException.class);
+        s3.deleteObject(b -> b.bucket(BUCKET).key("read/small"));       // 다른 시험이 버킷 전체 목록을 본다
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void readIfSmallDoesNotTrustSizeCheckAndStopsAtLimit() {
+        S3Client fake = mock(S3Client.class);
+        byte[] big = new byte[10_000];
+        when(fake.getObject(any(Consumer.class))).thenReturn(new ResponseInputStream<>(GetObjectResponse.builder().build(), new ByteArrayInputStream(big)));
+        var withFake = new ObjectStorage(mock(S3Presigner.class), fake, BUCKET);
+        assertThatThrownBy(() -> withFake.readIfSmall("k", 100)).isInstanceOf(IllegalStateException.class);
+        verify(fake, never()).headObject(any(Consumer.class));
     }
 
     private static void put(String key) {
