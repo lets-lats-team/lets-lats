@@ -9,7 +9,7 @@ const SL=[
 ['01 · INSIDE THE BUILDING','건물 안의 공조는<br>하나의 계통입니다.','옥상 실외기에서 출발한 냉매가 층마다 실내기로 갈라집니다. 이 연결 관계가 LATS 설계의 출발점입니다.',['실외기','실내기','층별 분기'],{yaw:-0.62,pitch:0.42,zoom:1}],
 ['02 · THE DESIGN GAP','도면에 이미 있는 선을,<br>왜 다시 재고 있을까요?','배관 선과 분기, 실내기 태그, 길이를 사람이 다시 측정하고 LATS에 하나씩 입력합니다. 가장 번거롭고 오류가 잦은 단계입니다.',['구간 길이 재측정','연결 재정리','재입력'],{yaw:0.5,pitch:0.32,zoom:1.06}],
 ['03 · READ · CHECK · CONFIRM','읽고, 검산하고,<br>근거를 보여줍니다.','레이어 역할을 지정하면 계통과 구간 길이를 계산하고, 근거가 부족한 수직 길이와 단위는 보류로 남겨 담당자에게 묻습니다.',['레이어 역할','분기와 교차 구분','보류 우선'],{yaw:-1.05,pitch:0.5,zoom:1.04}],
-['04 · HAND-OFF TO LATS','확정한 도면 그대로,<br>LATS에서 이어서 설계.','필수 항목이 모두 확정된 계통만 SHD/SHDX 초안으로 출력합니다. LATS 실물 호환은 검증 기록이 있을 때만 PASS로 표시합니다.',['필수값 확정 후 출력','북미판 1.9.13.23 실물 검증 전'],{yaw:-0.62,pitch:1.35,zoom:1.02}]];
+['04 · HAND-OFF TO LATS','확정한 도면 그대로,<br>LATS에서 이어서 설계.','필수 항목이 모두 확정된 계통만 SHD 초안으로 출력합니다. LATS 실물 호환은 검증 기록이 있을 때만 PASS로 표시합니다.',['필수값 확정 후 출력','대상: 북미판 LATS 1.9.14.0'],{yaw:-0.62,pitch:1.35,zoom:1.02}]];
 const q=s=>document.querySelector(s);
 const sec=q('#inside'),cv=q('#bCv'),ctx=cv.getContext('2d'),txt=q('#bTxt');
 let si=0,cam={yaw:-0.62,pitch:0.42,zoom:1},tw=null,userUntil=0,hover=false,timer=null,W=0,H=0,DPR=1;const t0=performance.now();

@@ -37,7 +37,7 @@ export const GUIDES: Partial<Record<View, { step: string; title: string; steps: 
     ['미리보기', '지금 표는 완성 시 모습을 보여주는 가상 데이터입니다. 실제 대조는 아직 하지 않습니다.'],
     ['건너뛰기', '문서 대조 없이도 산출물(SHD) 출력은 가능합니다.']] },
   exports: { step: 'STEP 6 · 산출물', title: '확정이 끝난 계통을 LATS 초안으로 내보내세요', steps: [
-    ['형식 선택', 'SHD로 내보냅니다. SHDX · CSV · PDF는 준비 중입니다.'],
+    ['형식 선택', 'SHD로 내보냅니다. CSV · PDF는 준비 중입니다.'],
     ['출력 조건', '필수 항목이 하나라도 미확정이면 출력이 막힙니다. [구간으로 이동]으로 바로 처리하세요.'],
     ['출력 · 검증', 'READY가 되면 다운로드합니다. LATS HVAC 가져오기 → 저장 · 재열기 → System Check 결과는 검증 담당자(VERIFIER)가 등록합니다.']] },
 };

@@ -205,7 +205,7 @@ export function Landing({ section }: { section: string }) {
           <div className="wrap">
             <div className="rv"><p className="k">LATS 출력</p><h2>검토한 도면 그대로, LATS에서 이어서 설계.</h2><p className="lede">파일 생성 상태와 실제 LATS 실물 검증 상태는 언제나 따로 표시합니다.</p></div>
             <div className="outs">
-              <div className="out rv"><span className="lv">P0 · 시험 출력</span><h3>SHD 설계 초안</h3><p>해당 계통의 필수 항목이 모두 확정되었을 때만 생성합니다.</p><ul><li>형식: SHD</li><li>장비 · 배관 연결 · 길이</li><li>대상: 북미판 LATS HVAC 1.9.14.0</li><li>SHDX는 준비 중</li></ul></div>
+              <div className="out rv"><span className="lv">P0 · 시험 출력</span><h3>SHD 설계 초안</h3><p>해당 계통의 필수 항목이 모두 확정되었을 때만 생성합니다.</p><ul><li>형식: SHD</li><li>장비 · 배관 연결 · 길이</li><li>대상: 북미판 LATS HVAC 1.9.14.0</li></ul></div>
               <div className="out rv"><span className="lv">P1 · 예정</span><h3>CSV 검토표</h3><p>검토 버전 · 원본/채택값 · 단위 · 보류 사유를 그대로 유지합니다.</p></div>
               <div className="out rv"><span className="lv">P2 · 예정</span><h3>PDF 검토 리포트</h3><p>확정 구간과 근거를 출력 당시 검토 버전으로 정리합니다.</p></div>
             </div>
