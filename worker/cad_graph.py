@@ -157,17 +157,23 @@ def elbows(points) -> int:
     return count
 
 
+def role_map(doc, roles: dict) -> dict:
+    """레이어 이름(소문자, 깨진 인코딩 이름 포함) → 역할"""
+    role = {name.casefold(): r for name, r in roles.items() if r in LAYER_ROLES}
+    for layer in doc.layers:
+        raw = layer.dxf.name.casefold()
+        decoded = geo.display_name(layer.dxf.name).casefold()
+        if raw not in role and decoded in role:
+            role[raw] = role[decoded]
+    return role
+
+
 class _Reader:
     """모델 공간을 블록 안까지 세계 좌표로 편다. 변환은 INSERT 행렬을 곱해 쌓는다. 층 묶음(group)은 가장 바깥 INSERT 핸들이다"""
 
     def __init__(self, doc, roles: dict):
         self.doc = doc
-        self.role = {name.casefold(): role for name, role in roles.items() if role in LAYER_ROLES}
-        for layer in doc.layers:
-            raw = layer.dxf.name.casefold()
-            decoded = geo.display_name(layer.dxf.name).casefold()
-            if raw not in self.role and decoded in self.role:
-                self.role[raw] = self.role[decoded]
+        self.role = role_map(doc, roles)
         self.pipes: list[Pipe] = []
         self.nodes: list[Node] = []
         self.leaders: list[tuple] = []          # (group, points)
@@ -1126,6 +1132,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
         s["graph"]["mmPerUnit"] = scale * 1000      # 미리보기가 도면 좌표를 mm로 바꾼다
         _finish_items(s, insunits)
     result = {"systems": [{"key": s["key"], "graph": s["graph"], "items": s["items"]} for s in systems], "items": items,
+            "mmPerUnit": mm_per_unit,
             "schedule": rows, "stats": {"systems": len(systems), "trees": sum("root" in s["graph"] for s in systems),
                       "indoor": [s["indoor"] for s in systems], "isolatedIndoor": isolated,
                       "unknownUnits": sum(n.kind == "UNIT" for n in reader.nodes) - len(g.inferred),
