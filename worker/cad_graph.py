@@ -15,6 +15,7 @@ from . import cad_terminals
 from . import cad_text
 
 from .export.shd_archive import MAX_DEPTH
+from .export.shd_tree import F32_MAX
 from .roles.contract import LAYER_ROLES
 
 log = logging.getLogger("worker")
@@ -53,6 +54,7 @@ class Pipe:
     diameters: set = field(default_factory=set)
     source: int | None = None
     layer: str = ""
+    lats_mm: tuple | None = None    # LATS_PIPEINDEX의 (액관, 가스관) mm
     stroke: tuple | None = None
     duplicates: list = field(default_factory=list)
 
@@ -96,6 +98,9 @@ class Node:
         return self.kind in ("OUTDOOR", "INDOOR", "UNIT") and bool(self.attribs.get("model") or self.attribs.get(MARK_MODEL) or self.attribs.get(MARK_NAME))
 
 
+VERLOC_KEY = ("LATS", "VERLOC")     # DVM 속성 이름(문자열)과 겹치지 않는 키
+
+
 def _xdata(e) -> dict:
     vals = [v for code, v in e.get_xdata("DVM") if code != 1001] if e.has_xdata("DVM") else []
     aliases = {"objectId": "OBJECT_ID", "markHandle": "MARK_HANDLE", "objectidOD": "OWNER_ID"}
@@ -108,14 +113,38 @@ def _xdata(e) -> dict:
             if app in ("LATS_IDUEXDATA", "LATS_ODUTEMPERATURE"):
                 data[app] = True
             elif app == "LATS_MODELDATA":
-                models = {v for code, v in tags if code == 1000 and v}
-                if len(models) == 1:
-                    data["MODEL"] = models.pop()
+                # 조합 실외기는 문자열이 둘이다. 앞이 LATS가 고른 모델이고 뒤는 모듈 목록이다
+                # 첫 문자열이 비어 있으면 모델을 정하지 않는다(뒤 문자열로 넘어가지 않는다)
+                first = next((v for code, v in tags if code == 1000), "").strip()
+                if first:
+                    data["MODEL"] = first
+            elif app == "LATS_VERLOC":
+                # 1002 {, 1070 4, 1070 종류, 1040 바닥 위 설치 높이, 1040 실외기 기준 높이, 1040 0.0, 1002 }
+                # 첫 1040을 설치 높이(m), 둘째 1040을 실외기 기준 높이(m)로 읽는다. 샘플 도면의 값에서 추정한 뜻이다
+                # 실외기는 (설치 0, 높이 0)이고, 실내기와 분기관은 "높이 - 설치 높이"가 층마다 같다(층 기준)
+                body = [(code, v) for code, v in tags if code != 1001]
+                if ([c for c, _ in body] == [1002, 1070, 1070, 1040, 1040, 1040, 1002] and body[0][1] == "{" and body[-1][1] == "}"
+                        and body[1][1] == 4 and all(math.isfinite(v) for c, v in body if c == 1040)):
+                    data[VERLOC_KEY] = (body[2][1], float(body[4][1]), float(body[3][1]))
             elif app in ("LATS_RELATIONOBJECT", "LATS_PARENT"):
                 handles = [v for code, v in tags if code == 1005]
                 if handles and handles[0] and handles[0] != "0":
                     data[app] = str(handles[0]).upper()
     return data
+
+
+def _pipe_index(e) -> tuple | None:
+    """LATS_PIPEINDEX의 문자열 둘(액관, 가스관 mm). 형태가 다르거나 값이 이상하면 None"""
+    if not e.has_xdata("LATS_PIPEINDEX"):
+        return None
+    try:
+        mm = [float(v) for code, v in e.get_xdata("LATS_PIPEINDEX") if code == 1000]
+    except ValueError:
+        return None
+    # 소수 둘째 자리에서 0이 되는 값은 출력기가 거부한다(shd_tree)
+    # 출력기는 float32에 들어가지 않는 크기도 거부한다(shd_tree._number)
+    return (tuple(mm) if len(mm) == 2 and all(math.isfinite(v) and round(v, 2) > 0 and v <= F32_MAX / 2 for v in mm)
+            and mm[0] <= mm[1] else None)
 
 
 def _xy(v) -> tuple:
@@ -302,6 +331,7 @@ class _Reader:
                             nx, ny = -dy/length, dx/length
                             pipe.stroke = (e.dxf.owner, group, layer, e.dxf.color, e.dxf.linetype, e.dxf.lineweight,
                                            e.dxf.get("true_color"), e.dxf.ltscale, a.z, nx, ny, nx*a.x + ny*a.y)
+                    pipe.lats_mm = _pipe_index(e)
                     if e.has_xdata("LATS_NODELINK"):
                         ends = tuple(str(h).upper() for code, h in e.get_xdata("LATS_NODELINK") if code == 1005)
                         self.pipe_ends[pipe.handle] = ends if len(ends) == 2 else ("?", "?")
@@ -1092,11 +1122,22 @@ def _infer_leaves(g, verts):
             g.inferred.add(v)
 
 
-def _geometry(g, verts, edges):
+def _pipe_indexes(g, edges) -> set:
+    """연결 덩어리의 배관 번호(평행 구간과 조합 실외기의 개별 입력 배관 포함)"""
     indexes = {g.edges[e][2][1] for e in edges | {k for e in edges for k in g.parallel.get(e, ())}
                if g.edges[e][2][0] == "pipe"}
     indexes.update(k for i in indexes.intersection(g.module_feeds) for k in g.module_feeds[i][1])
-    pipes = [g.r.pipes[i] for i in sorted(indexes)]
+    return indexes
+
+
+def _pipe_layers(g, edges) -> set:
+    """연결 덩어리의 배관이 놓인 레이어 이름들. 역할 조회처럼 소문자이고 깨진 인코딩 이름은 복구한 이름도 함께 담는다"""
+    names = {g.r.pipes[i].layer for i in _pipe_indexes(g, edges)}
+    return {n.casefold() for name in names for n in (name, geo.display_name(name))}
+
+
+def _geometry(g, verts, edges):
+    pipes = [g.r.pipes[i] for i in sorted(_pipe_indexes(g, edges))]
     candidates = []
     for v in sorted(verts):
         if v[0] == "n" and g.kind[v] in ("UNIT", "INDOOR", "OUTDOOR"):
@@ -1164,6 +1205,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
     _join_owned_fragments(g)
     _attach_tags(reader, scale, labels, g)
     systems, orphan, used = [], [], set()
+    indoor_layers = set()
     by_owner = defaultdict(list)
     for seed in sorted((v for v in g.kind if g.kind[v] == "OUTDOOR"), key=lambda v: g.at[v]):
         if seed in used:
@@ -1171,6 +1213,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
         verts, edges = g.component(seed)
         used.update(verts)
         _infer_leaves(g, verts)
+        if any(g.kind[v] == "INDOOR" for v in verts):
+            indoor_layers.update(_pipe_layers(g, edges))
         s = _system(g, reader, seed, verts, edges, legend, marks, scale, floor_h, reuse)
         geometry = _geometry(g, verts, edges)
         s["graph"].update(geometry)
@@ -1189,6 +1233,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
         used.update(verts)
         if not edges:
             continue
+        if any(g.kind[v] == "INDOOR" for v in verts):
+            indoor_layers.update(_pipe_layers(g, edges))
         affiliation = {_owner(reader.nodes[u[1]]) for u in verts if u[0] == "n"} - {None}
         if len(affiliation) == 1:
             linked = by_owner.get(next(iter(affiliation)), [])
@@ -1212,7 +1258,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
         s["graph"]["mmPerUnit"] = scale * 1000      # 미리보기가 도면 좌표를 mm로 바꾼다
         _finish_items(s, insunits)
     result = {"systems": [{"key": s["key"], "graph": s["graph"], "items": s["items"]} for s in systems], "items": items,
-            "mmPerUnit": mm_per_unit,
+            "mmPerUnit": mm_per_unit, "indoorPipeLayers": sorted(indoor_layers),
             "schedule": rows, "stats": {"systems": len(systems), "trees": sum("root" in s["graph"] for s in systems),
                       "indoor": [s["indoor"] for s in systems], "isolatedIndoor": isolated,
                       "unknownUnits": sum(n.kind == "UNIT" for n in reader.nodes) - len(g.inferred),
@@ -1406,9 +1452,18 @@ def _pipe_symbols(pipe: Pipe):
     return {(t.get(TAG_LIQUID) or "", t.get(TAG_GAS) or "") for t in pipe.tags if t.get(TAG_LIQUID) or t.get(TAG_GAS)}
 
 
-def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale: float, floor_h) -> dict:
+def _lats_diameter(pipes: list) -> tuple | None:
+    """구간 배관이 모두 같은 LATS_PIPEINDEX (액관, 가스관)을 가질 때만 그 값"""
+    found = {p.lats_mm for p in pipes}
+    return next(iter(found)) if len(found) == 1 and None not in found else None
+
+
+def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale: float, floor_h, delta=None, level_differs=False) -> dict:
+    """delta: LATS 실외기 기준 높이로 구한 이 구간의 고저차(m). 없으면 입상 층 수와 층고로 잰다
+    level_differs: 두 끝의 LATS 층 기준이 다르다. 층 이동이 0인 구간에서는 같은 층이라는 도면과 어긋나 보류한다"""
     pipes = [reader.pipes[w[1]] for w in (g.edges[e][2] for e in path) if w[0] == "pipe"]
     risers, signed_deltas, runs, run = [], [], 0, 0
+    unsure = []         # 방향 없이 내려간다고 본 입상의 층 수
     cur = start
     for e in path:
         what = g.edges[e][2]
@@ -1420,6 +1475,7 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
                     signed_deltas.append(what[1] if cur == a else -what[1])
                 else:
                     signed_deltas.append(-what[1])
+                    unsure.append(abs(what[1]))
             run += 1 if what[1] is None else abs(what[1])
         else:
             runs += run > 0
@@ -1427,6 +1483,16 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
         cur = g.other(e, cur)
     runs += run > 0
     floors = None if None in risers else sum(abs(n) for n in risers)
+    # 방향 모르는 입상이 각각 오르내릴 때 가능한 층 이동 전부. 층 수를 모르는 입상이 있으면 None
+    reach = None
+    if floors is not None:
+        reach = {sum(signed_deltas) + sum(unsure)}
+        for n in unsure:
+            reach = {r + n for r in reach} | {r - n for r in reach}
+
+    def disagrees(d):
+        """어떤 층 이동으로도 LATS 높이 차 d의 방향이 나올 수 없다. 층 이동 0은 같은 층 안의 작은 높이 차를 허용한다"""
+        return reach is not None and not any(r >= 0 if d > 1e-6 else r <= 0 if d < -1e-6 else r == 0 for r in reach)
     lengths = [_pipe_length(p, scale) for p in pipes]
     companions = [reader.pipes[g.edges[k][2][1]] for e in path for k in g.parallel.get(e, ())]
     center_adjustment = sum((sum(length_units(reader.pipes[g.edges[k][2][1]].points) for k in g.parallel[e])
@@ -1435,20 +1501,57 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
     if companions:
         recorded = False
     horizontal = sum((r if recorded else planar) for planar, r in lengths) + center_adjustment
-    if floors is None:
+    elev_conflict = False
+    # 계산 범위를 넘으면 LATS 높이 차를 쓰지 않는다
+    if delta is not None and not horizontal + abs(delta) <= F32_MAX / 2:
+        delta = None
+    # 입상이 서로 상쇄했을 수 있으면 길이는 층 수로 재고 LATS 끝점 높이 차는 높이로만 남긴다
+    mixed_delta = None
+    # 층 수를 아는 입상의 높이 차 0은 아래 방향 검사가 모순으로 잡는다
+    # 층 차이 0인 같은 층 연결은 수직 이동이 아니라 입상으로 세지 않는다
+    vertical = [n for n in risers if n != 0]
+    if delta is not None and vertical and (abs(delta) < 1e-6 and None in vertical
+                                           or len(vertical) > 1 and (None in vertical or unsure or len({d > 0 for d in signed_deltas if d}) > 1)):
+        mixed_delta, delta = delta, None
+    if delta is not None:
+        # 입상 구멍이 가리키는 방향과 LATS 높이 차의 방향이 어긋나면 어느 쪽도 고르지 않는다
+        elev_conflict = bool(floors) and disagrees(delta)
+        kind = "FIELD_INPUT" if vertical else ("DWG_RECORDED" if recorded else "PLANAR")
+        # 도면 기록 길이는 이미 높이를 포함한 값일 수 있어 입상이 없으면 늘리지 않는다
+        rise = abs(delta) if vertical or not recorded else 0
+        raw = horizontal + rise
+        length, height = (None, None) if elev_conflict else (round(raw, 3), round(delta, 3))
+        # 배관은 두 끝의 높이 차보다 짧을 수 없다. 반올림 전 값으로 견주고 길이만 보류하며 고저차는 남긴다
+        if length is not None and raw < abs(delta) - 1e-6:
+            length, elev_conflict = None, True
+    elif floors is None:
         kind, length, height = "FIELD_INPUT", None, None
     elif floors:
         kind = "FIELD_INPUT"
         length = None if floor_h is None else round(horizontal + floors * floor_h, 3)
         height = None if floor_h is None else round(sum(signed_deltas) * floor_h, 3)
+        # 올라갔다 내려간 입상의 수직 이동이 LATS 끝점 높이 차보다 짧을 수 없다
+        if mixed_delta is not None and floor_h is not None and floors * floor_h < abs(mixed_delta) - 1e-6:
+            length, elev_conflict = None, True
     else:
         kind, length, height = ("DWG_RECORDED" if recorded else "PLANAR"), round(horizontal, 3), 0.0
+    if mixed_delta is not None:
+        height = round(mixed_delta, 3)
+        if disagrees(mixed_delta):
+            length, height, elev_conflict = None, None, True
+    # 입상이 없거나 오르내린 층이 상쇄되어 두 끝이 같은 층인데 층 기준이 다르면 보류한다(고저차를 버렸어도)
+    if reach == {0} and level_differs:
+        length, height, elev_conflict = None, None, True
     evidence = pipes + companions
     symbols = set().union(*(_pipe_symbols(p) for p in evidence)) if evidence else set()
     conflict = len(symbols) > 1
     liquid = gas = symbol = None
+    legend_conflict = False
     if len(symbols) == 1:
         ls, gs = next(iter(symbols))
+        legend_conflict = any(s in legend and legend[s][0] is None for s in (ls, gs))
+        # 범례 값이 충돌하는 기호는 숫자 관경이나 LATS 값이 함께 있어도 관경 충돌이다
+        conflict |= legend_conflict
         liquid, gas, symbol = legend.get(ls, (None,))[0], legend.get(gs, (None,))[0], f"{ls}/{gs}"
     for side, current in enumerate((liquid, gas)):
         values = {d[side] for p in evidence for d in p.diameters if d[side] is not None}
@@ -1462,6 +1565,8 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
                 gas = next(iter(values))
     if conflict:
         liquid = gas = None
+    elif not legend_conflict and (lats := _lats_diameter(evidence)) and all(cur in (None, v) for cur, v in zip((liquid, gas), lats)):
+        liquid, gas = lats
     bends = 0
     for left, right in zip(path, path[1:]):
         a, b, w = g.edges[left]
@@ -1479,7 +1584,9 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
     segment = {"lengthKind": kind, "lengthM": length, "elbowCount": sum(elbows(p.points) for p in pipes) + bends + RISER_ELBOWS * runs,
             "heightDiffM": height, "riserFloors": floors, "liquidMm": liquid, "gasMm": gas, "legendSymbol": symbol,
             "diameterConflict": conflict, "pipes": [h for p in evidence for h in [p.handle, *p.duplicates]],
-            "estimated": (["riserLength"] if floors else []) + (["riserElbows"] if runs else []) + (["pairedPlanar"] if companions else [])}
+            "estimated": (["riserLength"] if floors and delta is None else []) + (["riserElbows"] if runs else []) + (["pairedPlanar"] if companions else [])}
+    if elev_conflict:
+        segment["elevConflict"] = True
     for e in path:
         edge_kind, i = g.edges[e][2]
         if edge_kind != "pipe" or i not in g.module_feeds:
@@ -1494,6 +1601,26 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
     return segment
 
 
+def _elevations(g: _Graph, reader: _Reader, verts, seed) -> dict | None:
+    """실외기, 실내기, 분기관 모두에 LATS 높이(종류가 맞는 것)가 있고 실외기가 0.0일 때만 {꼭짓점: (높이 m, 층 기준 m)}. 하나라도 어긋나면 None
+    층 기준은 높이에서 설치 높이를 뺀 값이다. 같은 층의 장비끼리는 같다"""
+    wanted = {"OUTDOOR": 6, "INDOOR": 3, "BRANCH": 5}
+    found = {}
+    for v in verts:
+        if g.kind.get(v) in ("PASS", "JOIN"):
+            continue
+        # 구간 끝이 될 수 있는 꼭짓점은 모두 높이가 있어야 한다. 모르는 장비나 열린 끝이 있으면 쓰지 않는다
+        data = reader.nodes[v[1]].xdata.get(VERLOC_KEY) if v[0] == "n" and g.kind.get(v) in wanted else None
+        if not isinstance(data, tuple) or data[0] != wanted[g.kind[v]]:
+            return None
+        found[v] = (data[1], data[1] - data[2])
+    # 구간마다 따로 기존 측정으로 돌아가면 누적 높이가 어긋나니 계통 전체를 돌린다
+    heights = [h for h, _ in found.values()]
+    if found and not max(heights) - min(heights) <= F32_MAX / 2:
+        return None
+    return found if found.get(seed, (None,))[0] == 0.0 else None
+
+
 def _system(g: _Graph, reader: _Reader, seed, verts, edges, legend, marks, scale, floor_h, reuse) -> dict:
     nodes_out, segments = [], []
     seed_node = reader.nodes[seed[1]]
@@ -1504,7 +1631,8 @@ def _system(g: _Graph, reader: _Reader, seed, verts, edges, legend, marks, scale
              "dvmSystemId": _owner(seed_node)}
     reason = _hold_reason(g, verts, edges)
     if reason is None:
-        root, nodes_out, segments, depth = _tree(g, reader, seed, legend, marks, scale, floor_h)
+        root, nodes_out, segments, depth = _tree(g, reader, seed, legend, marks, scale, floor_h,
+                                                 _elevations(g, reader, verts, seed))
         # 워커의 첫 자식이 깊이 0이고 출력기는 그것을 1단, 실내기 아래 방을 한 단 더 센다(shd_tree._build)
         if depth + 2 > MAX_DEPTH:
             reason, nodes_out, segments = "TOO_DEEP", [], []
@@ -1531,7 +1659,13 @@ def _path_points(g: _Graph, reader: _Reader, end, path: list) -> list:
     return points
 
 
-def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h):
+def _delta(elev, start, end):
+    """두 꼭짓점의 LATS 높이 차(m). 높이가 없거나 차가 유한하지 않으면 None"""
+    d = None if elev is None else elev[end][0] - elev[start][0]
+    return d if d is not None and math.isfinite(d) else None
+
+
+def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h, elev=None):
     """실외기에서 너비 우선으로 내려간다. 통과점은 구간 안으로 접는다. 분기관 자식은 실내기 먼저, 같은 종류는 x, y 순서"""
     def follow(start, e):
         path, v = [e], g.other(e, start)
@@ -1559,8 +1693,12 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h):
         start, (v, path), parent, base_h, d = queue.popleft()
         depth = max(depth, d)
         seg_key = f"seg-{len(segments) + 1}"
-        m = _measure(g, reader, start, path, legend, scale, floor_h)
+        # 두 끝의 층 기준이 다르면(차가 유한하지 않아도) 입상 없는 구간은 LATS 높이를 믿을 수 없다
+        level_differs = elev is not None and not abs(elev[v][1] - elev[start][1]) <= 1e-3 + 1e-9
+        m = _measure(g, reader, start, path, legend, scale, floor_h, _delta(elev, start, v), level_differs)
         height = None if base_h is None or m["heightDiffM"] is None else round(base_h + m["heightDiffM"], 3)
+        if height is not None and not math.isfinite(height):
+            height = None
         segments.append({"targetKey": seg_key, "from": parent["targetKey"] if parent else "odu",
                          "points": _path_points(g, reader, v, path), **m})
         node = {"type": "INDOOR" if g.kind[v] == "INDOOR" else "BRANCH", "segmentKey": seg_key,
@@ -1642,7 +1780,8 @@ def _finish_items(s: dict, insunits: str) -> None:
         stack += n.get("children", [])
     for seg in graph["segments"]:
         t = f"{key}:{seg['targetKey']}"
-        missing_h = "CAD_NO_RISER_FLOORS" if seg["riserFloors"] is None else "NEEDS_FLOOR_HEIGHT"
+        missing_h = ("CAD_CONFLICT" if seg.get("elevConflict") else "CAD_NO_RISER_FLOORS" if seg["riserFloors"] is None
+                     else "NEEDS_FLOOR_HEIGHT")
         # 단위를 모르면 계산한 길이를 믿을 수 없다. 고저차는 층고로 계산해 도면 단위와 상관없다
         length_hold = missing_h if seg["lengthM"] is None else None if unit else "NEEDS_UNIT"
         at = None
