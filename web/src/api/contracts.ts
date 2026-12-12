@@ -100,7 +100,7 @@ export interface LayerAiCandidate {
   status: AiCandidateStatus;
   /** AI가 쓴 판단 이유 한 문장. 없으면 null */
   reason: string | null;
-  /** HELD일 때 보류 코드(AI_NO_EVIDENCE, AI_OUT_OF_DOMAIN, CAD_NO_INDOOR_LINK). 그 밖에는 null */
+  /** HELD일 때 보류 코드(AI_NO_EVIDENCE, AI_OUT_OF_DOMAIN, CAD_NO_INDOOR_LINK, CAD_MIXED_LAYER). 그 밖에는 null */
   holdCode: string | null;
   /**
    * AI_DISAGREE일 때 두 AI가 각각 낸 역할(앞이 주 AI). 보통 둘, 하나일 수도 있다. 그 밖에는 null

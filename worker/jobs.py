@@ -26,6 +26,7 @@ from .gateway.context import WorkerContext
 from .gateway.routing import Routing
 from .gateway.run import run_role
 from .roles import registry
+from .roles.l1_layer.checks import LINE_TYPES
 from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
@@ -171,6 +172,32 @@ def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict) ->
     log.info("analysis %s 보류로 바꾼 냉매 배관 레이어 %s", job_id, changed)
 
 
+MIXED_LINES_MIN = 1000      # 선이 이만큼이면 비율과 상관없이 표와 도면 본문이 섞인 레이어로 본다(정상 기호표는 선 733개 이하)
+MIXED_RATIO_MIN = 0.8       # 선이 거의 전부인 레이어는 선이 적어도 도면 본문으로 본다
+MIXED_RATIO_LINES_MIN = 100  # 비율 기준은 선이 이만큼 이상일 때만 쓴다(작은 표는 비율이 흔들린다)
+
+
+def hold_mixed_legend_layers(job_id: str, layers: list[dict], candidates: dict) -> None:
+    """기호표 후보(SURE, UNSURE) 레이어에 선이 많으면 표와 도면 본문이 섞인 레이어로 보고 보류 후보로 바꾼다.
+    기호표로 두면 계통 구성이 그 레이어의 관경, 모델명 표기를 쓰지 않는다. 이유와 근거는 그대로 둔다.
+    이미 보류인 후보는 보류 코드와 갈린 역할(disagreedRoles)을 지키려고 건드리지 않는다. 검사가 실패해도 후보는 그대로 두고 분석은 계속한다"""
+    try:
+        counts = {la["name"].casefold(): la["entityCounts"] for la in layers}
+        changed = []
+        for name, c in candidates.items():
+            if c["role"] != "LEGEND_TABLE" or c["status"] == "HELD" or (entity := counts.get(name.casefold())) is None:
+                continue
+            lines, total = sum(entity.get(k, 0) for k in LINE_TYPES), sum(entity.values())
+            if total and (lines >= MIXED_LINES_MIN or (lines / total >= MIXED_RATIO_MIN and lines >= MIXED_RATIO_LINES_MIN)):
+                changed.append(name)
+    except Exception:  # noqa: BLE001 - 후보 정리는 선택 기능이라 실패해도 분석은 계속한다
+        log.warning("analysis %s 섞인 레이어 검사 실패, 후보 그대로 진행", job_id, exc_info=True)
+        return
+    for name in changed:
+        candidates[name].update(status="HELD", holdCode="CAD_MIXED_LAYER")
+    log.info("analysis %s 섞인 레이어로 보류한 기호표 후보 %d개 %s", job_id, len(changed), sorted(changed))
+
+
 def suggest_types(job: dict, texts: list[str], module, routing, budget=None) -> dict:
     """L4: 도면의 실내기 형식 글자 → (카탈로그 형식 이름들, 두 모델이 같은지). 답이 다르면 둘 다 낸다(D-078).
     모델 하나로 돌렸으면 같은지는 None이다. 실패해도 분석은 계속한다."""
@@ -298,6 +325,7 @@ def handle_analysis(db, storage, job: dict) -> None:
             if roles is None and plan:
                 candidates = suggest_layer_roles(job, layers, *plan, budget=budget)
                 if candidates:
+                    hold_mixed_legend_layers(job["id"], layers, candidates)    # 냉매 배관 미리 구성이 섞인 레이어를 기호표로 읽지 않게 먼저 한다
                     drop_unreached_pipe_layers(job["id"], doc, candidates, inp)
             if roles is not None:
                 try:
