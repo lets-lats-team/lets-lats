@@ -386,7 +386,7 @@ def split_tees(reader, unit, port_grid):
             if all(math.dist(sub[0][:2], p[:2]) < 1e-8 and not p[2] for p in sub):
                 continue
             pieces.append(type(pipe)(pipe.handle, pipe.group, sub, bad=pipe.bad, source=pipe.source,
-                                     layer=pipe.layer, stroke=pipe.stroke))
+                                     layer=pipe.layer, lats_mm=pipe.lats_mm, stroke=pipe.stroke))
     reader.pipes = pieces
 
 

@@ -1,5 +1,7 @@
 """모델 공간의 배관과 장비 근거로 계통을 만드는 회귀 시험이다."""
+import json
 import math
+from types import SimpleNamespace
 
 import pytest
 
@@ -1067,3 +1069,424 @@ def test_unit_hints_match_exact_candidate_inside_overlapping_unit_boxes():
     })
     assert ambiguous["stats"]["unmatchedUnitHints"] == 1
     assert ambiguous["stats"]["trees"] == 0
+
+def lats_xdata(doc, layer, app, tags):
+    """모델 공간에서 layer에 놓인 모든 삽입에 확장 데이터를 붙인다"""
+    doc.appids.add(app)
+    for ref in doc.modelspace().query(f'INSERT[layer=="{layer}"]'):
+        ref.set_xdata(app, tags)
+
+
+def verloc(kind, elevation, height=None):
+    """elevation은 실외기 기준 높이, height는 바닥 위 설치 높이다. 설치 높이를 주지 않으면 실외기 0.0, 분기관 3.2, 실내기 2.7을 쓴다"""
+    height = {6: 0.0, 5: 3.2, 3: 2.7}.get(kind, 2.7) if height is None else height
+    return [(1002, "{"), (1070, 4), (1070, kind), (1040, height), (1040, elevation), (1040, 0.0), (1002, "}")]
+
+
+def lats_heights(doc, outdoor=0.0, indoor=-4.3):
+    lats_xdata(doc, "OD", "LATS_VERLOC", verloc(6, outdoor))
+    lats_xdata(doc, "ID", "LATS_VERLOC", verloc(3, indoor))
+    return doc
+
+
+def model_data(*strings):
+    return [(1002, "{"), (1070, 4011100), (1000, strings[0]), (1070, 0), *[(1000, s) for s in strings[1:]], (1002, "}")]
+
+
+@pytest.mark.parametrize("strings, model", [(("RPUW181X9H", "RPUW181X9H"), "RPUW181X9H"),
+                                            (("RP-W321X9H", "RPUW181X9H,RPUW14EX9H"), "RP-W321X9H")])
+def test_lats_model_is_the_first_text_the_program_picked(strings, model):
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (4000, 0))
+    line(m, (0, 0), (4000, 0))
+    lats_xdata(doc, "OD", "LATS_MODELDATA", model_data(*strings))
+    out = cg.build(doc, ROLES, {})["systems"][0]
+    assert out["graph"]["outdoor"]["model"] == model
+    assert out["items"][0]["holdCode"] is None
+
+
+def test_blank_first_lats_model_text_sets_no_model():
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (4000, 0))
+    line(m, (0, 0), (4000, 0))
+    lats_xdata(doc, "OD", "LATS_MODELDATA", model_data("   ", "RPUW181X9H,RPUW14EX9H"))
+    assert cg.build(doc, ROLES, {})["systems"][0]["graph"]["outdoor"]["model"] is None
+
+
+def lats_tree(*, branch=3.2, indoors=(2.7, 0.5), outdoor=0.0, kinds=(3, 3), installs=(3.2, 2.7, 0.5)):
+    """실외기 - 분기관 - 실내기 둘. 분기관 끝점 셋은 (0, 0)이 몸통, (-100, 100)과 (100, 100)이 가지다.
+    모두 같은 층이라 기본값은 높이와 설치 높이가 같다(installs는 분기관과 실내기 둘의 설치 높이)"""
+    doc = blank()
+    doc.appids.add("LATS_VERLOC")
+    m = doc.modelspace()
+    od = unit(m, (0, 0), "OUTDOOR")
+    joint = m.add_blockref("JB", (2000, 0), dxfattribs={"layer": "J"})
+    a, b = unit(m, (4000, 100)), unit(m, (1900, 1500))
+    line(m, (0, 0), (2000, 0))
+    line(m, (2100, 100), (4000, 100))
+    line(m, (1900, 100), (1900, 1500))
+    for ref, kind, value, install in ((od, 6, outdoor, 0.0), (joint, 5, branch, installs[0]),
+                                      (a, kinds[0], indoors[0], installs[1]), (b, kinds[1], indoors[1], installs[2])):
+        if value is not None:
+            ref.set_xdata("LATS_VERLOC", verloc(kind, value, install))
+    return doc
+
+
+def test_lats_heights_give_every_segment_its_height_difference():
+    graph = cg.build(lats_tree(), ROLES, {})["systems"][0]["graph"]
+    got = {s["to"]: (s["heightDiffM"], s["lengthM"], s["lengthKind"], s["riserFloors"]) for s in graph["segments"]}
+    assert got == {"branch-1": (3.2, 5.2, "PLANAR", 0), "idu-1": (-2.7, 4.1, "PLANAR", 0), "idu-2": (-0.5, 2.4, "PLANAR", 0)}
+    assert graph["root"]["height_diff_m"] == 3.2
+
+
+def lats_two_branches(second):
+    """실외기 - 분기관 1 - (실내기, 분기관 2 - 실내기 둘). 모두 같은 층이라 높이와 설치 높이가 같고
+    second는 분기관 2의 (높이, 설치 높이)다"""
+    doc = blank()
+    doc.appids.add("LATS_VERLOC")
+    m = doc.modelspace()
+    refs = [(unit(m, (0, 0), "OUTDOOR"), 6, 0.0, 0.0), (m.add_blockref("JB", (2000, 0), dxfattribs={"layer": "J"}), 5, 3.2, 3.2),
+            (unit(m, (4000, 100)), 3, 2.7, 2.7), (m.add_blockref("JB", (1900, 1500), dxfattribs={"layer": "J"}), 5, *second),
+            (unit(m, (3000, 1600)), 3, 2.7, 2.7), (unit(m, (1800, 3000)), 3, 2.7, 2.7)]
+    for a, b in (((0, 0), (2000, 0)), ((2100, 100), (4000, 100)), ((1900, 100), (1900, 1500)),
+                 ((2000, 1600), (3000, 1600)), ((1800, 1600), (1800, 3000))):
+        line(m, a, b)
+    for ref, kind, elevation, install in refs:
+        ref.set_xdata("LATS_VERLOC", verloc(kind, elevation, install))
+    return doc
+
+
+def test_lats_height_of_a_branch_on_another_floor_holds_only_the_segments_without_a_riser_that_touch_it():
+    # 분기관 2만 설치 3.2에 높이 0.0이라 층 기준이 -3.2로 다르다. 입상이 없는 같은 층 구간 셋이 보류된다
+    out = cg.build(lats_two_branches((0.0, 3.2)), ROLES, {})
+    segments = out["systems"][0]["graph"]["segments"]
+    held = [s for s in segments if s.get("elevConflict")]
+    assert len(held) == 3 and all("branch-2" in (s["from"], s["to"]) for s in held)
+    assert [(s["lengthM"], s["heightDiffM"], s["lengthKind"]) for s in held] == [(None, None, "PLANAR")] * 3
+    assert {s["to"]: (s["heightDiffM"], s["lengthM"]) for s in segments if not s.get("elevConflict")} == {"branch-1": (3.2, 5.2), "idu-1": (-0.5, 2.4)}
+    codes = {i["targetKey"].split(":", 1)[1]: i["holdCode"] for i in out["systems"][0]["items"] if i["targetKey"].endswith((":length", ":height"))}
+    assert {k for k, code in codes.items() if code == "CAD_CONFLICT"} == {f"{s['targetKey']}:{kind}" for s in held for kind in ("length", "height")}
+
+
+def test_lats_height_difference_between_equipment_on_one_floor_with_different_install_heights_is_kept():
+    # 분기관 설치 3.2와 실내기 설치 2.7이 모두 층 기준 0(높이가 설치 높이와 같다)이면 같은 층이다. 설치 높이 차 -0.5가 고저차로 남는다
+    graph = cg.build(lats_tree(indoors=(2.7, 2.7), installs=(3.2, 2.7, 2.7)), ROLES, {})["systems"][0]["graph"]
+    got = {s["to"]: (s["heightDiffM"], s["lengthM"], s.get("elevConflict")) for s in graph["segments"]}
+    assert got == {"branch-1": (3.2, 5.2, None), "idu-1": (-0.5, 1.9, None), "idu-2": (-0.5, 2.4, None)}
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"branch": None},                       # 분기관에 높이가 없음
+    {"indoors": (-0.8, None)},              # 실내기 하나에 없음
+    {"outdoor": 0.5},                       # 실외기 값이 0.0이 아님
+    {"kinds": (3, 6)},                      # 실내기 자리에 실외기 종류
+])
+def test_lats_heights_missing_or_inconsistent_keep_the_old_measurement(kwargs):
+    graph = cg.build(lats_tree(**kwargs), ROLES, {})["systems"][0]["graph"]
+    assert [(s["heightDiffM"], s["lengthM"]) for s in graph["segments"]] == [(0.0, 2.0), (0.0, 1.4), (0.0, 1.9)]
+
+
+@pytest.mark.parametrize("tags", [
+    verloc(3, -4.3)[:-2] + [(1002, "}")],                       # 값이 하나 모자람
+    [*verloc(3, -4.3)[:4], (1070, 7), *verloc(3, -4.3)[5:]],     # 둘째 값이 정수
+    [(1002, "{"), (1070, 5), *verloc(3, -4.3)[2:]],             # 첫 정수가 4가 아님
+    verloc(3, math.inf),
+])
+def test_lats_height_with_a_different_shape_is_not_used(tags):
+    doc = lats_heights(lats_riser(boundaries=()))
+    lats_xdata(doc, "ID", "LATS_VERLOC", tags)
+    segment, = cg.build(doc, ROLES, {"floorHeightM": 4.0})["systems"][0]["graph"]["segments"]
+    assert (segment["heightDiffM"], segment["lengthM"]) == (None, None)
+
+
+def test_lats_heights_need_no_riser_floors_or_floor_height():
+    out = cg.build(lats_heights(lats_riser(boundaries=())), ROLES, {})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"], segment["lengthKind"]) == (None, -4.3, 8.3, "FIELD_INPUT")
+    assert "riserLength" not in segment["estimated"]
+    assert not [i for i in out["systems"][0]["items"] if "seg-" in i["targetKey"] and i.get("holdCode")]
+
+
+def test_lats_heights_replace_the_floor_height_estimate_when_the_direction_agrees():
+    segment, = cg.build(lats_heights(lats_riser()), ROLES, {"floorHeightM": 4.0})["systems"][0]["graph"]["segments"]
+    assert (segment["riserFloors"], segment["heightDiffM"], segment["lengthM"]) == (2, -4.3, 8.3)
+
+
+def test_lats_height_against_the_riser_direction_is_held_as_a_conflict():
+    out = cg.build(lats_heights(lats_riser(), indoor=4.3), ROLES, {"floorHeightM": 4.0})
+    segment, = out["systems"][0]["graph"]["segments"]
+    assert (segment["heightDiffM"], segment["lengthM"]) == (None, None)
+    assert riser_items(out) == {"CAD_CONFLICT"}
+
+
+def pipe_index(*mm):
+    return [(1002, "{"), (1070, 1), (1070, 7), (1000, mm[0]), (1000, mm[1]), (1070, 2), (1002, "}")]
+
+
+def lats_pipes(*indexes, tag=None):
+    """실외기에서 실내기까지 한 구간. 배관이 indexes 개수만큼 이어진다(None이면 확장 데이터 없음)"""
+    doc = blank()
+    doc.appids.add("LATS_PIPEINDEX")
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (1000 * len(indexes), 0))
+    for k, mm in enumerate(indexes):
+        pipe = m.add_lwpolyline([(1000 * k, 0, 0), (1000 * k + 1000, 0, 0)], format="xyb", dxfattribs={"layer": "PIPE"})
+        if mm:
+            pipe.set_xdata("LATS_PIPEINDEX", pipe_index(*mm))
+    return doc
+
+
+def diameter(doc):
+    segment, = cg.build(doc, ROLES, {})["systems"][0]["graph"]["segments"]
+    return segment["liquidMm"], segment["gasMm"], segment["diameterConflict"]
+
+
+def test_lats_pipe_index_fills_the_segment_diameter_when_every_pipe_agrees():
+    assert diameter(lats_pipes(("9.52", "15.88"), ("9.52", "15.88"))) == (9.52, 15.88, False)
+
+
+@pytest.mark.parametrize("indexes", [(("9.52", "15.88"), ("9.52", "19.05")),     # 배관끼리 값이 다름
+                                     (("9.52", "15.88"), None),                   # 일부 배관에 없음
+                                     (("abc", "15.88"),), (("28.58", "12.7"),)])    # 숫자가 아님, 가스관이 더 가늘음
+def test_lats_pipe_index_that_disagrees_or_is_odd_is_not_used(indexes):
+    assert diameter(lats_pipes(*indexes)) == (None, None, False)
+
+
+def test_lats_pipe_index_does_not_override_a_different_legend_diameter(monkeypatch):
+    labels = [Label("p", "", "TAG", "PIPE_TAG", 500, 50, 40, "관경", "DIAMETER", liquid_mm=6.35, gas_mm=12.7)]
+    monkeypatch.setattr(cg.cad_text, "labels", lambda *_: labels)
+    assert diameter(lats_pipes(("9.52", "15.88"))) == (6.35, 12.7, False)
+
+
+def fake_measure(risers=(), delta=None, planar=4.0, tags=(), lats_mm=None, legend=None, floor_h=3.0, diameters=(), unknown=(),
+                 undirected=(), level_differs=False):
+    """배관 하나(수평 planar m) 뒤에 입상 간선이 이어진 한 구간을 _measure에 넣는다. risers 항목은 +1(올라감)이나 -1(내려감)이고 unknown 번호의 입상은 층 수를 모른다"""
+    edges = [(0, 1, ("pipe", 0))]
+    for k, direction in enumerate(risers):
+        a, b = (k + 1, k + 2) if direction > 0 else (k + 2, k + 1)
+        edges.append((a, b, ("riser", None if k in unknown else 0 if direction == 0 else 1)))
+    g = SimpleNamespace(edges=edges, directed_risers=set(range(1, len(edges))) - {k + 1 for k in undirected}, parallel={}, paired_lengths={}, module_feeds={},
+                        other=lambda e, v: edges[e][1] if edges[e][0] == v else edges[e][0])
+    pipe = cg.Pipe("A1", "", [(0, 0, 0), (planar, 0, 0)], tags=list(tags), lats_mm=lats_mm, diameters=set(diameters))
+    return cg._measure(g, SimpleNamespace(pipes=[pipe]), 0, list(range(len(edges))), legend or {}, 1.0, floor_h, delta, level_differs)
+
+
+def test_lats_floor_levels_exactly_one_millimetre_apart_count_as_the_same_floor():
+    graph = cg.build(lats_tree(indoors=(2.7, 0.499)), ROLES, {})["systems"][0]["graph"]
+    seg = next(s for s in graph["segments"] if s["to"] == "idu-1")
+    assert seg["heightDiffM"] == -2.701 and seg["lengthM"] is not None and "elevConflict" not in seg
+
+
+def test_segment_that_goes_up_and_back_down_a_floor_is_held_when_its_lats_floor_levels_differ():
+    seg = fake_measure(risers=(1, -1), delta=2.0, planar=6.0, level_differs=True)
+    assert (seg["lengthM"], seg["heightDiffM"], seg.get("elevConflict")) == (None, None, True)
+    seg = fake_measure(risers=(1, -1), delta=0.0, planar=6.0)
+    assert seg["heightDiffM"] == 0.0 and "elevConflict" not in seg
+
+
+def test_segment_without_riser_whose_lats_floor_levels_differ_is_held_even_without_a_usable_height_difference():
+    for delta in (None, -0.5):
+        seg = fake_measure(delta=delta, level_differs=True)
+        assert (seg["lengthM"], seg["heightDiffM"], seg.get("elevConflict")) == (None, None, True)
+    seg = fake_measure(risers=(-1,), delta=-3.5, planar=6.0, level_differs=True)
+    assert seg["lengthM"] == 9.5 and seg["heightDiffM"] == -3.5 and "elevConflict" not in seg
+
+
+def test_lats_zero_height_difference_does_not_hide_an_up_then_down_riser():
+    seg = fake_measure(risers=(1, -1), delta=0.0, planar=6.0)
+    assert (seg["lengthM"], seg["heightDiffM"], seg["riserFloors"]) == (12.0, 0.0, 2)
+    assert "riserLength" in seg["estimated"]
+
+
+def test_lats_height_difference_with_riser_edges_in_one_direction_is_still_used():
+    seg = fake_measure(risers=(1, 1), delta=6.5, planar=6.0)
+    assert (seg["lengthM"], seg["heightDiffM"]) == (12.5, 6.5)
+
+
+def test_up_then_down_riser_keeps_the_lats_height_difference_but_measures_length_by_floors():
+    seg = fake_measure(risers=(1, -1), delta=1.5, planar=6.0)
+    assert (seg["lengthM"], seg["heightDiffM"], seg["riserFloors"]) == (12.0, 1.5, 2)
+    assert "riserLength" in seg["estimated"]
+    seg = fake_measure(risers=(1, -1), delta=1.5, planar=6.0, floor_h=None)
+    assert (seg["lengthM"], seg["heightDiffM"]) == (None, 1.5)
+
+
+def test_lats_length_that_overflows_is_left_to_the_old_measurement():
+    seg = fake_measure(risers=(1,), delta=1.7e308, planar=1.7e308)
+    assert math.isfinite(seg["lengthM"]) and seg["heightDiffM"] == 3.0
+
+
+def test_recorded_length_without_risers_is_not_stretched_by_the_lats_height_difference():
+    seg = fake_measure(delta=3.0, planar=4.0, tags=[{"len": "7.00"}])
+    assert (seg["lengthKind"], seg["lengthM"], seg["heightDiffM"]) == ("DWG_RECORDED", 7.0, 3.0)
+
+
+def test_lats_pipe_index_is_not_used_for_a_legend_symbol_with_conflicting_values():
+    tags = [{"L": "B", "G": "B"}]
+    seg = fake_measure(tags=tags, lats_mm=(9.52, 15.88), legend={"B": (None, None)})
+    assert (seg["liquidMm"], seg["gasMm"], seg["diameterConflict"]) == (None, None, True)
+    seg = fake_measure(tags=tags, lats_mm=(9.52, 15.88), legend={"B": (9.52, None)})
+    assert (seg["liquidMm"], seg["gasMm"]) == (9.52, 9.52)    # 기존 판정은 그대로 둔다
+
+
+def test_dvm_attribute_named_verloc_does_not_break_a_drawing_without_lats_heights():
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR", VERLOC=4)
+    unit(m, (4000, 0), VERLOC=4)
+    line(m, (0, 0), (4000, 0))
+    segment, = cg.build(doc, ROLES, {})["systems"][0]["graph"]["segments"]
+    assert (segment["heightDiffM"], segment["lengthM"]) == (0.0, 4.0)
+
+
+def test_tee_split_pieces_keep_the_lats_pipe_index():
+    doc = blank()
+    doc.appids.add("LATS_PIPEINDEX")
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (2000, 0))
+    unit(m, (1000, 1000))
+    for a, b in (((0, 0), (2000, 0)), ((1000, 0), (1000, 1000))):
+        m.add_lwpolyline([(*a, 0), (*b, 0)], format="xyb", dxfattribs={"layer": "PIPE"}).set_xdata("LATS_PIPEINDEX", pipe_index("9.52", "15.88"))
+    segments = cg.build(doc, ROLES, {})["systems"][0]["graph"]["segments"]
+    assert len(segments) == 3 and {(s["liquidMm"], s["gasMm"]) for s in segments} == {(9.52, 15.88)}
+
+
+def test_lats_pipe_index_that_rounds_to_zero_is_not_used():
+    assert diameter(lats_pipes(("0.001", "15.88"))) == (None, None, False)
+
+
+def test_empty_first_lats_model_text_sets_no_model():
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (4000, 0))
+    line(m, (0, 0), (4000, 0))
+    lats_xdata(doc, "OD", "LATS_MODELDATA", model_data("", "RPUW181X9H,RPUW14EX9H"))
+    out = cg.build(doc, ROLES, {})["systems"][0]
+    assert out["graph"]["outdoor"]["model"] is None
+
+
+def test_lats_heights_whose_range_overflows_leave_the_whole_system_to_the_old_measurement():
+    out = cg.build(lats_tree(branch=1e308, indoors=(-1e308, -1.0)), ROLES, {})
+    assert {s["heightDiffM"] for s in out["systems"][0]["graph"]["segments"]} == {0.0}
+
+
+def test_lats_height_difference_that_overflows_is_left_to_the_old_measurement():
+    out = cg.build(lats_tree(branch=1e308, indoors=(-1e308, -1.0)), ROLES, {})
+    json.dumps(out, allow_nan=False)
+    by_target = {s["to"]: (s["heightDiffM"], s["lengthM"]) for s in out["systems"][0]["graph"]["segments"]}
+    assert by_target["idu-2"] == (0.0, 1.9)
+
+
+def test_module_feed_pipe_layers_count_as_reached():
+    doc, _, _, pipes, floor = roof_drawing()
+    for p in pipes[:2]:
+        p.dxf.layer = "FEED"
+    hints = {"links": [{"from": floor, "to": (1290, 140), "floors": 2}]}
+    out = cg.build(doc, ROLES | {"FEED": "REFRIGERANT_PIPE"}, {"topologyHints": hints, "floorHeightM": 3})
+    assert out["indoorPipeLayers"] == ["feed", "pipe"]
+
+
+def test_up_then_down_riser_shorter_than_the_lats_height_difference_holds_only_the_length():
+    seg = fake_measure(risers=(1, -1), delta=15.0, planar=6.0)
+    assert (seg["lengthM"], seg["heightDiffM"], seg["elevConflict"]) == (None, 15.0, True)
+
+
+def test_recorded_length_shorter_than_the_lats_height_difference_holds_only_the_length():
+    seg = fake_measure(delta=3.0, planar=4.0, tags=[{"len": "2.00"}])
+    assert (seg["lengthM"], seg["heightDiffM"], seg["elevConflict"]) == (None, 3.0, True)
+
+
+def test_recorded_length_with_a_riser_still_adds_the_lats_height_difference():
+    seg = fake_measure(risers=(1,), delta=3.0, planar=4.0, tags=[{"len": "7.00"}], floor_h=None)
+    assert (seg["lengthM"], seg["heightDiffM"], "elevConflict" in seg) == (10.0, 3.0, False)
+
+
+def test_cumulative_node_height_that_overflows_is_unknown():
+    out = cg.build(lats_tree(branch=3e307, indoors=(1.7976931348623157e308, 1.0)), ROLES, {})
+    json.dumps(out, allow_nan=False)
+
+
+@pytest.mark.parametrize("mm", [("9.52", "1e39"), ("1e39", "1e39")])
+def test_lats_pipe_index_beyond_the_exporter_range_is_not_used(mm):
+    assert diameter(lats_pipes(mm)) == (None, None, False)
+
+
+def test_conflicting_legend_symbol_is_a_diameter_conflict_even_with_a_numeric_diameter():
+    seg = fake_measure(tags=[{"L": "B", "G": "B"}], legend={"B": (None, None)}, diameters=[(6.35, 15.88)])
+    assert (seg["liquidMm"], seg["gasMm"], seg["diameterConflict"]) == (None, None, True)
+
+
+def test_riser_with_unknown_floors_next_to_a_known_one_holds_the_length_and_keeps_the_height():
+    seg = fake_measure(risers=(1, 1), unknown={0}, delta=0.0, planar=5.0)
+    assert (seg["lengthM"], seg["heightDiffM"]) == (None, 0.0)
+    seg = fake_measure(risers=(1,), unknown={0}, delta=2.0, planar=5.0)
+    assert (seg["lengthM"], seg["heightDiffM"]) == (7.0, 2.0)
+
+
+def test_riser_with_zero_net_height_does_not_let_the_lats_height_difference_drive_the_length():
+    # 한 층 올라가는 입상인데 두 끝 높이가 같으면 모순이다
+    seg = fake_measure(risers=(1,), delta=0.0, planar=5.0)
+    assert (seg["lengthM"], seg["heightDiffM"], seg.get("elevConflict")) == (None, None, True)
+    # 층 수를 모르는 입상이면 길이는 기존대로 보류하고 고저차 0만 남긴다
+    seg = fake_measure(risers=(1,), delta=0.0, planar=5.0, unknown=(0,))
+    assert (seg["lengthM"], seg["heightDiffM"]) == (None, 0.0)
+
+
+def test_lats_height_difference_is_compared_before_rounding():
+    seg = fake_measure(delta=3.0004, planar=4.0, tags=[{"len": "3.0004"}])
+    assert (seg["lengthM"], seg["heightDiffM"], "elevConflict" in seg) == (3.0, 3.0, False)
+    seg = fake_measure(delta=3.0009, planar=4.0, tags=[{"len": "3.0006"}])
+    assert (seg["lengthM"], seg["elevConflict"]) == (None, True)
+
+
+def test_lats_height_beyond_the_exporter_range_is_left_to_the_old_measurement():
+    out = cg.build(lats_tree(indoors=(1e39, -4.3)), ROLES, {})
+    assert {s["heightDiffM"] for s in out["systems"][0]["graph"]["segments"]} == {0.0}
+    seg = fake_measure(risers=(1,), delta=1e39, planar=5.0)
+    assert (seg["lengthM"], seg["heightDiffM"]) == (8.0, 3.0)
+
+
+def test_risers_without_direction_do_not_let_the_lats_height_difference_drive_the_length():
+    # 방향을 모르는 입상 둘은 내려간다고 보지만 실제로는 올라갔다 내려왔을 수 있다
+    seg = fake_measure(risers=(1, -1), delta=-1.5, planar=6.0, undirected=(0, 1))
+    assert (seg["lengthM"], seg["heightDiffM"]) == (12.0, -1.5)
+
+
+def test_lats_heights_whose_spread_exceeds_the_exporter_range_leave_the_whole_system_to_the_old_measurement():
+    out = cg.build(lats_tree(branch=-1e38, indoors=(1e38, -0.8)), ROLES, {})
+    assert {s["heightDiffM"] for s in out["systems"][0]["graph"]["segments"]} == {0.0}
+
+
+def test_lats_height_difference_against_every_possible_riser_direction_is_a_conflict():
+    # 방향 모르는 한 층과 두 층 하강이면 어느 쪽이든 내려간다. 높이 차 +3 m는 모순이다
+    seg = fake_measure(risers=(1, -1, -1), delta=3.0, planar=5.0, undirected=(0,))
+    assert (seg["lengthM"], seg["heightDiffM"], seg.get("elevConflict")) == (None, None, True)
+    # 한 층 하강과 방향 모르는 한 층이면 0이 될 수 있어 높이 차 0은 모순이 아니다
+    seg = fake_measure(risers=(-1, 1), delta=0.0, planar=5.0, undirected=(1,))
+    assert seg["heightDiffM"] == 0.0 and not seg.get("elevConflict")
+
+
+def test_lats_zero_height_needs_a_riser_combination_that_returns_to_the_same_floor():
+    # 방향 모르는 두 층과 한 층 하강은 한 층 위나 세 층 아래라 같은 층일 수 없다
+    seg = fake_measure(risers=(1, 1, -1), delta=0.0, planar=5.0, undirected=(0, 1))
+    assert (seg["lengthM"], seg["heightDiffM"], seg.get("elevConflict")) == (None, None, True)
+
+
+def test_single_riser_without_direction_takes_the_direction_of_the_lats_height_difference():
+    seg = fake_measure(risers=(1,), delta=3.0, planar=5.0, undirected=(0,))
+    assert (seg["lengthM"], seg["heightDiffM"], seg.get("elevConflict")) == (8.0, 3.0, None)
+
+
+def test_same_floor_link_is_not_counted_as_a_riser_for_the_lats_height_difference():
+    # 담당자가 같은 층에서 이은 연결(층 차이 0)은 수직 이동이 아니다
+    seg = fake_measure(risers=(0,), delta=3.0, planar=4.0, tags=[{"len": "7.0"}])
+    assert (seg["lengthM"], seg["heightDiffM"]) == (7.0, 3.0)
+    seg = fake_measure(risers=(1, 0), delta=2.5, planar=6.0, undirected=(0,))
+    assert (seg["lengthM"], seg["heightDiffM"]) == (8.5, 2.5)
