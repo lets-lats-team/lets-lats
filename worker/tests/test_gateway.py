@@ -1,11 +1,19 @@
 """게이트웨이 시험 (PR 11A, M2A): 예산(G8), 형식 오류 재요청(G1), 호출 기록, 어댑터 응답 해석, 라우팅 설정. 네트워크 없음."""
 import json
+import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
 from uuid import uuid4
 
+import anthropic
+import httpx2
+import openai
 import pytest
 
+from worker import __main__ as entry
 from worker.gateway import harness
 from worker.gateway.budget import Budget
 from worker.gateway.context import WorkerContext
@@ -13,7 +21,7 @@ from worker.gateway.providers.common import ProviderError, ProviderRefused
 from worker.gateway.providers.fake import FakeProvider
 from worker.gateway.providers.haiku import HaikuProvider
 from worker.gateway.providers.luna import LunaProvider
-from worker.gateway.routing import Routing
+from worker.gateway.routing import Routing, key_problems
 from worker.gateway.run import run_role
 from worker.roles.contract import DocumentRef, Part, RoleLimits
 from worker.roles.l1_layer.module import MODULE
@@ -415,3 +423,259 @@ def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatc
     # 규칙 4는 보류를 빼고 모름만 센다. 검사를 통과한 2개 중 틀린 PIPE_DIA 1개가 모름이다
     assert r["runs"][0]["unsure"] == {"count": 1, "wrong": 1, "unsureWrong": 1, "right": 1, "unsureRight": 0}
     assert "비밀이유" not in out.read_text(encoding="utf-8")
+
+
+# ---------- 호출 실패 로그와 키 형식 검사 (AI-FAIL-LOG) ----------
+
+DRAWING_TEXT = "도면 글자 비밀"
+
+
+def status_error(sdk_error, headers, body, status=400):
+    response = httpx2.Response(status, headers=headers, request=httpx2.Request("POST", "https://api.test/v1"))
+    return sdk_error(DRAWING_TEXT, response=response, body=body)
+
+
+def failure_log(error, caplog):
+    task, = MODULE.prepare(ctx(), DOC)
+    r, = harness.run_task(MODULE, task, FakeProvider([error]))
+    assert r.hold_code == "AI_NO_RESPONSE"
+    assert DRAWING_TEXT not in caplog.text
+    return caplog.text
+
+
+def test_anthropic_status_error_logs_request_id_and_error_type(caplog):
+    e = status_error(anthropic.BadRequestError, {"request-id": "req_011CabCd9"},
+                     {"type": "error", "error": {"type": "invalid_request_error", "message": DRAWING_TEXT}})
+    assert "BadRequestError 400 요청ID=req_011CabCd9 오류종류=invalid_request_error" in failure_log(e, caplog)
+
+
+def test_openai_status_error_logs_request_id_and_error_type(caplog):
+    e = status_error(openai.AuthenticationError, {"x-request-id": "req_abc123"},
+                     {"type": "invalid_request_error", "message": DRAWING_TEXT}, status=401)
+    assert "AuthenticationError 401 요청ID=req_abc123 오류종류=invalid_request_error" in failure_log(e, caplog)
+
+
+@pytest.mark.parametrize("sdk_error, status, body, kind", [
+    (anthropic.ConflictError, 409, {"error": {"type": "conflict_error"}}, "conflict_error"),
+    (openai.InternalServerError, 503, {"type": "service_unavailable_error"}, "service_unavailable_error")])
+def test_documented_error_types_are_logged(sdk_error, status, body, kind, caplog):
+    assert f"요청ID=없음 오류종류={kind}" in failure_log(status_error(sdk_error, {}, body, status), caplog)
+
+
+@pytest.mark.parametrize("sdk_error, body", [(anthropic.BadRequestError, None), (openai.BadRequestError, None),
+                                             (anthropic.BadRequestError, "깨진 JSON " + DRAWING_TEXT),
+                                             (anthropic.BadRequestError, {"error": {"type": 400, "message": DRAWING_TEXT}}),
+                                             (anthropic.BadRequestError, {"error": {"type": ["a"]}}),
+                                             (openai.BadRequestError, {"type": {"x": 1}}),
+                                             (openai.BadRequestError, {})])
+def test_status_error_without_usable_body_logs_missing_id_and_unknown_type(sdk_error, body, caplog):
+    log_text = failure_log(status_error(sdk_error, {}, body), caplog)
+    assert "요청ID=없음 오류종류=알 수 없음" in log_text
+
+
+@pytest.mark.parametrize("sdk_error, header, request_id, body", [
+    (anthropic.BadRequestError, "request-id", DRAWING_TEXT.encode(), {"error": {"type": DRAWING_TEXT}}),
+    (openai.BadRequestError, "x-request-id", DRAWING_TEXT.encode(), {"type": DRAWING_TEXT}),
+    (anthropic.BadRequestError, "request-id", b"PIPE_101", {"error": {"type": "supply_air"}}),
+    (openai.BadRequestError, "x-request-id", b"sk-TESTONLY", {"type": "no_key"}),
+    (anthropic.BadRequestError, "request-id", b"req_" + b"a" * 97, {"error": {"type": "Bad Type"}}),
+    (openai.BadRequestError, "x-request-id", b"req_a-b", {"type": "a" * 41})])
+def test_injected_text_in_id_and_type_is_not_logged(sdk_error, header, request_id, body, caplog):
+    log_text = failure_log(status_error(sdk_error, {header: request_id}, body), caplog)
+    assert "요청ID=형식 밖 오류종류=알 수 없음" in log_text
+    assert not any(w in log_text for w in ("PIPE_101", "supply_air", "sk-TESTONLY", "no_key"))
+
+
+class StatusOnly(Exception):
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+
+class BrokenResponse(Exception):
+    @property
+    def response(self):
+        raise RuntimeError("읽기 실패")
+
+
+@pytest.mark.parametrize("status_code, shown", [(503, "StatusOnly 503"), ({"raw": "ALPHA_SECRET"}, "StatusOnly"),
+                                                ("ALPHA_SECRET", "StatusOnly"), (True, "StatusOnly")])
+def test_status_code_is_logged_only_when_integer(status_code, shown, caplog):
+    log_text = failure_log(StatusOnly(status_code), caplog)
+    assert shown in log_text and "ALPHA_SECRET" not in log_text and "True" not in log_text
+
+
+def test_exception_whose_response_cannot_be_read_is_still_no_response(caplog):
+    assert "BrokenResponse" in failure_log(BrokenResponse("x"), caplog)
+
+
+def test_connection_error_and_timeout_log_only_exception_type(caplog):
+    request = httpx2.Request("POST", "https://api.test/v1")
+    log_text = failure_log(anthropic.APIConnectionError(message=DRAWING_TEXT, request=request), caplog)
+    assert "APIConnectionError" in log_text and "요청ID" not in log_text
+    caplog.clear()
+    log_text = failure_log(openai.APITimeoutError(request=request), caplog)
+    assert "APITimeoutError" in log_text and "요청ID" not in log_text
+
+
+def test_weird_key_values_are_reported_by_name_only(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test ")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "\x1b[Csk-test")
+    assert key_problems() == [("OPENAI_API_KEY", "공백"), ("ANTHROPIC_API_KEY", "제어 문자")]
+    monkeypatch.setenv("OPENAI_API_KEY", "sk- test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-한글")
+    assert key_problems() == [("OPENAI_API_KEY", "공백"), ("ANTHROPIC_API_KEY", "ASCII 밖 글자")]
+
+
+def test_clean_empty_and_missing_keys_have_no_problem(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    assert key_problems() == []
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert key_problems() == []
+
+
+@pytest.fixture
+def restored_logging(monkeypatch):
+    """main()이 바꾸는 환경 변수와 SDK 로거 수준을 시험 뒤 되돌린다"""
+    monkeypatch.setenv("ANTHROPIC_LOG", "debug")
+    monkeypatch.setenv("OPENAI_LOG", "debug")
+    levels = {n: logging.getLogger(n).level for n in ("httpx2", "anthropic", "openai")}
+    try:
+        yield
+    finally:
+        for n, level in levels.items():
+            logging.getLogger(n).setLevel(level)
+
+
+@pytest.mark.parametrize("value, expected", [("\x1b[Csk-test", "제어 문자"), ("sk-test ", "공백"), ("sk-한글", "ASCII 밖 글자"), (None, None)])
+def test_worker_start_logs_key_problem_without_key(value, expected, monkeypatch, caplog, restored_logging):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    if value:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", value)
+    monkeypatch.setattr(entry, "Storage", lambda: (_ for _ in ()).throw(RuntimeError("시험용 중단")))
+    with pytest.raises(RuntimeError):
+        entry.main()
+    errors = [r for r in caplog.records if r.levelname == "ERROR" and "ANTHROPIC_API_KEY" in r.getMessage()]
+    assert (len(errors), "sk-test" in caplog.text, "sk-한글" in caplog.text, "\x1b" in caplog.text) == (1 if expected else 0, False, False, False)
+    assert expected is None or expected in errors[0].getMessage()
+
+
+# ---------- 지출 한도 원인 ----------
+
+ANTHROPIC_LIMITS = ["You have reached your specified API usage limits. You will regain access on 2026-12-31.",
+                    "You have reached your specified workspace API usage limits. You will regain access on 2026-12-31."]
+
+
+def spend_limit_log(error, caplog):
+    log_text = failure_log(error, caplog)
+    assert "You have reached" not in log_text and "spend_limit" not in log_text
+    return log_text
+
+
+@pytest.mark.parametrize("message", ANTHROPIC_LIMITS)
+def test_anthropic_spend_limit_cause_is_logged_as_fixed_label(message, caplog):
+    e = status_error(anthropic.BadRequestError, {}, {"type": "error", "error": {"type": "invalid_request_error", "message": message}})
+    assert "오류종류=invalid_request_error 원인=지출한도초과" in spend_limit_log(e, caplog)
+
+
+@pytest.mark.parametrize("body, status", [
+    ({"error": {"type": "invalid_request_error", "message": "messages: 형식 오류"}}, 400),
+    ({"error": {"type": "invalid_request_error", "message": 123}}, 400),
+    ({"error": {"type": "invalid_request_error"}}, 400),
+    ({"error": {"type": "rate_limit_error", "message": ANTHROPIC_LIMITS[0]}}, 400),
+    ({"error": {"type": "invalid_request_error", "message": ANTHROPIC_LIMITS[0]}}, 429)])
+def test_anthropic_other_errors_have_no_spend_limit_cause(body, status, caplog):
+    log_text = spend_limit_log(status_error(anthropic.APIStatusError, {}, {"type": "error", **body}, status), caplog)
+    assert "원인=" not in log_text
+
+
+class BrokenMessage(anthropic.BadRequestError):
+    @property
+    def api_message(self):
+        raise RuntimeError("읽기 실패")
+
+    @api_message.setter
+    def api_message(self, value):      # SDK 생성자가 값을 넣을 수 있게 둔다
+        pass
+
+
+def test_unreadable_api_message_still_ends_as_no_response(caplog):
+    assert "BrokenMessage" in failure_log(status_error(BrokenMessage, {}, {"error": {"type": "invalid_request_error"}}), caplog)
+
+
+def test_unreadable_api_message_keeps_rest_of_status_detail(caplog):
+    e = status_error(BrokenMessage, {"request-id": "req_011ABC"}, {"error": {"type": "invalid_request_error"}})
+    log_text = failure_log(e, caplog)
+    assert "BrokenMessage 400 요청ID=req_011ABC 오류종류=invalid_request_error" in log_text and "원인=" not in log_text
+
+
+@pytest.mark.parametrize("code", ["organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"])
+def test_openai_spend_limit_codes_are_logged_as_fixed_label(code, caplog):
+    e = status_error(openai.RateLimitError, {}, {"type": "insufficient_quota", "code": code, "message": DRAWING_TEXT}, status=429)
+    assert "오류종류=insufficient_quota 원인=지출한도초과" in spend_limit_log(e, caplog)
+
+
+@pytest.mark.parametrize("code", ["insufficient_quota", "rate_limit_exceeded", None, 7, ["x"]])
+def test_openai_other_codes_have_no_spend_limit_cause(code, caplog):
+    e = status_error(openai.RateLimitError, {}, {"type": "insufficient_quota", "code": code}, status=429)
+    assert "원인=" not in failure_log(e, caplog)
+
+
+# ---------- SDK 로그가 요청 본문과 상태 문구를 남기지 않게 한다 ----------
+
+SDK_CALLS = '''
+import sys
+import httpx2
+def handler(request):
+    print("HTTP_CALLED", PROVIDER, flush=True)
+    return httpx2.Response(400, extensions={"reason_phrase": b"sk-TESTONLY"}, json={"type": "error", "error": {"type": "invalid_request_error", "message": "x"}})
+def run():
+    import anthropic, openai
+    http = httpx2.Client(transport=httpx2.MockTransport(handler))
+    if PROVIDER == "anthropic":
+        call = lambda: anthropic.Anthropic(api_key="k", max_retries=0, http_client=http).messages.create(
+            model="m", max_tokens=5, messages=[{"role": "user", "content": "PIPE101"}])
+    else:
+        call = lambda: openai.OpenAI(api_key="k", max_retries=0, http_client=http).responses.create(model="m", input="PIPE101")
+    try:
+        call()
+    except Exception:
+        pass
+'''
+
+
+def sdk_log_output(provider, setup_first, sdk_first):
+    """setup_first가 None이면 워커 로그 설정 없이 돌린다. 가짜 서버가 실제로 불렸는지 표식으로 확인한다"""
+    steps = [f"PROVIDER = {provider!r}"]
+    if setup_first is not None:
+        steps.append("from worker.__main__ import setup_logging")
+    if sdk_first:
+        steps.append("import anthropic, openai")
+    if setup_first:
+        steps.append("setup_logging()")
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "ANTHROPIC_LOG": "debug", "OPENAI_LOG": "debug", "PYTHONPATH": str(root)}
+    done = subprocess.run([sys.executable, "-X", "utf8", "-c", "\n".join(steps) + SDK_CALLS + "\nrun()\n"], env=env,
+                          capture_output=True, text=True, encoding="utf-8", cwd=root, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert f"HTTP_CALLED {provider}" in done.stdout, done.stderr
+    return done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_sdk_debug_env_would_log_status_phrase(provider):
+    """대조군: 로그 설정을 하지 않으면 실제로 새어 나가는 환경이다(아래 시험이 의미가 있게 한다)"""
+    assert "sk-TESTONLY" in sdk_log_output(provider, None, False)
+
+
+def test_anthropic_debug_env_would_log_request_body():
+    assert "PIPE101" in sdk_log_output("anthropic", None, False)
+
+
+@pytest.mark.parametrize("sdk_first", [False, True])
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_worker_logging_setup_hides_sdk_request_body_and_status_phrase(provider, sdk_first):
+    output = sdk_log_output(provider, True, sdk_first)
+    assert "PIPE101" not in output and "sk-TESTONLY" not in output
