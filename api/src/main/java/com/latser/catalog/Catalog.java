@@ -5,14 +5,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /** SHD에 쓸 수 있는 LG 모델 목록 */
 @Component
@@ -20,7 +18,6 @@ public class Catalog {
 
     private final String latsVersion;
     private final List<CatalogModel> models;
-    private final Set<String> unverifiedOutdoors = new HashSet<>();
 
     /** 워커와 같은 저장소 루트의 catalog 파일이다. 빌드가 리소스로 넣고 파일이 없으면 서버가 뜨지 않는다 */
     @Autowired
@@ -31,16 +28,11 @@ public class Catalog {
     /** 시험에서 작은 목록을 넣으려고 입력을 받는다. 읽은 뒤 닫는다 */
     Catalog(JsonMapper json, InputStream source) throws IOException {
         try (InputStream file = source) {
-            JsonNode catalog = json.readTree(file);
+            var catalog = json.readTree(file);
             latsVersion = catalog.get("latsVersion").asString();
+            // coolingKw와 shdVerified가 없거나 null이면 0이나 거짓으로 채우지 않고 읽기를 실패시켜 서버가 뜨지 않게 한다
             models = json.readerFor(new TypeReference<List<CatalogModel>>() {
-            }).readValue(catalog.path("models"));
-            // LATS에서 열어 System Check까지 마친 실외기 종류(종류 코드)만 SHD로 만든다. 값이 없으면 확인하지 않은 것으로 본다
-            for (JsonNode m : catalog.path("models")) {
-                if (m.path("kind").asString().equals("OUTDOOR_UNIT") && !m.path("shdVerified").asBoolean(false)) {
-                    unverifiedOutdoors.add(m.path("model").asString());
-                }
-            }
+            }).with(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES).readValue(catalog.path("models"));
         }
     }
 
@@ -53,9 +45,8 @@ public class Catalog {
         return models;
     }
 
-    /** SHD에 적힌 이름을 LATS가 그대로 찾으므로 글자까지 같아야 한다. 실외기는 LATS에서 확인한 종류(종류 코드)만 허용한다 */
+    /** SHD에 적힌 이름을 LATS가 그대로 찾으므로 글자까지 같아야 한다. LATS에서 SHD를 열어 확인한 모델(shdVerified)만 허용한다 */
     public boolean has(String model, ElementKind kind) {
-        return models.stream().anyMatch(m -> m.model().equals(model) && m.kind() == kind)
-                && !(kind == ElementKind.OUTDOOR_UNIT && unverifiedOutdoors.contains(model));
+        return models.stream().anyMatch(m -> m.model().equals(model) && m.kind() == kind && m.shdVerified());
     }
 }

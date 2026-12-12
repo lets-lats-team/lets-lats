@@ -80,6 +80,11 @@ def _load_catalog() -> list[dict]:
     return _catalog
 
 
+def _suggestable() -> list[dict]:
+    """후보 제안에 쓰는 항목. suggest 값이 없으면 참으로 본다(값을 안 적은 작은 시험 목록을 그대로 쓰려는 것이다)."""
+    return [m for m in _load_catalog() if m.get("suggest", True)]
+
+
 def _is_excluded_indoor(item: dict) -> bool:
     tname = str(item.get("typeName") or "").strip().upper()
     return any(ex.upper() == tname for ex in _EXCLUDED_INDOOR_TYPE_NAMES)
@@ -304,7 +309,7 @@ def candidates(
 
     if norm_kind == "OUTDOOR_UNIT":
         scope = _series_scope(model, type_text)
-        outdoors = [m for m in catalog if m.get("kind") == "OUTDOOR_UNIT" and m.get("series") in scope]
+        outdoors = [m for m in _suggestable() if m.get("kind") == "OUTDOOR_UNIT" and m.get("series") in scope]
         if cooling_kw is not None and math.isfinite(cooling_kw) and cooling_kw > 0:
             ranked = []
             for m in outdoors:
@@ -332,7 +337,7 @@ def candidates(
     if cooling_kw is None or not math.isfinite(cooling_kw) or cooling_kw <= 0:
         return []
 
-    index = _get_indoor_index(catalog)
+    index = _get_indoor_index(_suggestable())
     matched_tc = _match_indoor_type(type_text, index)
     if matched_tc is not None:
         ranked = []
@@ -365,7 +370,7 @@ def candidates(
 
 def indoor_types() -> list[str]:
     """카탈로그의 실내기 형식 이름. L4가 이 가운데서 고른다."""
-    names = (m.get("typeName") for m in _load_catalog() if m["kind"] == "INDOOR_UNIT" and not _is_excluded_indoor(m))
+    names = (m.get("typeName") for m in _suggestable() if m["kind"] == "INDOOR_UNIT" and not _is_excluded_indoor(m))
     return list(dict.fromkeys(n for n in names if n))
 
 
