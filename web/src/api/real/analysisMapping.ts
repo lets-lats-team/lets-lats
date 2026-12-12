@@ -99,9 +99,11 @@ function toSourceRef(refs: Schemas['SourceRef'][]): SourceRef {
 function toReviewItems(v: View): ReviewItem[] {
   const segments = new Map((v.preview?.elements ?? []).map((e) => [e.elementId, e]));
   const diameterOf = new Map<string, string>();
+  const diameterRequired = new Set<string>();
   for (const it of v.reviewItems) {
     const value = (it.adopted ?? it.original);
     if (it.elementId && value.valueType === 'SEGMENT_DIAMETER') {
+      if (it.shdRequired) diameterRequired.add(`${it.systemKey ?? ''}|${it.elementId}`);
       const pair = [mm(value.gasMm), mm(value.liquidMm)].filter(Boolean).join('/');
       if (pair) diameterOf.set(`${it.systemKey ?? ''}|${it.elementId}`, pair);
     }
@@ -120,6 +122,7 @@ function toReviewItems(v: View): ReviewItem[] {
       from: segment?.fromNodeId ?? '',
       to: segment?.toNodeId ?? '',
       diameterMm: diameterOf.get(`${it.systemKey ?? ''}|${it.elementId ?? ''}`) ?? '',
+      diameterRequired: diameterRequired.has(`${it.systemKey ?? ''}|${it.elementId ?? ''}`),
       planLengthM: original.lengthM ?? 0,
       verticalLengthM: null,
       adoptedLengthM: adopted?.lengthM ?? null,

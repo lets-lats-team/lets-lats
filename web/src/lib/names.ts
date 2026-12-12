@@ -22,6 +22,10 @@ export function elementName(elementId: string | null | undefined, fallback?: str
 /** 검토 행(ReviewItem) · 값 항목(ValueItem)의 화면 이름 */
 export const itemName = (it: { itemId: string; elementId?: string | null }) => elementName(it.elementId, it.itemId);
 
+/** 관경 글자. 값이 비면 SHD 필수 항목은 확인을 요청하고, 그 밖은 LATS가 가져올 때 정한다고 알린다 */
+export const diameterText = (it: { diameterMm: string; diameterRequired?: boolean }) =>
+  it.diameterMm ? `Ø${it.diameterMm}` : it.diameterRequired ? '관경 확인 필요' : 'LATS가 가져올 때 자동 선정';
+
 /** itemId → 화면 이름. 저장 알림처럼 itemId만 있을 때 쓴다 */
 export function nameOfId(a: Analysis, itemId: string): string {
   const it = a.reviewItems.find((i) => i.itemId === itemId) ?? a.valueItems?.find((v) => v.itemId === itemId);
