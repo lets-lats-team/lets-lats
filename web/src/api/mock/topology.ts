@@ -8,6 +8,7 @@ import type { Point, Topology, TopologyFragment, TopologyHints } from '../contra
  * - PIPE-6: 중간이 끊김(DISCONNECTED). 끊긴 두 끝을 서로 잇고 실외기와도 이어야 완성
  * - PIPE-7: 아직 모르는 사유(LOOSE_END) → 화면은 "확인 필요"
  * - PIPE-8: 종류를 모르는 장비(UNKNOWN_UNIT_KIND). 장비 종류를 정하고 실외기와 이어야 완성
+ * - PIPE-9: 장비 없는 배관 조각(실내기 0대, 열린 끝만 있음)
  * - DONE-1: 이미 완성된 계통(holdReason null)
  * 지정(topologyHints)을 받으면 서버처럼 처음부터 다시 맞춰 본다. 좌표가 끝 · 장비와 정확히 같아야 맞는다.
  */
@@ -89,6 +90,17 @@ function base(): TopologyFragment[] {
       pipes: [{ points: [a, u] }, { points: [P(57500, 10000), P(60500, 10000)] }],
       terminals: [{ x: a[0], y: a[1], kind: 'OPEN' }, { x: u[0], y: u[1], kind: 'UNIT' }, { x: OX + 60500, y: OY + 10000, kind: 'INDOOR' }],
       units: [{ x: u[0], y: u[1] - 500, kind: 'UNIT' }, { x: OX + 60900, y: OY + 10000, kind: 'INDOOR' }],
+    });
+  }
+  // 장비 없는 배관 조각
+  {
+    const a = P(30000, 1500);
+    const b = P(36000, 1500);
+    out.push({
+      systemKey: 'PIPE-9', holdReason: 'DISCONNECTED', indoorUnitCount: 0,
+      pipes: [{ points: [a, b] }],
+      terminals: [{ x: a[0], y: a[1], kind: 'OPEN' }, { x: b[0], y: b[1], kind: 'OPEN' }],
+      units: [],
     });
   }
   // 이미 완성된 계통

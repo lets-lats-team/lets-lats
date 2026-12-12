@@ -150,6 +150,24 @@ test.describe('배관 잇기 화면', () => {
     await expect(page.getByRole('button', { name: '적용 · 새 분석 (5)' })).toBeDisabled();
   });
 
+  test('실내기 0대 묶음은 따로 접어 두고, 이어야 할 묶음 수에는 세지 않는다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '휴대폰은 아래 탭 시험에서 본다');
+    await open(page);
+    const aside = page.getByRole('complementary', { name: '못 이은 배관 묶음' });
+    await expect(aside).toContainText('이어야 할 묶음 8개');
+    // 위쪽 목록은 실내기가 있는 묶음 8개뿐이다
+    await expect(aside.locator(':scope > ul .lk-item')).toHaveCount(8);
+    const zero = aside.locator('details.lk-zero');
+    await expect(zero.locator('summary')).toContainText('실내기 연결이 없는 묶음 4개');
+    await expect(zero).not.toHaveAttribute('open', '');
+    await zero.locator('summary').click();
+    await expect(zero).toContainText('실외기 기호가 있는 묶음 3');
+    await expect(zero).toContainText('장비 없는 배관 조각 1');
+    // 펼치면 묶음을 눌러 도면에서 볼 수 있다
+    await zero.getByRole('button', { name: 'PIPE-9 묶음 보기' }).click();
+    await expect(zero.locator('.lk-item.on')).toHaveCount(1);
+  });
+
   test('휴대폰: 목록 · 도면 · 지정을 탭으로 나누고, 묶음을 누르면 도면으로 간다', async ({ page, isMobile }) => {
     test.skip(!isMobile, '휴대폰 화면');
     await open(page);

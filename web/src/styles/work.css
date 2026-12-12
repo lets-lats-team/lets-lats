@@ -389,6 +389,9 @@
 .lk-item { width: 100%; display: grid; gap: 2px; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--t1); cursor: pointer; }
 .lk-item:hover { border-color: var(--brand); }
 .lk-item.on { border-color: var(--brand); background: var(--tint); }
+.lk-zero { display: grid; gap: 8px; }
+.lk-zero > summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--t2); }
+.lk-zero > div { display: grid; gap: 6px; margin-top: 8px; }
 .lk-name { display: flex; justify-content: space-between; gap: 8px; }
 .lk-why { font-size: 12px; color: var(--warn); }
 .lk-hints li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
