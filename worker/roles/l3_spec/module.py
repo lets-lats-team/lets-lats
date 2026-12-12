@@ -1,11 +1,11 @@
 """L3 시방서, 공고문 조건 추출 역할 모듈 (AI 설계 v0.8 11.4 계약 1.2 'L3' 행, 시연 P0).
 
-입력        SPEC(시방서), NOTICE(공고문). 글자층이 있는 PDF만 (그 밖은 UNSUPPORTED_FORMAT). 읽기와 조항 나누기는 둘 다 같다.
+입력        SPEC(시방서), NOTICE(공고문). 글자층이 있는 PDF, HWP 5.0, HWPX. 두 문서 역할에 같은 조항 나누기를 쓴다.
 응답        SPEC_RULES: 표준 키 조건 목록 (item outdoor_unit, indoor_unit, piping, other /
             attribute piping_mode, model, capacity_kw, other). other는 postprocess에서 AI_OUT_OF_DOMAIN 보류.
             프롬프트와 스키마는 l3-v7.
 prepare     문서 하나 → 조항 묶음 작업들. 조항 단위로 chunk_tokens(기본 2,500) 안에 담고, 한 조항이 넘치면 줄 단위로 나눈다.
-            모델에는 [[clause_no]] 줄과 조항 자신의 원문만 보낸다. private에 G2 대조용 원문(하위 조항 포함)과 쪽 정보.
+            모델에는 [[clause_no]] 줄과 조항 자신의 원문만 보낸다. private에 G2 대조용 원문(하위 조항 포함)과 PDF 쪽 정보.
 postprocess 규칙 하나 = Candidate 하나. clause_no 맞추기, 정규화, G2 check_standard_quote, G3 check_standard (checks.py).
             model은 공백과 하이픈을 지운 대문자로 정규화하고 복수 모델이면 중복 제거 후 정렬해 쉼표로 잇는다
             ('='는 목록 중 하나, '!='는 목록에 없음). capacity_kw는 kW 숫자(float)로 환산하고 piping_mode는 코드 대문자.
@@ -24,12 +24,11 @@ from ..contract import (CONTRACT_VERSION, AITask, Candidate, DocumentRef, Eviden
                         RoleInputError, normalize_text, normalize_unit)
 from . import checks
 from .clauses import ClauseDoc, split_clauses
-from .reader import read_spec
+from .reader import EXTENSIONS, read_spec
 
 HERE = Path(__file__).resolve().parent
 HAS_NOTE = "note" in getattr(Candidate, "model_fields", {})   # 계약 1.2 정식 Candidate에는 note가 없다
 PROMPT_VERSION = "l3-v7"
-EXTENSIONS = ("pdf",)           # 계약 1.2 L3 입력: 글자층이 있는 PDF. HWP, HWPX는 시연 뒤
 DEFAULT_CHUNK_TOKENS = 2_500   # 설계서 초기값 2만. Haiku 출력 4096(설계 가정) 안에 들게 2,500
 HEADER = "아래 조항에서 조건을 뽑는다. (묶음 {n}/{total})\n\n"
 
@@ -86,7 +85,7 @@ class L3SpecModule:
 
     def prepare(self, ctx: RoleContext, doc: DocumentRef) -> list[AITask]:
         if doc.extension.lower().lstrip(".") not in EXTENSIONS:
-            raise RoleInputError("UNSUPPORTED_FORMAT", doc.id, f"시연(P0)은 글자층이 있는 PDF만 (받은 확장자 {doc.extension})")
+            raise RoleInputError("UNSUPPORTED_FORMAT", doc.id, f"지원하지 않는 확장자 {doc.extension}")
         spec = read_spec(ctx.document_path(doc.id), doc.id, doc.extension)
         cdoc = split_clauses(spec)
         if not cdoc.clauses:
@@ -116,7 +115,9 @@ class L3SpecModule:
             text = HEADER.format(n=i + 1, total=len(chunks)) + "\n\n".join(t for _, t, _ in chunk)
             pages = {no: cdoc.clauses[no].pages for no in nos}
             first = nos[0]
-            loc = {"clause_no": first, "chunk": i, "page": (pages[first] or [0])[0]}
+            loc = {"clause_no": first, "chunk": i}
+            if kind == "PDF":
+                loc["page"] = (pages[first] or [0])[0]
             tasks.append(AITask(
                 role="L3", target_key=f"spec:{doc.id}:{i}", parts=[Part(kind="text", text=text)],
                 source=Evidence(kind=kind, document_id=doc.id, location=loc), affects_output=True,
@@ -202,8 +203,9 @@ class L3SpecModule:
             elif why := checks.check_standard(r["item"], r["attribute"], r["operator"], r["value"], r["unit"]):
                 code, note = "AI_OUT_OF_DOMAIN", why
             loc = {"clause_no": no or r["clause_no"], "chunk": priv["chunk"]}
-            pg = (priv["pages"].get(no) or priv.get("tree", {}).get(no, {}).get("pages")) if no else None
-            loc["page"] = (pg or [task.source.location.get("page", 0)])[0]
+            if priv["kind"] == "PDF":
+                pg = (priv["pages"].get(no) or priv.get("tree", {}).get(no, {}).get("pages")) if no else None
+                loc["page"] = (pg or [task.source.location.get("page", 0)])[0]
             ev = Evidence(kind=priv["kind"], document_id=task.source.document_id, location=loc, quote=r["quote"])
             extra = {"note": note} if HAS_NOTE else {}   # 정식 계약 Candidate에 note가 없으면 넣지 않는다
             out.append(Candidate(value=value, raw=dict(r), evidence=[ev], hold_code=code, **extra))
