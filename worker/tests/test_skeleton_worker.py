@@ -658,6 +658,102 @@ def test_preview_failure_keeps_candidates_and_analysis_continues(tmp_path, fake_
     assert db.calls[-1][0] == "finish_analysis" and db.candidates["PIPE_B"]["role"] == "REFRIGERANT_PIPE"
 
 
+def mixed_layers(**counts):
+    return [{"name": n, "entityCounts": c, "textSamples": []} for n, c in counts.items()]
+
+
+def legend(role="LEGEND_TABLE", status="SURE", **extra):
+    return {"role": role, "status": status, "reason": "시험", "evidenceSamples": ["글자"], "holdCode": None, **extra}
+
+
+@pytest.mark.parametrize("entities, held", [
+    ({"LINE": 999, "TEXT": 500}, False),                          # 선 999개이고 비율 0.67
+    ({"LINE": 1000, "TEXT": 500}, True),                          # 선 1000개
+    ({"LINE": 600, "LWPOLYLINE": 400}, True),                     # 선 종류를 합쳐서 센다
+    ({"LINE": 400, "TEXT": 100}, True),                           # 비율 0.8, 선 1000개 미만
+    ({"LINE": 99, "TEXT": 1}, False),                             # 비율은 넘지만 선이 100개 미만
+    ({"LINE": 100, "TEXT": 26}, False),                           # 선 100개이지만 비율 0.79
+    ({"LINE": 100, "TEXT": 25}, True),
+    ({"TEXT": 5000}, False),                                      # 선이 없으면 개체가 많아도 아니다
+    ({}, False),                                                  # 개체 0개는 보지 않는다
+])
+def test_legend_candidate_with_many_lines_is_held_as_mixed_layer(entities, held):
+    candidates = {"L": legend()}
+    jobs.hold_mixed_legend_layers("t", mixed_layers(L=entities), candidates)
+    c = candidates["L"]
+    assert (c["status"], c["holdCode"]) == (("HELD", "CAD_MIXED_LAYER") if held else ("SURE", None))
+    assert (c["reason"], c["evidenceSamples"]) == ("시험", ["글자"])
+
+
+def test_mixed_layer_check_looks_only_at_legend_role_and_ignores_layer_name():
+    candidates = {"PIPE": legend(role="REFRIGERANT_PIPE"), "표": legend(), "없음": legend(role="UNKNOWN", status="UNSURE")}
+    layers = mixed_layers(PIPE={"LINE": 5000}, **{"표": {"LINE": 5000}, "없음": {"LINE": 5000}})
+    jobs.hold_mixed_legend_layers("t", layers, candidates)
+    assert [c["holdCode"] for c in candidates.values()] == [None, "CAD_MIXED_LAYER", None]
+
+
+def test_layer_name_match_ignores_case_and_skips_unknown_names():
+    candidates = {"Legend": legend(), "없는 레이어": legend()}
+    jobs.hold_mixed_legend_layers("t", mixed_layers(LEGEND={"LINE": 1000}), candidates)
+    assert [c["status"] for c in candidates.values()] == ["HELD", "SURE"]
+
+
+def test_already_held_legend_candidate_is_left_as_is():
+    candidates = {"L": legend(status="HELD", holdCode="AI_DISAGREE", disagreedRoles=["LEGEND_TABLE", "UNIT_LABEL"])}
+    jobs.hold_mixed_legend_layers("t", mixed_layers(L={"LINE": 1000}), candidates)
+    assert (candidates["L"]["status"], candidates["L"]["holdCode"], candidates["L"]["disagreedRoles"]) == (
+        "HELD", "AI_DISAGREE", ["LEGEND_TABLE", "UNIT_LABEL"])
+
+
+def test_unsure_legend_candidate_with_many_lines_is_held_as_mixed_layer():
+    candidates = {"L": legend(status="UNSURE")}
+    jobs.hold_mixed_legend_layers("t", mixed_layers(L={"LINE": 1000}), candidates)
+    assert (candidates["L"]["status"], candidates["L"]["holdCode"]) == ("HELD", "CAD_MIXED_LAYER")
+
+
+def test_malformed_entity_counts_do_not_stop_the_check_or_change_candidates():
+    candidates = {"A": legend(), "B": legend()}
+    jobs.hold_mixed_legend_layers("t", mixed_layers(A={"LINE": 1000}, B={"LINE": "1000"}), candidates)
+    assert [c["status"] for c in candidates.values()] == ["SURE", "SURE"]
+
+
+@pytest.fixture
+def mixed_dxf(tmp_path):
+    """선 1000개와 글자 하나가 한 레이어에 든 도면"""
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    for i in range(1000):
+        msp.add_line((i, 0), (i, 1), dxfattribs={"layer": "DVM_PIPE"})
+    msp.add_text("RNW0721C2S", dxfattribs={"layer": "DVM_PIPE"})
+    path = tmp_path / "mixed.dxf"
+    doc.saveas(path)
+    return path
+
+
+def test_legend_layer_with_many_lines_is_saved_held_as_mixed_layer(mixed_dxf, fake_model):
+    fake_model.responses = [unit_label(role="LEGEND_TABLE")]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(mixed_dxf))
+    assert db.candidates == saved(role="LEGEND_TABLE", status="HELD", hold="CAD_MIXED_LAYER")
+
+
+def test_mixed_layer_is_held_before_pipe_pre_build(mixed_dxf, fake_model, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(jobs, "drop_unreached_pipe_layers", lambda job_id, doc, candidates, inp: seen.update(
+        {n: c["status"] for n, c in candidates.items()}))
+    fake_model.responses = [unit_label(role="LEGEND_TABLE")]
+    jobs.run_once(FakeDb(analysis=AI_JOB), FakeStorage(mixed_dxf))
+    assert seen == {"DVM_PIPE": "HELD"}
+
+
+def test_two_models_disagreeing_on_a_mixed_layer_stay_ai_disagree(mixed_dxf, two_models):
+    two_models[0].responses, two_models[1].responses = [unit_label(role="LEGEND_TABLE")], [unit_label(role="UNIT_LABEL")]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(mixed_dxf))
+    c = db.candidates["DVM_PIPE"]
+    assert (c["status"], c["holdCode"], c["disagreedRoles"]) == ("HELD", "AI_DISAGREE", ["LEGEND_TABLE", "UNIT_LABEL"])
+
+
 @pytest.fixture
 def two_models(monkeypatch):
     """L1에 확인 모델을 켠 설정. (주 모델, 확인 모델) 가짜 어댑터"""
