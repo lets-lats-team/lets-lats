@@ -15,17 +15,48 @@ def test_catalog_schema_and_model_counts():
     outdoors = [m for m in models if m["kind"] == "OUTDOOR_UNIT"]
     indoors = [m for m in models if m["kind"] == "INDOOR_UNIT"]
 
-    assert len(outdoors) == 246
-    assert len(indoors) == 61
-    assert len(models) == 307
+    assert len(outdoors) == 724
+    assert len(indoors) == 231
+    assert len(models) == 955
+    # 정리본 항목(후보 제안에 쓰는 것)은 그대로 307개다
+    assert sum(m["suggest"] for m in models) == 307
 
-    required = {"model", "kind", "name", "typeCode", "typeName", "coolingKw"}
+    required = {"model", "kind", "name", "typeCode", "typeName", "coolingKw", "suggest", "shdVerified"}
     for item in models:
         assert required.issubset(item.keys())
+        assert isinstance(item["suggest"], bool) and isinstance(item["shdVerified"], bool)
         assert isinstance(item["model"], str) and item["model"]
         assert isinstance(item["coolingKw"], (int, float)) and item["coolingKw"] > 0
     for item in outdoors:
         assert "hp" in item and isinstance(item["hp"], (int, float)) and item["hp"] > 0
+
+
+def _small_catalog(monkeypatch):
+    """suggest가 거짓인 항목이 섞인 작은 카탈로그를 쓴다. suggest 값이 없는 항목(IDU-N)은 참으로 본다."""
+    def odu(model, suggest):
+        return {"model": model, "kind": "OUTDOOR_UNIT", "name": "o", "typeCode": 1, "typeName": "t", "coolingKw": 23.3,
+                "hp": 8, "series": "SUPER 5", "suggest": suggest}
+
+    def idu(model, code, type_name, **extra):
+        return {"model": model, "kind": "INDOOR_UNIT", "name": type_name, "typeCode": code, "typeName": type_name,
+                "coolingKw": 7.2, **extra}
+
+    monkeypatch.setattr(model_match, "_catalog", [odu("ODU-S", True), odu("ODU-H", False),
+                                                  idu("IDU-S", 3, "벽걸이형", suggest=True),
+                                                  idu("IDU-H", 9, "신형 카세트", suggest=False), idu("IDU-N", 5, "스탠드형")])
+    monkeypatch.setattr(model_match, "_indoor_index", None)
+
+
+def test_non_suggest_models_are_found_by_exact_name_only(monkeypatch):
+    _small_catalog(monkeypatch)
+    assert [c["model"] for c in candidates("OUTDOOR_UNIT", None, 23.3)] == ["ODU-S"]
+    assert [c["model"] for c in candidates("OUTDOOR_UNIT", None, None, hp=8)] == ["ODU-S"]
+    assert [c["reason"] for c in candidates("OUTDOOR_UNIT", None, 23.3, model="odu-h")] == ["EXACT_MODEL"]
+    assert [c["reason"] for c in candidates("INDOOR_UNIT", "x", 7.2, model="IDU-H")] == ["EXACT_MODEL"]
+    # 형식 이름을 그대로 적어도, 형식을 못 정해 형식별 후보를 내도 제안에서 빠진다
+    assert [c["model"] for c in candidates("INDOOR_UNIT", "신형 카세트", 7.2)] == [c["model"] for c in candidates("INDOOR_UNIT", None, 7.2)]
+    assert sorted(c["model"] for c in candidates("INDOOR_UNIT", None, 7.2)) == ["IDU-N", "IDU-S"]
+    assert model_match.indoor_types() == ["벽걸이형", "스탠드형"]
 
 
 def test_anchor_candidates_and_4way_precedence():

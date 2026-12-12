@@ -593,6 +593,11 @@ export interface components {
              * @example SUPER 5
              */
             series?: string | null;
+            /**
+             * @description LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 이 모델이 든 SHD 출력은 SHD_MODEL_UNSUPPORTED로 막힌다
+             * @example true
+             */
+            shdVerified: boolean;
         };
         CheckStep: {
             /** @example 경고 0건 */

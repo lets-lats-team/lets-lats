@@ -21,8 +21,8 @@ def _sample_catalog(lats_version: str = "1.9.14.0") -> dict:
         "models": [
             {"model": "RPUW082X9V", "kind": "OUTDOOR_UNIT", "name": "실외기", "series": "MULTI V i (프리미엄)",
              "combination": "RPUW082X9V", "typeCode": 147, "shdUnitId": "MODU_1391", "shdVerified": True},
-            {"model": "RNW072PA2S", "kind": "INDOOR_UNIT", "name": "실내기"},
-            {"model": "RNW100PA2S", "kind": "INDOOR_UNIT", "name": "실내기"},
+            {"model": "RNW072PA2S", "kind": "INDOOR_UNIT", "name": "실내기", "shdVerified": True},
+            {"model": "RNW100PA2S", "kind": "INDOOR_UNIT", "name": "실내기", "shdVerified": True},
         ],
     }
 
@@ -34,11 +34,12 @@ def _single_indoor_snapshot(odu: str = "RPUW082X9V", idu: str = "RNW072PA2S", **
 
 # ---------- 카탈로그 엄격 로더 ----------
 
-def test_load_real_catalog_includes_all_307_models_including_eev_and_boiler():
+def test_load_real_catalog_includes_all_955_models_including_eev_and_boiler():
     cat = export_catalog.load_export_catalog()
     assert cat.lats_version == shd_tree.PROGRAM_VERSION == "1.9.14.0"
-    assert len(cat.keys) == 307
-    assert len(cat.outdoors) == 246
+    assert len(cat.keys) == 955
+    assert len(cat.outdoors) == 724
+    assert len(cat.indoors) == 231
     assert cat.has("RPUW082X9V", "OUTDOOR_UNIT")
     assert cat.has("RNW072PA2S", "INDOOR_UNIT")
     # API Catalog.java와 같게 A17 목록의 EEV KIT와 시스템 보일러도 허용한다
@@ -83,13 +84,37 @@ def test_strict_catalog_loader_rejects_broken_file_without_job_error(tmp_path, b
 
 @pytest.mark.parametrize("field,value", [
     ("series", None), ("series", " "), ("combination", None), ("combination", "A,,B"), ("typeCode", None),
-    ("typeCode", "147"), ("typeCode", True), ("typeCode", 2**31), ("typeCode", -2**31 - 1), ("shdUnitId", None), ("shdUnitId", "DODU_1031"), ("shdVerified", None), ("shdVerified", "true"),
+    ("typeCode", "147"), ("typeCode", True), ("typeCode", 2**31), ("typeCode", -2**31 - 1), ("shdUnitId", None), ("shdUnitId", "XODU_1031"), ("shdUnitId", "DODU_"), ("shdVerified", None), ("shdVerified", "true"),
 ])
 def test_strict_catalog_loader_requires_outdoor_shd_fields(tmp_path, field, value):
     payload = _sample_catalog()
     payload["models"][0].pop(field) if value is None else payload["models"][0].update({field: value})
     with pytest.raises(RuntimeError):
         export_catalog.load_export_catalog(_write_catalog(tmp_path / "models.json", payload))
+
+
+@pytest.mark.parametrize("value", [None, "true", 1])
+def test_strict_catalog_loader_requires_indoor_shd_verified_bool(tmp_path, value):
+    payload = _sample_catalog()
+    payload["models"][1].pop("shdVerified") if value is None else payload["models"][1].update({"shdVerified": value})
+    with pytest.raises(RuntimeError, match="shdVerified"):
+        export_catalog.load_export_catalog(_write_catalog(tmp_path / "models.json", payload))
+
+
+def test_strict_catalog_loader_accepts_dodu_unit_id_unless_verified(tmp_path):
+    payload = _sample_catalog()
+    payload["models"][0].update({"shdUnitId": "DODU_1031", "shdVerified": False})
+    assert export_catalog.load_export_catalog(_write_catalog(tmp_path / "models.json", payload)).outdoors["RPUW082X9V"].unit_id == "DODU_1031"
+    # 확인한 종류의 실외기는 DODU_ ID를 쓸 수 없다(SHD ID 규칙을 확인하기 전이다)
+    payload["models"][0]["shdVerified"] = True
+    with pytest.raises(RuntimeError, match="DODU_"):
+        export_catalog.load_export_catalog(_write_catalog(tmp_path / "verified.json", payload))
+
+
+def test_real_catalog_verified_outdoors_use_modu_ids_and_every_entry_has_shd_verified():
+    raw = json.loads(export_catalog.CATALOG_PATH.read_text(encoding="utf-8"))
+    assert all(isinstance(m["shdVerified"], bool) for m in raw["models"])
+    assert all(m["shdUnitId"].startswith("MODU_") for m in raw["models"] if m["kind"] == "OUTDOOR_UNIT" and m["shdVerified"])
 
 
 def test_strict_catalog_loader_does_not_cache_failures_and_recovers(tmp_path):
@@ -191,6 +216,53 @@ def test_unverified_series_outdoor_raises_shd_model_unsupported(tmp_path):
         jobs.render_export(_single_indoor_snapshot(), target_version="1.9.14.0", catalog=cat)
     assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
     assert "LATS에서 확인하지 않아" in str(exc.value)
+
+
+def test_unverified_indoor_raises_shd_model_unsupported(tmp_path):
+    payload = _sample_catalog()
+    payload["models"][2]["shdVerified"] = False
+    cat = export_catalog.load_export_catalog(_write_catalog(tmp_path / "unverified.json", payload))
+    ok = jobs.render_export(_single_indoor_snapshot(), target_version="1.9.14.0", catalog=cat)
+    assert ok
+    with pytest.raises(jobs.JobError) as exc:
+        jobs.render_export(_single_indoor_snapshot(idu="RNW100PA2S"), target_version="1.9.14.0", catalog=cat)
+    assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
+    assert "LATS에서 확인하지 않아" in str(exc.value)
+
+
+def test_real_catalog_blocks_every_non_suggest_model_but_keeps_existing_ones():
+    raw = json.loads(export_catalog.CATALOG_PATH.read_text(encoding="utf-8"))
+    cat = export_catalog.load_export_catalog()
+    added = [m for m in raw["models"] if not m["suggest"]]
+    assert len(added) == 648
+    for m in added:
+        assert m["shdVerified"] is False, m["model"]
+        verified = cat.indoors[m["model"]] if m["kind"] == "INDOOR_UNIT" else cat.outdoors[m["model"]].verified
+        assert verified is False, m["model"]
+        snapshot = (_single_indoor_snapshot(idu=m["model"]) if m["kind"] == "INDOOR_UNIT"
+                    else _single_indoor_snapshot(odu=m["model"]))
+        with pytest.raises(jobs.JobError) as exc:
+            export_catalog.validate_snapshot_models(snapshot, cat)
+        assert exc.value.code == "SHD_MODEL_UNSUPPORTED", m["model"]
+    # 출력 전체 경로는 종류별 대표 하나로 확인한다
+    for kind, snapshot in (("INDOOR_UNIT", lambda n: _single_indoor_snapshot(idu=n)),
+                           ("OUTDOOR_UNIT", lambda n: _single_indoor_snapshot(odu=n))):
+        name = next(m["model"] for m in added if m["kind"] == kind)
+        with pytest.raises(jobs.JobError) as exc:
+            jobs.render_export(snapshot(name), target_version="1.9.14.0")
+        assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
+    assert jobs.render_export(_single_indoor_snapshot(), target_version="1.9.14.0")
+
+
+@pytest.mark.parametrize("unit_id", ["DODU_1031", "MODU_1031"])
+def test_dodu_outdoor_is_allowed_unverified_and_rejected_when_verified(tmp_path, unit_id):
+    payload = _sample_catalog()
+    payload["models"][0].update({"shdUnitId": unit_id, "shdVerified": False})
+    cat = export_catalog.load_export_catalog(_write_catalog(tmp_path / "models.json", payload))
+    assert cat.has("RPUW082X9V", "OUTDOOR_UNIT")
+    with pytest.raises(jobs.JobError) as exc:
+        jobs.render_export(_single_indoor_snapshot(), target_version="1.9.14.0", catalog=cat)
+    assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
 
 
 @pytest.mark.parametrize("odu,combination,unit_id,type_code", [
