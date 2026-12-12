@@ -155,6 +155,8 @@ export interface CatalogModel {
   model: string; name?: string | null; coolingKw?: number | null; kind?: string | null;
   /** 실외기 시리즈 이름(예: SUPER 5). 실내기는 null */
   series?: string | null;
+  /** LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 SHD 출력이 SHD_MODEL_UNSUPPORTED로 막힌다 */
+  shdVerified: boolean;
 }
 /** 실외기 시리즈를 보일 순서. 여기 없는 시리즈는 뒤에 이름 순으로 붙인다 */
 export const OUTDOOR_SERIES: readonly string[] = ['MULTI V i (프리미엄)', 'SUPER 5', 'MULTI V S', 'GHP', 'GHP HYBRID', 'SUPER IV GEO', 'SUPER II GEO'];

@@ -33,6 +33,7 @@ class ExportCatalog:
     lats_version: str
     keys: frozenset[tuple[str, str]]
     outdoors: dict[str, OutdoorShd]
+    indoors: dict[str, bool]        # 실내기 모델명 → LATS에서 SHD를 열어 확인했는지
 
     def has(self, model: str, kind: str) -> bool:
         return (model, kind) in self.keys
@@ -71,6 +72,7 @@ def load_export_catalog(path: Path | None = None) -> ExportCatalog:
 
     keys: set[tuple[str, str]] = set()
     outdoors: dict[str, OutdoorShd] = {}
+    indoors: dict[str, bool] = {}
     for idx, entry in enumerate(models):
         if not isinstance(entry, dict):
             raise RuntimeError(f"카탈로그 models[{idx}]가 객체가 아님: {target}")
@@ -86,8 +88,12 @@ def load_export_catalog(path: Path | None = None) -> ExportCatalog:
         keys.add(key)
         if kind == "OUTDOOR_UNIT":
             outdoors[model] = _outdoor_shd(entry, f"models[{idx}]", target)
+        elif not isinstance(entry.get("shdVerified"), bool):
+            raise RuntimeError(f"카탈로그 models[{idx}].shdVerified가 올바르지 않음: {target}")
+        else:
+            indoors[model] = entry["shdVerified"]
 
-    catalog = ExportCatalog(lats_version=lats_version, keys=frozenset(keys), outdoors=outdoors)
+    catalog = ExportCatalog(lats_version=lats_version, keys=frozenset(keys), outdoors=outdoors, indoors=indoors)
     _cache[target] = (st.st_mtime_ns, st.st_size, catalog)
     return catalog
 
@@ -101,10 +107,13 @@ def _outdoor_shd(entry: dict, where: str, target: Path) -> OutdoorShd:
         raise RuntimeError(f"카탈로그 {where}.combination이 올바르지 않음: {target}")
     if not isinstance(type_code, int) or isinstance(type_code, bool) or not -2**31 <= type_code < 2**31:
         raise RuntimeError(f"카탈로그 {where}.typeCode가 올바르지 않음: {target}")
-    if not isinstance(unit_id, str) or not re.fullmatch(r"MODU_[0-9]+", unit_id):
+    if not isinstance(unit_id, str) or not re.fullmatch(r"(MODU|DODU)_[0-9]+", unit_id):
         raise RuntimeError(f"카탈로그 {where}.shdUnitId가 올바르지 않음: {target}")
     if not isinstance(verified, bool):
         raise RuntimeError(f"카탈로그 {where}.shdVerified가 올바르지 않음: {target}")
+    if verified and not unit_id.startswith("MODU_"):
+        # DODU_ 실외기의 SHD ID 규칙은 아직 확인하지 않았다. 확인한 종류로 열어 두면 잘못된 ID로 SHD가 만들어진다
+        raise RuntimeError(f"카탈로그 {where}: DODU_ 실외기를 확인한 것으로 표시할 수 없음({unit_id}): {target}")
     return OutdoorShd(series, combination, type_code, unit_id, verified)
 
 
@@ -119,10 +128,12 @@ def _check_model(catalog: ExportCatalog, value: Any, kind: str, path: str) -> No
         raise JobError("SHD_MODEL_UNSUPPORTED",
                        f"{path}: {value}의 종류(typeCode {catalog.outdoors[value].type_code}, {catalog.outdoors[value].series})는 "
                        "아직 LATS에서 확인하지 않아 SHD로 만들 수 없음")
+    if kind == "INDOOR_UNIT" and not catalog.indoors[value]:
+        raise JobError("SHD_MODEL_UNSUPPORTED", f"{path}: 실내기 {value}는 아직 LATS에서 확인하지 않아 SHD로 만들 수 없음")
 
 
 def validate_snapshot_models(snapshot: Any, catalog: ExportCatalog) -> None:
-    """스냅샷의 모든 실외기와 실내기 모델이 카탈로그에 정확히 있고 실외기 종류를 LATS에서 확인했는지 검사한다.
+    """스냅샷의 모든 실외기와 실내기 모델이 카탈로그에 정확히 있고 LATS에서 확인했는지 검사한다.
 
     build_tree보다 먼저 호출해 앞뒤 공백이 붙은 모델명이 strip으로 통과하지 않게 막는다(Catalog.java와 같은 기준).
     """

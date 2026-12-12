@@ -10,25 +10,25 @@ import { buildPlan } from './data';
  * - SEGMENT_DIAMETER: 앞 구간 두 개의 관경(새 배관이라 SHD 필수 아님)
  */
 
-/** 전체 모델 목록(GET /api/catalog/models 초안). 실제는 307개(실외기 246개 · 7개 시리즈, 실내기 61개). 실외기만 series가 있다 */
+/** 전체 모델 목록(GET /api/catalog/models 초안). 실제는 955개(실외기 724개, 실내기 231개). 실외기만 series가 있다 */
 export const MOCK_MODELS: CatalogModel[] = [
-  { model: 'RNW072QT2S', name: '천장형 카세트 4Way', coolingKw: 7.2, kind: 'INDOOR_UNIT' },
-  { model: 'RNW052QT2S', name: '천장형 카세트 4Way', coolingKw: 5.2, kind: 'INDOOR_UNIT' },
-  { model: 'RNW036QT2S', name: '천장형 카세트 4Way', coolingKw: 3.6, kind: 'INDOOR_UNIT' },
-  { model: 'RNW028QT2S', name: '천장형 카세트 4Way', coolingKw: 2.8, kind: 'INDOOR_UNIT' },
-  { model: 'RNW072BE2S', name: '천장형 카세트 1Way', coolingKw: 7.2, kind: 'INDOOR_UNIT' },
-  { model: 'RNW056DR2S', name: '덕트형', coolingKw: 5.6, kind: 'INDOOR_UNIT' },
-  { model: 'RNW036SV2S', name: '벽걸이형', coolingKw: 3.6, kind: 'INDOOR_UNIT' },
-  { model: 'RPUW200X9E', name: 'Multi V 5 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'SUPER 5' },
-  { model: 'RPUW160X9E', name: 'Multi V 5 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT', series: 'SUPER 5' },
-  { model: 'RPUW100X9E', name: 'Multi V 5 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT', series: 'SUPER 5' },
-  { model: 'RPUW200A9P', name: 'MULTI V i 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'MULTI V i (프리미엄)' },
-  { model: 'RPUW120A9P', name: 'MULTI V i 실외기 12HP', coolingKw: 33.6, kind: 'OUTDOOR_UNIT', series: 'MULTI V i (프리미엄)' },
-  { model: 'RPUQ080S9S', name: 'MULTI V S 실외기 8HP', coolingKw: 22.4, kind: 'OUTDOOR_UNIT', series: 'MULTI V S' },
-  { model: 'RPUG200G2S', name: 'GHP 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'GHP' },
-  { model: 'RPUG200H2S', name: 'GHP HYBRID 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'GHP HYBRID' },
-  { model: 'RPUW160G4E', name: 'SUPER IV GEO 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT', series: 'SUPER IV GEO' },
-  { model: 'RPUW100G2E', name: 'SUPER II GEO 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT', series: 'SUPER II GEO' },
+  { model: 'RNW072QT2S', name: '천장형 카세트 4Way', coolingKw: 7.2, kind: 'INDOOR_UNIT', shdVerified: true },
+  { model: 'RNW052QT2S', name: '천장형 카세트 4Way', coolingKw: 5.2, kind: 'INDOOR_UNIT', shdVerified: true },
+  { model: 'RNW036QT2S', name: '천장형 카세트 4Way', coolingKw: 3.6, kind: 'INDOOR_UNIT', shdVerified: true },
+  { model: 'RNW028QT2S', name: '천장형 카세트 4Way', coolingKw: 2.8, kind: 'INDOOR_UNIT', shdVerified: true },
+  { model: 'RNW072BE2S', name: '천장형 카세트 1Way', coolingKw: 7.2, kind: 'INDOOR_UNIT', shdVerified: true },
+  { model: 'RNW056DR2S', name: '덕트형', coolingKw: 5.6, kind: 'INDOOR_UNIT', shdVerified: true },
+  { model: 'RNW036SV2S', name: '벽걸이형', coolingKw: 3.6, kind: 'INDOOR_UNIT', shdVerified: true },
+  { model: 'RPUW200X9E', name: 'Multi V 5 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'SUPER 5', shdVerified: true },
+  { model: 'RPUW160X9E', name: 'Multi V 5 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT', series: 'SUPER 5', shdVerified: true },
+  { model: 'RPUW100X9E', name: 'Multi V 5 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT', series: 'SUPER 5', shdVerified: true },
+  { model: 'RPUW200A9P', name: 'MULTI V i 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'MULTI V i (프리미엄)', shdVerified: true },
+  { model: 'RPUW120A9P', name: 'MULTI V i 실외기 12HP', coolingKw: 33.6, kind: 'OUTDOOR_UNIT', series: 'MULTI V i (프리미엄)', shdVerified: true },
+  { model: 'RPUQ080S9S', name: 'MULTI V S 실외기 8HP', coolingKw: 22.4, kind: 'OUTDOOR_UNIT', series: 'MULTI V S', shdVerified: true },
+  { model: 'RPUG200G2S', name: 'GHP 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'GHP', shdVerified: true },
+  { model: 'RPUG200H2S', name: 'GHP HYBRID 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'GHP HYBRID', shdVerified: true },
+  { model: 'RPUW160G4E', name: 'SUPER IV GEO 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT', series: 'SUPER IV GEO', shdVerified: true },
+  { model: 'RPUW100G2E', name: 'SUPER II GEO 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT', series: 'SUPER II GEO', shdVerified: true },
 ];
 
 /** A동 도면은 계통이 둘이다(계통을 바꿔 보는 시험용). 두 번째 계통은 노드 · 구간 ID가 겹치지 않게 앞에 붙인다 */

@@ -263,6 +263,45 @@ def test_first_analysis_uses_only_selected_pdf_and_preserves_floor_suggestion(dx
     assert db.documents["pipingMode"]["value"] == "REUSE_PIPE"
 
 
+@pytest.mark.parametrize(("role", "suffix"), [("SPEC", ".hwp"), ("NOTICE", ".HWPX")])
+def test_analysis_downloads_selected_hwp_and_keeps_document_result(dxf, tmp_path, monkeypatch, role, suffix):
+    from zipfile import ZipFile
+
+    doc_id = uuid.uuid4()
+    quote = "기존 냉매배관을 재사용한다"
+    source = tmp_path / f"spec{suffix}"
+    with ZipFile(source, "w") as archive:
+        archive.writestr("Contents/section0.xml", f"<section><p><t>1. {quote}</t></p></section>")
+    db = FakeDb(analysis={"id": "a1", "project_id": "p1", "object_key": "drawing.dxf", "ai_enabled": True,
+                          "input_json": {"documentIds": [str(doc_id)]}})
+    db.selected_documents = lambda project, ids: [
+        {"id": doc_id, "role": role, "file_name": source.name, "object_key": source.name, "scope_json": {}},
+    ] if project == "p1" and ids == [doc_id] else []
+    storage = FakeStorage(dxf)
+    downloads = []
+
+    def download(key, path):
+        downloads.append((key, path.name))
+        path.write_bytes(source.read_bytes())
+
+    storage.download_optional = download
+    provider = FakeProvider([{"task": "SPEC_RULES", "rules": [{
+        "clause_no": "1.", "item": "piping", "attribute": "piping_mode", "operator": "=",
+        "value": "REUSE_PIPE", "unit": "", "quote": quote,
+    }]}], name="claude-haiku-5-5")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(Routing, "provider", lambda self, role, name=None: provider)
+    monkeypatch.setattr(jobs, "suggest_inputs", lambda *_: None)
+
+    assert jobs.run_once(db, storage)
+    assert downloads == [(source.name, f"{doc_id}{suffix.lower()}")]
+    assert db.documents["optionalDocFailed"] is False
+    assert db.documents["pipingMode"]["sourceRef"] == {
+        "documentId": doc_id, "kind": "HWP", "location": {"clauseNo": "1.", "section": None},
+    }
+
+
 def test_selected_document_without_consent_stays_off(dxf):
     from uuid import uuid4
 
