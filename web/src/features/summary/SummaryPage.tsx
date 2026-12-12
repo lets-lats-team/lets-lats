@@ -318,7 +318,7 @@ function FocusSheet({ ids, groups, start, a, nodes, projectId, projectName, busy
       {it ? (
         <>
           <div className="focus-map">
-            <CadViewer analysis={a} selected={it.itemId} onSelect={() => undefined} focusKey={fk} compact
+            <CadViewer analysis={a} selected={it.itemId} focusKey={fk} compact
               marks={{ [it.itemId]: group === 'missing' ? 'missing' : 'review' }} />
           </div>
           <FocusItem key={it.itemId + a.reviewVersion} it={it} a={a} nodes={nodes} busy={busy} submit={submit} onNext={next}

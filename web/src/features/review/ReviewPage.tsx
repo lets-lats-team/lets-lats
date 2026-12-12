@@ -17,7 +17,7 @@ import { CadViewer } from './CadViewer';
 import { LinkBanner } from '../link/LinkBanner';
 import { SystemSelect } from './SystemSelect';
 import { currentSystem, shdBlockers } from '../../lib/system';
-import { equipmentModel, itemName, nameOfId } from '../../lib/names';
+import { diameterText, equipmentModel, itemName, nameOfId } from '../../lib/names';
 import { needsFloorHeight, needsLink } from '../../lib/triage';
 
 type Filter = 'ALL' | ReviewStatus;
@@ -148,7 +148,7 @@ export function ReviewPage() {
               <button key={it.itemId} className={`ti ${selectedItemId === it.itemId ? 'sel' : ''}`} onClick={() => { pick(it.itemId, true); if (innerWidth < 980) setMtab('detail'); }}>
                 <span>
                   <b>{itemName(it)}</b> <span style={{ display: 'inline', color: 'var(--t2)' }}>{nodes[it.from]?.label} → {nodes[it.to]?.label}</span>
-                  <span>Ø{it.diameterMm} · {(it.adoptedLengthM ?? it.planLengthM).toFixed(2)} m · {it.lengthType}</span>
+                  <span>{diameterText(it)} · {(it.adoptedLengthM ?? it.planLengthM).toFixed(2)} m · {it.lengthType}</span>
                 </span>
                 <span title={it.status}><i className="dot" style={{ background: DOT[it.status] }} /></span>
               </button>
@@ -250,7 +250,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
       <div className="sec">
         <h3>배관 · 원본 근거</h3>
         <dl className="kv">
-          <dt>관경 (mm)</dt><dd>Ø{it.diameterMm}</dd>
+          <dt>관경 (mm)</dt><dd>{diameterText(it)}</dd>
           {it.elbowCount != null && <><dt>엘보</dt><dd>{it.elbowCount}개{it.riserElbowsEstimated && ' · 판독값에 입상 추정 포함'}</dd></>}
           <dt>원본 핸들</dt><dd>{it.sourceRef.handle}</dd>
           <dt>레이어</dt><dd>{it.sourceRef.layer}</dd>

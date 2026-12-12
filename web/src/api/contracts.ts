@@ -193,7 +193,9 @@ export interface ReviewItem {
   systemId: string;
   from: string; // PlanNode.id
   to: string;
-  diameterMm: string; // 예: '15.88/9.52'
+  diameterMm: string; // 예: '15.88/9.52'. 비어 있을 수 있다
+  /** 그 구간의 관경 항목이 SHD 필수인지(비어 있을 때 확인 요청과 자동 선정을 가른다) */
+  diameterRequired?: boolean;
   /** 원본값(판독) — 절대 덮어쓰지 않음 */
   planLengthM: number;
   verticalLengthM: number | null;

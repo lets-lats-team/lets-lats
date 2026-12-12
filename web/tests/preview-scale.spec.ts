@@ -108,8 +108,11 @@ test('실내기 기호는 화면 크기가 고정이라 345 m 떨어진 계통�
   console.log(`확대 뒤 실내기 사각형 폭 ${after[0]!.width.toFixed(1)}px`);
   expect.soft(Math.abs(after[0]!.width - before[0]!.width), '확대해도 기호 화면 폭은 같아야 함').toBeLessThanOrEqual(1);
 
-  await expect.soft(page.locator('#cad polyline.seg.riser')).toHaveCount(1);
-  await expect.soft(page.locator('#cad text', { hasText: '층 이동' })).toHaveCount(1);
+  // 층 이동 구간은 중간 층을 가로지르는 선 대신 양 끝 표식만 그린다
+  await expect.soft(page.locator('#cad polyline.seg.riser')).toHaveCount(0);
+  await expect.soft(page.locator('#cad polyline.hit[data-id="len-seg-1"]')).toHaveCount(0);
+  await expect.soft(page.locator('#cad .riser-end')).toHaveCount(2);
+  await expect.soft(page.locator('#cad text', { hasText: '층 이동 구간' })).toHaveCount(2);
 
   await page.getByRole('button', { name: '맞춤 보기' }).click();
   const svg = (await page.locator('#cad').boundingBox())!;
@@ -184,4 +187,122 @@ test('도면에서 배관 선을 누르면 그 구간이 선택되고, 구간을
     const frame = await svgBox(page);
     return inside((await page.locator('#cad .ou rect').boundingBox())!, frame) && inside((await page.locator('#cad rect.br').boundingBox())!, frame);
   }, { message: '선택한 구간의 양 끝 장비가 도면 안에 있어야 함', timeout: 5000 }).toBe(true);
+});
+
+const labelH = (page: Page, tag: string) => page.locator('#cad text.lbl', { hasText: tag }).evaluate((e) => e.getBoundingClientRect().height);
+
+test('장비 글자는 맞춤 보기보다 확대하면 커지고 2배에서 멈추며, 기호는 그대로다', async ({ page, isMobile }) => {
+  test.skip(isMobile, '데스크톱 화면');
+  await intercept(page);
+  await page.goto('/#review?p=pr-1');
+  await expect(page.locator('#cad .unit rect.o')).toHaveCount(3);
+  await closeGuide(page);
+  // 글꼴이 늦게 바뀌면 글자 높이가 달라지므로 글꼴을 다 받은 뒤 기준 높이를 잰다
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const h0 = await labelH(page, 'ODU-1');
+  const zoom = async (n: number) => { for (let i = 0; i < n; i++) await page.getByRole('button', { name: '확대' }).click(); };
+  await zoom(3);
+  const h1 = await labelH(page, 'ODU-1');
+  console.log(`글자 높이 맞춤 ${h0.toFixed(1)}px, 3번 확대 ${h1.toFixed(1)}px`);
+  expect.soft(h1 / h0, '확대하면 글자가 커져야 함').toBeGreaterThan(1.2);
+  await zoom(12);
+  const h2 = await labelH(page, 'ODU-1');
+  await zoom(3);
+  const h3 = await labelH(page, 'ODU-1');
+  console.log(`글자 높이 많이 확대 ${h2.toFixed(1)}px, 더 확대 ${h3.toFixed(1)}px`);
+  expect.soft(h2 / h0, '맞춤 보기의 2배를 넘지 않아야 함').toBeLessThanOrEqual(2.05);
+  expect.soft(h2 / h0, '많이 확대하면 2배에 이르러야 함').toBeGreaterThanOrEqual(1.9);
+  expect.soft(Math.abs(h3 - h2), '상한에서는 더 커지지 않아야 함').toBeLessThanOrEqual(1);
+});
+
+test('실내기 글자가 겹치면 둘 다 숨기지 않고 하나만 남긴다', async ({ page, isMobile }) => {
+  test.skip(isMobile, '데스크톱 화면');
+  const close = [
+    el('ou-1', 'OUTDOOR_UNIT', [[0, 0]], { tag: 'ODU-1' }),
+    el('branch-1', 'BRANCH_FITTING', [[0, 345000]]),
+    el('idu-1', 'INDOOR_UNIT', [[-100, 345000]], { tag: 'IDU-1' }),
+    el('idu-2', 'INDOOR_UNIT', [[100, 345000]], { tag: 'IDU-2' }),
+    el('idu-3', 'INDOOR_UNIT', [[0, 352000]], { tag: 'IDU-3' }),
+    ...segs.map(([id, from, to]) => el(id, 'PIPE_SEGMENT', id === 'seg-1' ? [[0, 0], [0, 345000]] : [[0, 345000], [id === 'seg-2' ? -100 : id === 'seg-3' ? 100 : 0, id === 'seg-4' ? 352000 : 345000]], { fromNodeId: from, toNodeId: to })),
+  ];
+  await intercept(page, { analysis: () => ({ ...view, preview: { ...view.preview, elements: close } }) });
+  await page.goto('/#review?p=pr-1');
+  await expect(page.locator('#cad .unit rect.o')).toHaveCount(3);
+  await closeGuide(page);
+  await expect(page.locator('#cad text.lbl', { hasText: 'IDU-3' })).toHaveCount(1);
+  await expect(page.locator('#cad text.lbl', { hasText: /^IDU-[12]$/ }), '가까운 두 실내기 중 하나는 보여야 함').toHaveCount(1);
+});
+
+test('층 이동 구간: 양 끝 표식을 누르면 구간이 선택되고 반대쪽 끝으로 옮긴다', async ({ page, isMobile }) => {
+  test.skip(isMobile, '데스크톱 화면');
+  await intercept(page);
+  await page.goto('/#review?p=pr-1');
+  await expect(page.locator('#cad .unit rect.o')).toHaveCount(3);
+  await closeGuide(page);
+  await expect(page.locator('#cad .riser-link')).toHaveCount(0);
+  // 처음 화면은 실내기 쪽이라 실외기는 화면 밖이다. 분기 쪽 끝 표식(data-end=1)을 누르면 실외기 쪽으로 간다
+  // 처음 화면(실내기 쪽)으로 옮겨진 뒤에 표식 자리를 잰다. 부하가 크면 첫 그림은 맞춤 보기일 수 있다
+  await expect.poll(async () => inside((await page.locator('#cad .ou rect').boundingBox())!, await svgBox(page)),
+    { message: '처음에는 실외기가 화면 밖', timeout: 5000 }).toBe(false);
+  const mark = (await page.locator('#cad .riser-end[data-end="1"] rect').boundingBox())!;
+  await page.mouse.click(mark.x + mark.width / 2, mark.y + mark.height / 2);
+  await expect(page.locator('#cad .riser-link'), '고르면 흐린 연결선').toHaveCount(1);
+  await expect.poll(async () => inside((await page.locator('#cad .ou rect').boundingBox())!, await svgBox(page)),
+    { message: '반대쪽 끝(실외기)이 화면 안으로 와야 함', timeout: 5000 }).toBe(true);
+});
+
+test('관경이 비었고 SHD 필수가 아니면 LATS가 가져올 때 자동 선정이라고 알린다', async ({ page, isMobile }) => {
+  test.skip(isMobile, '데스크톱 화면');
+  // seg-3은 관경 항목이 SHD 필수라서 그대로 확인을 요청한다
+  const dia = { itemId: 'dia-seg-3', elementId: 'seg-3', systemKey: 'SYS-1', kind: 'CAD_VALUE', targetKey: 'seg-3:dia', shdRequired: true, status: 'PENDING', sourceRefs: [], original: { valueType: 'SEGMENT_DIAMETER', gasMm: null, liquidMm: null } };
+  await intercept(page, { analysis: () => ({ ...view, reviewItems: [...view.reviewItems, dia] }) });
+  await page.goto('/#review?p=pr-1');
+  await expect(page.locator('#cad .unit rect.o')).toHaveCount(3);
+  await closeGuide(page);
+  await expect(page.locator('.ti', { hasText: '구간 2' }).first()).toContainText('LATS가 가져올 때 자동 선정');
+  await expect(page.locator('.ti', { hasText: '구간 3' }).first()).toContainText('관경 확인 필요');
+});
+
+test('같은 끝 점을 공유하는 층 이동 구간의 표식은 포개지지 않고 따로 누를 수 있다', async ({ page, isMobile }) => {
+  test.skip(isMobile, '데스크톱 화면');
+  const up = el('seg-5', 'PIPE_SEGMENT', [[0, 345000], [0, 690000]], { fromNodeId: 'branch-1', toNodeId: 'ou-1' });
+  const upItem = { ...view.reviewItems[0], itemId: 'len-seg-5', elementId: 'seg-5', targetKey: 'seg-5' };
+  await intercept(page, { analysis: () => ({ ...view, preview: { ...view.preview, elements: [...view.preview.elements, up] }, reviewItems: [...view.reviewItems, upItem] }) });
+  await page.goto('/#review?p=pr-1');
+  await expect(page.locator('#cad .unit rect.o')).toHaveCount(3);
+  await closeGuide(page);
+  // seg-1의 끝 점(data-end=1)과 seg-5의 첫 점(data-end=0)은 같은 좌표다
+  const a = (await page.locator('#cad .riser-end[data-id="len-seg-1"][data-end="1"] rect').boundingBox())!;
+  const b = (await page.locator('#cad .riser-end[data-id="len-seg-5"][data-end="0"] rect').boundingBox())!;
+  expect(a.y + a.height <= b.y || b.y + b.height <= a.y, '두 표식이 서로 겹치지 않아야 함').toBe(true);
+});
+
+test('누르기가 취소(pointercancel)되면 구간을 고르지 않는다', async ({ page, isMobile }) => {
+  test.skip(isMobile, '데스크톱 화면');
+  await intercept(page);
+  await page.goto('/#review?p=pr-1');
+  await expect(page.locator('#cad .unit rect.o')).toHaveCount(3);
+  await closeGuide(page);
+  const tag = (n: number) => page.locator('#cad text', { hasText: `구간 ${n} ·` });
+  await expect(tag(1)).toHaveCount(1);
+  const hit = (await page.locator('#cad polyline.hit[data-id="len-seg-3"]').boundingBox())!;
+  await page.mouse.move(hit.x + hit.width / 2, hit.y + hit.height / 2);
+  await page.mouse.down();
+  await page.locator('#cad').dispatchEvent('pointercancel', { pointerId: 1, pointerType: 'mouse' });
+  await page.mouse.up();
+  await expect(tag(3)).toHaveCount(0);
+  await expect(tag(1)).toHaveCount(1);
+});
+
+test('층 이동 구간을 목록에서 고르면 양 끝을 잇는 흐린 선이 보인다', async ({ page, isMobile }) => {
+  test.skip(isMobile, '데스크톱 화면');
+  await intercept(page);
+  await page.goto('/#review?p=pr-1');
+  await expect(page.locator('#cad .unit rect.o')).toHaveCount(3);
+  await closeGuide(page);
+  await expect(page.locator('#cad .riser-link')).toHaveCount(0);
+  await page.locator('.ti', { hasText: '구간 2' }).first().click();
+  await expect(page.locator('#cad .riser-link')).toHaveCount(0);
+  await page.locator('.ti', { hasText: '구간 1' }).first().click();
+  await expect(page.locator('#cad .riser-link')).toHaveCount(1);
 });
