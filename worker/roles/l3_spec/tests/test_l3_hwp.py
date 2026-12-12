@@ -9,6 +9,7 @@ import pytest
 
 from worker.roles.contract import DocumentRef, RoleInputError
 from worker.roles.l3_spec import reader
+from worker.roles.l3_spec.clauses import split_clauses
 from worker.roles.l3_spec.module import MODULE
 from worker.roles.l3_spec.reader import Line, SpecText, read_spec
 from worker.roles.testing import FakeContext, run_task
@@ -46,7 +47,42 @@ def test_hwpx_keeps_text_after_inline_element(tmp_path):
     path = _hwpx(tmp_path / "spec.hwpx", {
         "Contents/section0.xml": '<section><p><t>배관 <lineBreak/>재사용</t></p></section>',
     })
-    assert read_spec(path, DOC, "hwpx").lines == [Line("배관 재사용")]
+    assert read_spec(path, DOC, "hwpx").lines == [Line("배관 "), Line("재사용")]
+
+
+def test_hwpx_tab_and_line_break_preserve_clauses(tmp_path):
+    path = _hwpx(tmp_path / "spec.hwpx", {
+        "Contents/section0.xml": (
+            '<section xmlns:hp="urn:test:paragraph"><hp:p><hp:run>'
+            '<hp:t>1.2 냉매배관<hp:tab/>동관 사용<hp:lineBreak/>2.1 실외기</hp:t>'
+            '</hp:run></hp:p></section>'
+        ),
+    })
+
+    spec = read_spec(path, DOC, "hwpx")
+    assert spec.lines == [Line("1.2 냉매배관\t동관 사용"), Line("2.1 실외기")]
+    assert list(split_clauses(spec).clauses) == ["1.2", "2.1"]
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("배관<nbSpace/>설치", "배관 설치"),
+    ("배관<fwSpace/>설치", "배관 설치"),
+    ("배관<hyphen/>시험", "배관-시험"),
+])
+def test_hwpx_preserves_inline_text_controls(tmp_path, text, expected):
+    path = _hwpx(tmp_path / "spec.hwpx", {
+        "Contents/section0.xml": f"<section><p><t>{text}</t></p></section>",
+    })
+    assert read_spec(path, DOC, "hwpx").lines == [Line(expected)]
+
+
+def test_hwpx_keeps_text_in_and_around_unknown_inline_elements(tmp_path):
+    path = _hwpx(tmp_path / "spec.hwpx", {
+        "Contents/section0.xml": (
+            "<section><p><t>배관<markpenBegin>은</markpenBegin>시험<markpenEnd/>한다</t></p></section>"
+        ),
+    })
+    assert read_spec(path, DOC, "hwpx").lines == [Line("배관은시험한다")]
 
 
 @pytest.mark.parametrize(("entries", "code"), [
