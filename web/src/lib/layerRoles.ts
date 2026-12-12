@@ -16,6 +16,7 @@ export const HOLD_LABEL: Record<string, string> = {
   AI_OUT_OF_DOMAIN: '역할에 맞는 개체가 없음',
   AI_DISAGREE: '두 AI의 답이 다름',
   AI_NO_RESPONSE: 'AI 하나가 답하지 못함',
+  CAD_NO_INDOOR_LINK: '실내기와 이어진 선이 없음',
 };
 /** 보류 코드 글자. 모르는 코드(새로 생긴 값)나 없음은 "확인 필요" */
 export const holdText = (code: string | null | undefined) => (code && HOLD_LABEL[code]) || '확인 필요';

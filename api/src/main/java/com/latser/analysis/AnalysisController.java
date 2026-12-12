@@ -251,8 +251,9 @@ class AnalysisController {
         return Arrays.stream(LayerRole.values()).filter(r -> r.name().equals(value)).findFirst();
     }
 
-    /** L1 후보에 붙는 보류 코드(G2, G3, G5). 그 밖의 값은 계약에 없어 null로 낸다. Set.of는 null 조회에서 예외를 던지므로 null을 먼저 거른다 */
-    private static final Set<String> HOLD_CODES = Set.of("AI_NO_EVIDENCE", "AI_OUT_OF_DOMAIN", "AI_DISAGREE", "AI_NO_RESPONSE");
+    /** L1 후보에 붙는 보류 코드(G2, G3, G5)와 워커가 미리 구성해 보고 붙이는 CAD_NO_INDOOR_LINK. 그 밖의 값은 계약에 없어 null로 낸다. Set.of는 null 조회에서 예외를 던지므로 null을 먼저 거른다 */
+    private static final Set<String> HOLD_CODES = Set.of("AI_NO_EVIDENCE", "AI_OUT_OF_DOMAIN", "AI_DISAGREE", "AI_NO_RESPONSE",
+            "CAD_NO_INDOOR_LINK");
 
     private static AiCandidateStatus status(JsonNode node) {
         String value = text(node);

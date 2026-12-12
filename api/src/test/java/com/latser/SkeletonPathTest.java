@@ -151,8 +151,10 @@ class SkeletonPathTest {
                        (?, 'ZZ_X1', '{"LINE": 1}', '[]', '{"role": "DRAIN_PIPE", "evidenceSamples": [], "status": "HELD",
                          "holdCode": "AI_DISAGREE", "disagreedRoles": ["DRAIN_PIPE", "REFRIGERANT_PIPE", "오타", 3]}'),
                        (?, 'ZZ_X2', '{"LINE": 1}', '[]', '{"role": "DRAIN_PIPE", "evidenceSamples": [], "status": "HELD",
-                         "holdCode": "AI_NO_RESPONSE"}')""",
-                aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid);
+                         "holdCode": "AI_NO_RESPONSE"}'),
+                       (?, 'ZZ_X3', '{"LINE": 1}', '[]', '{"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "status": "HELD",
+                         "holdCode": "CAD_NO_INDOOR_LINK"}')""",
+                aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid);
         mvc.perform(get("/api/analyses/" + analysisId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.layers[0].aiCandidate.role").value("UNIT_LABEL"))
@@ -204,7 +206,11 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.layers[10].aiCandidate.disagreedRoles[1]").value("REFRIGERANT_PIPE"))
                 .andExpect(jsonPath("$.layers[11].aiCandidate.role").value("UNKNOWN"))
                 .andExpect(jsonPath("$.layers[11].aiCandidate.holdCode").value("AI_NO_RESPONSE"))
-                .andExpect(jsonPath("$.layers[11].aiCandidate.disagreedRoles").value(nullValue()));
+                .andExpect(jsonPath("$.layers[11].aiCandidate.disagreedRoles").value(nullValue()))
+                // 워커가 선이 실내기와 이어지지 않아 보류한 냉매 배관 후보도 역할은 UNKNOWN이고 코드는 그대로 나간다
+                .andExpect(jsonPath("$.layers[12].name").value("ZZ_X3"))
+                .andExpect(jsonPath("$.layers[12].aiCandidate.role").value("UNKNOWN"))
+                .andExpect(jsonPath("$.layers[12].aiCandidate.holdCode").value("CAD_NO_INDOOR_LINK"));
 
         // 워커가 층 수 후보를 남긴 분석(D-060). sourceRefId와 공사 방식 제안은 아직 없다
         jdbc.update("""
