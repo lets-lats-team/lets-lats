@@ -86,8 +86,9 @@ def download_documents(storage, selected, plans, result, folder, checkpoint, ana
         if ROLE_BY_DOCUMENT[role] not in plans:
             result["optionalDocFailed"] = True
             continue
-        extension = ".xlsx" if role == "BOQ" else ".pdf"
-        if Path(row["file_name"]).suffix.lower() != extension or not row["object_key"]:
+        extension = Path(row["file_name"]).suffix.lower()
+        allowed = (".xlsx",) if role == "BOQ" else (".pdf", ".hwp", ".hwpx")
+        if extension not in allowed or not row["object_key"]:
             result["optionalDocFailed"] = True
             log.warning("analysis %s document %s %s 형식 또는 저장 경로 오류", analysis_id, doc_id, role)
             continue

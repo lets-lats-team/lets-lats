@@ -9,6 +9,7 @@ dependencies = [
     "boto3>=1.44.15",
     "ezdxf>=1.4.5",
     "jsonschema>=4.26.0",
+    "olefile>=0.47",
     "openai>=3.60.0",
     "openpyxl>=3.1.5,<4",
     "psycopg[binary]>=3.3.9",

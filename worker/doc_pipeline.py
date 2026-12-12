@@ -97,6 +97,8 @@ def _source_ref(evidence: Evidence) -> dict:
         location = {"sheet": loc["sheet"], "cell": loc["cell"]}
     elif evidence.kind == "PDF":
         location = {"page": int(loc["page"]), "clauseNo": loc.get("clause_no"), "area": loc.get("area")}
+    elif evidence.kind == "HWP":
+        location = {"clauseNo": loc.get("clause_no"), "section": loc.get("section")}
     else:
         raise ValueError(f"문서 대조에서 지원하지 않는 근거 종류: {evidence.kind}")
     return {"documentId": evidence.document_id, "kind": evidence.kind, "location": location}
