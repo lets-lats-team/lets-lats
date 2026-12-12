@@ -7,6 +7,7 @@ pair_key로 짝지어 value를 비교한다(G5). G4와 저장은 여기서 하�
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections import Counter
 from typing import Protocol
@@ -17,6 +18,35 @@ from worker.roles.contract import (HOLD_PRIORITY, AIResult, AITask, CallMeta, Do
                                    normalize_text)
 
 log = logging.getLogger(__name__)
+REQUEST_ID = re.compile(r"req_[A-Za-z0-9]{1,96}")     # 두 공급사의 요청 ID 형식. 입력 글자가 우연히 맞기 어렵게 접두사까지 요구한다
+ERROR_TYPES = {"invalid_request_error", "authentication_error", "permission_error", "not_found_error", "request_too_large",
+               "rate_limit_error", "api_error", "overloaded_error", "billing_error", "timeout_error", "server_error",
+               "insufficient_quota", "conflict_error", "service_unavailable_error"}
+# 공급사 문서에 적힌 지출 한도 초과 표시. Anthropic은 오류 문구의 시작, OpenAI는 오류 코드다
+SPEND_LIMIT_PREFIXES = ("You have reached your specified API usage limits",
+                        "You have reached your specified workspace API usage limits")
+SPEND_LIMIT_CODES = {"organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded"}
+
+
+def _status_detail(e: Exception) -> str:
+    """상태 코드, 요청 ID, 오류 종류. 정수 코드와 정해진 형식과 목록에 든 값만 남기고 나머지는 남기지 않는다"""
+    try:
+        code = getattr(e, "status_code", None)
+        out = f" {code}" if isinstance(code, int) and not isinstance(code, bool) else ""
+        if getattr(e, "response", None) is None:
+            return out
+        rid, kind = getattr(e, "request_id", None), getattr(e, "type", None)
+        rid = "없음" if rid is None else rid if isinstance(rid, str) and REQUEST_ID.fullmatch(rid) else "형식 밖"
+        kind = kind if isinstance(kind, str) and kind in ERROR_TYPES else "알 수 없음"
+        try:      # 원인 확인이 깨져도 앞에서 얻은 상태 코드와 요청 ID, 오류 종류는 남긴다
+            msg, api_code = getattr(e, "api_message", None), getattr(e, "code", None)
+            spent = (code == 400 and kind == "invalid_request_error" and isinstance(msg, str) and msg.startswith(SPEND_LIMIT_PREFIXES)
+                     or isinstance(api_code, str) and api_code in SPEND_LIMIT_CODES)     # 문구와 코드 자체는 남기지 않고 고정 문구만 남긴다
+        except Exception:  # noqa: BLE001
+            spent = False
+        return f"{out} 요청ID={rid} 오류종류={kind}{' 원인=지출한도초과' if spent else ''}"
+    except Exception:  # noqa: BLE001 - 로그 때문에 호출 결과가 바뀌면 안 된다
+        return ""
 
 
 class Provider(Protocol):
@@ -34,8 +64,8 @@ def _call(module: RoleModule, task: AITask, provider: Provider, is_primary: bool
         try:
             response = provider.complete(module.system_prompt, module.schema, task.parts)
         except Exception as e:  # 시간 초과와 공급사 오류의 재시도는 게이트웨이(M2A) 몫이다. 여기서는 이 작업만 무응답으로 둔다
-            # 공급사 오류 메시지에 입력한 도면 글자가 되풀이될 수 있어 예외 종류와 상태 코드만 남긴다
-            log.warning("%s %s 호출 실패 %s %s", task.role, task.target_key, type(e).__name__, getattr(e, "status_code", ""))
+            # 공급사 오류 메시지와 응답 본문에 입력한 도면 글자가 되풀이될 수 있어 예외 종류, 상태 코드, 형식을 검사한 요청 ID와 오류 종류만 남긴다
+            log.warning("%s %s 호출 실패 %s%s", task.role, task.target_key, type(e).__name__, _status_detail(e))
             failed = True
         usage = getattr(provider, "usage", None) or {}   # 실제 어댑터가 남긴 응답 ID와 토큰. 가짜 어댑터는 없다
         calls.append(CallMeta(model=provider.name, is_primary=is_primary, response_id=usage.get("responseId"),

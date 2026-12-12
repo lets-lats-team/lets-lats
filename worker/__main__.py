@@ -5,15 +5,27 @@ import time
 from pathlib import Path
 
 from .export.catalog import load_export_catalog
+from .gateway.routing import key_problems
 from .jobs import Db, Storage, run_once
 
 # DB 폴링이 성공할 때만 갱신한다. healthcheck는 변환 한도 300초와 AI 상한 480초를 더한 것보다 조금 긴 840초 안에 갱신됐는지 본다
 ALIVE = Path("/tmp/worker.alive")
 
 
-def main() -> None:
+def setup_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # SDK 디버그 환경 변수와 HTTP 클라이언트 INFO 로그는 요청 본문과 응답 상태 문구를 남긴다. SDK를 먼저 불러왔어도 수준이 같도록 직접 정한다
+    os.environ.pop("ANTHROPIC_LOG", None)
+    os.environ.pop("OPENAI_LOG", None)
+    for name, level in (("httpx2", logging.WARNING), ("anthropic", logging.INFO), ("openai", logging.INFO)):
+        logging.getLogger(name).setLevel(level)
+
+
+def main() -> None:
+    setup_logging()
     log = logging.getLogger("worker")
+    for name, kind in key_problems():      # 키가 깨져 있어도 AI를 쓰지 않는 분석과 출력은 돌아야 하므로 멈추지 않는다
+        log.error("%s 값 형식 문제(%s)로 AI 호출이 실패합니다", name, kind)
     try:
         load_export_catalog()       # 카탈로그가 깨졌으면 요청을 선점하기 전에 멈춘다
     except Exception:

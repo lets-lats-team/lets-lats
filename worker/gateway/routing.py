@@ -21,6 +21,20 @@ CONFIG = Path(__file__).resolve().parents[1] / "config" / "ai_routing.json"
 ADAPTERS = {"luna": (LunaProvider, "OPENAI_API_KEY"), "haiku": (HaikuProvider, "ANTHROPIC_API_KEY")}
 
 
+def key_problems() -> list[tuple[str, str]]:
+    """AI 키 환경 변수 중 호출을 깨뜨리는 값을 (변수 이름, 문제 종류)로 낸다. 키는 읽기만 하고 남기지 않는다."""
+    problems = []
+    for name in dict.fromkeys(var for _, var in ADAPTERS.values()):
+        value = os.environ.get(name, "")
+        if not value.isprintable():
+            problems.append((name, "제어 문자"))
+        elif any(c.isspace() for c in value):
+            problems.append((name, "공백"))
+        elif not value.isascii():
+            problems.append((name, "ASCII 밖 글자"))
+    return problems
+
+
 class Routing:
     def __init__(self, config: dict | None = None):
         self.config = config or json.loads(CONFIG.read_text(encoding="utf-8"))
