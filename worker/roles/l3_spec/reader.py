@@ -34,6 +34,7 @@ HWP_SECTION = re.compile(r"Section([0-9]+)")
 HWPTAG_PARA_TEXT = 67
 HWP_TEXT_CONTROLS = {9: "\t", 10: "\n", 13: "\n", 24: "-", 30: " ", 31: " "}
 HWPX_SECTION = re.compile(r"Contents/section([0-9]+)\.xml")
+HWPX_TEXT_CONTROLS = {"tab": "\t", "lineBreak": "\n", "nbSpace": " ", "fwSpace": " ", "hyphen": "-"}
 EXTENSIONS = ("pdf", "hwp", "hwpx")
 
 
@@ -175,11 +176,19 @@ def _hwpx_paragraphs(root: ElementTree.Element) -> Iterator[str]:
             paragraph = []
             paragraphs.append(paragraph)
         elif tag == "t" and paragraph is not None:
-            paragraph.extend(element.itertext())
+            if element.text:
+                paragraph.append(element.text)
+            for child in element:
+                if replacement := HWPX_TEXT_CONTROLS.get(_local_name(child.tag)):
+                    paragraph.append(replacement)
+                else:
+                    paragraph.extend(child.itertext())
+                if child.tail:
+                    paragraph.append(child.tail)
             continue
         stack.extend((child, paragraph) for child in reversed(element))
     for paragraph in paragraphs:
-        yield "".join(paragraph)
+        yield from "".join(paragraph).split("\n")
 
 
 def _read_hwpx(path: Path, doc_id: UUID) -> Iterator[str]:
