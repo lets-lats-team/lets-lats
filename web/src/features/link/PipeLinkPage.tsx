@@ -41,6 +41,8 @@ export function PipeLinkPage() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const [mtab, setMtab] = useState<'list' | 'draw' | 'hints'>('draw');
+  /** 실내기 연결이 없는 묶음 접힘. 도면에서 그 묶음을 고르면 연다 */
+  const [zeroOpen, setZeroOpen] = useState(false);
 
   // 이전에 적용한 지정(A04 input.topologyHints)부터 시작한다. 분석은 매번 처음부터 하므로 전부 다시 보낸다
   const applied = a?.input.topologyHints ?? null;
@@ -48,6 +50,7 @@ export function PipeLinkPage() {
     setHints({ links: [...(applied?.links ?? [])], units: [...(applied?.units ?? [])] });
     setPick(null);
     setUnitPicks([]);
+    setZeroOpen(false);
   }, [a?.analysisId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -98,7 +101,13 @@ export function PipeLinkPage() {
   const frags = t.fragments;
   const list = frags.map((fr, f) => ({ fr, f }));
   const open = list.filter(({ fr }) => fr.holdReason !== null && fr.indoorUnitCount > 0).sort((x, y) => y.fr.indoorUnitCount - x.fr.indoorUnitCount);
-  const outdoorOnly = list.filter(({ fr }) => fr.holdReason !== null && fr.indoorUnitCount === 0);
+  const zero = list.filter(({ fr }) => fr.holdReason !== null && fr.indoorUnitCount === 0);
+  const hasKind = (fr: TopologyFragment, kind: string) => fr.units.some((x) => x.kind === kind) || fr.terminals.some((x) => x.kind === kind);
+  const zeroGroups: [string, typeof zero][] = [
+    ['실외기 기호가 있는 묶음', zero.filter(({ fr }) => hasKind(fr, 'OUTDOOR'))],
+    ['종류 모르는 장비가 있는 묶음', zero.filter(({ fr }) => !hasKind(fr, 'OUTDOOR') && hasKind(fr, 'UNIT'))],
+    ['장비 없는 배관 조각', zero.filter(({ fr }) => !hasKind(fr, 'OUTDOOR') && !hasKind(fr, 'UNIT'))],
+  ];
   const done = list.filter(({ fr }) => fr.holdReason === null);
   const sum = linkSummary(t);
   const changed = JSON.stringify(hints) !== JSON.stringify({ links: applied?.links ?? [], units: applied?.units ?? [] });
@@ -164,6 +173,7 @@ export function PipeLinkPage() {
     setUnitPicks([]);
   };
   const focusOn = (f: number) => { setFocus({ f, key: Date.now() }); setMtab('draw'); };
+  const focusDrawing = (f: number) => { setFocus({ f, key: Date.now() }); if (frags[f]?.holdReason !== null && frags[f]?.indoorUnitCount === 0) setZeroOpen(true); };
 
   const submit = async () => {
     const p = project.data;
@@ -214,14 +224,21 @@ export function PipeLinkPage() {
 
       <div className="lk" data-m={mtab}>
         <aside className="lk-list card" aria-label="못 이은 배관 묶음">
-          <b className="lk-h">못 이은 배관 <span className="num">{open.length}</span>묶음 <span className="mut12">실내기 많은 순</span></b>
+          <b className="lk-h">이어야 할 묶음 <span className="num">{open.length}</span>개 <span className="mut12">실내기 많은 순</span></b>
           <ul>
             {open.map(({ fr, f }) => <FragmentItem key={f} fr={fr} on={focus?.f === f} used={used} onClick={() => focusOn(f)} />)}
           </ul>
-          {outdoorOnly.length > 0 && <>
-            <b className="lk-h">실외기만 있는 묶음 <span className="num">{outdoorOnly.length}</span></b>
-            <ul>{outdoorOnly.map(({ fr, f }) => <FragmentItem key={f} fr={fr} on={focus?.f === f} used={used} onClick={() => focusOn(f)} />)}</ul>
-          </>}
+          {zero.length > 0 && (
+            <details className="lk-zero" open={zeroOpen} onToggle={(e) => setZeroOpen(e.currentTarget.open)}>
+              <summary>실내기 연결이 없는 묶음 {zero.length}개</summary>
+              {zeroGroups.filter(([, g]) => g.length > 0).map(([name, g]) => (
+                <div key={name}>
+                  <b className="lk-h">{name} <span className="num">{g.length}</span></b>
+                  <ul>{g.map(({ fr, f }) => <FragmentItem key={f} fr={fr} on={focus?.f === f} used={used} onClick={() => focusOn(f)} />)}</ul>
+                </div>
+              ))}
+            </details>
+          )}
           {done.length > 0 && <p className="mut12">완성된 계통 {new Set(done.map(({ fr }) => fr.systemKey)).size}개는 도면에 흐리게 보입니다.</p>}
         </aside>
 
@@ -241,7 +258,7 @@ export function PipeLinkPage() {
                 <button type="button" className="btn b-ghost sm" onClick={() => { setPick(null); setUnitPicks([]); }}>취소 (Esc)</button>
               </>}
           </div>
-          <TopologyViewer topology={t} hints={hints} used={used} pick={pick} picks={unitPicks} focus={focus} onPick={onPick} onSelectFragment={(f) => setFocus({ f, key: Date.now() })} />
+          <TopologyViewer topology={t} hints={hints} used={used} pick={pick} picks={unitPicks} focus={focus} onPick={onPick} onSelectFragment={focusDrawing} />
         </div>
 
         <aside className="lk-hints card" aria-label="지정한 목록">
