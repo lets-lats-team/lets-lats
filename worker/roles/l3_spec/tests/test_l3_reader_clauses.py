@@ -45,17 +45,32 @@ def test_read_pdf_pages_and_image_pages(tmp_path):
     assert [(x.text, x.page) for x in s.lines if x.text] == [("1. Scope", 1), ("body line", 1), ("2. Pipe", 3)]
 
 
+def test_read_pdf_with_leading_line_feed(tmp_path):
+    path = _pdf(tmp_path, [["1. Example"]])
+    path.write_bytes(b"\n" + path.read_bytes())
+    assert read_spec(path, DOC, "pdf").lines == [Line("1. Example", 1)]
+
+
+@pytest.mark.parametrize("extension", ["hwp", "hwpx"])
+def test_hwp_extensions_reject_pdf_signature(tmp_path, extension):
+    with pytest.raises(RoleInputError) as caught:
+        read_spec(_pdf(tmp_path, [["1. Example"]]), DOC, extension)
+    assert caught.value.code == "PARSE_FAILED"
+
+
 def test_read_errors(tmp_path):
     with pytest.raises(RoleInputError) as e:
         read_spec(_pdf(tmp_path, [["- 1 -"]]), DOC, "pdf")
     assert e.value.code == "EMPTY" and e.value.document_id == DOC
     with pytest.raises(RoleInputError) as e:
-        read_spec(tmp_path / "x.docx", DOC, "docx")
+        read_spec(tmp_path / "x.doc", DOC, "doc")
     assert e.value.code == "UNSUPPORTED_FORMAT"
-    for ext in ("hwp", "hwpx"):                                            # 시연은 텍스트 PDF만
+    for ext in ("hwp", "hwpx"):
+        path = tmp_path / f"spec.{ext}"
+        path.write_bytes(b"unknown file")
         with pytest.raises(RoleInputError) as e:
-            read_spec(tmp_path / f"spec.{ext}", DOC, ext)
-        assert e.value.code == "UNSUPPORTED_FORMAT"
+            read_spec(path, DOC, ext)
+        assert e.value.code == "PARSE_FAILED"
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"not a pdf")
     with pytest.raises(RoleInputError) as e:

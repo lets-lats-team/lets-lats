@@ -433,3 +433,17 @@ def test_capacity_lines_keep_capacity_in_key_and_original(tmp_path):
     assert (six["verdict"], six["status"], six["unitKeys"]) == ("MATCH", "PENDING", ["I1", "I2"])
     assert six["original"]["capacityKw"] == 6.0 and six["original"]["model"] is None
     assert items["compare:boq:unknown"]["status"] == "HELD"          # 마력 행
+
+
+@pytest.mark.parametrize(("location", "section"), [
+    ({"clause_no": "1.", "chunk": 0}, None),
+    ({"clause_no": "1.", "section": "설치", "chunk": 0}, "설치"),
+])
+def test_hwp_source_ref_uses_clause_and_section(location, section):
+    from worker.doc_pipeline import _source_ref
+
+    document_id = uuid4()
+    evidence = Evidence(kind="HWP", document_id=document_id, location=location)
+    assert _source_ref(evidence) == {
+        "documentId": document_id, "kind": "HWP", "location": {"clauseNo": "1.", "section": section},
+    }

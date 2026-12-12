@@ -1,4 +1,4 @@
-"""L3 시연(P0) 모듈 시험: 계약 1.2 표준 키, G2(D-021), 텍스트 PDF만. 모델, 네트워크 없음. 원문은 모두 합성 문장이다.
+"""L3 시연(P0) 모듈 시험: 계약 1.2 표준 키, G2(D-021), 문서 읽기. 모델, 네트워크 없음. 원문은 모두 합성 문장이다.
 
 기준: AI 설계 v0.8 11.4 '계약 1.2' L3 행. item은 outdoor_unit, indoor_unit, piping,
 attribute는 piping_mode(4종 코드), model(공백과 하이픈 지운 대문자), capacity_kw(kW 숫자로 환산). 표준 키 밖은 보류.
@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 
@@ -18,9 +19,9 @@ from l3_minipdf import write_pdf  # noqa: E402  (pymupdf 없이 시험용 PDF)
 
 from worker.roles import registry  # noqa: E402
 from worker.roles.contract import AITask, DocumentRef, Evidence, Part, RoleInputError, RoleLimits  # noqa: E402
+from worker.roles.l3_spec import checks, module, reader  # noqa: E402
 from worker.roles.l3_spec.clauses import split_clauses  # noqa: E402
 from worker.roles.l3_spec.reader import Line, SpecText  # noqa: E402
-from worker.roles.l3_spec import checks  # noqa: E402
 from worker.roles.l3_spec.module import MODULE  # noqa: E402
 from worker.roles.testing import FakeContext, run_task  # noqa: E402
 
@@ -255,17 +256,28 @@ def _check_module(ctx, docs, handled=True):
             _check_tasks(MODULE.prepare(ctx, doc), ctx, doc)
 
 
-def test_prepare_pdf_only(tmp_path):
+def test_prepare_shares_reader_extensions():
+    assert module.EXTENSIONS is reader.EXTENSIONS
+
+
+def test_prepare_pdf_evidence(tmp_path):
     f = _pdf(tmp_path)
     ctx = FakeContext(paths={DOC: f}, role_limits=RoleLimits())
     doc = DocumentRef(id=DOC, role="SPEC", file_name=f.name, extension="pdf", revision_label=None)
     tasks = MODULE.prepare(ctx, doc)
     assert tasks and tasks[0].source.kind == "PDF" and {"page", "clause_no", "chunk"} <= set(tasks[0].source.location)
     _check_tasks(tasks, ctx, doc)
-    hwp = DocumentRef(id=DOC, role="SPEC", file_name="spec.hwp", extension="hwp", revision_label=None)
-    with pytest.raises(RoleInputError) as e:
-        MODULE.prepare(FakeContext(paths={DOC: f}), hwp)
-    assert e.value.code == "UNSUPPORTED_FORMAT"
+
+
+@pytest.mark.parametrize("extension", ["hwp", "hwpx"])
+def test_prepare_hwp_extensions(tmp_path, extension):
+    path = tmp_path / f"spec.{extension}"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("Contents/section0.xml", "<section><p><t>1. 시험 조항</t></p></section>")
+    doc = DocumentRef(id=DOC, role="SPEC", file_name=path.name, extension=extension)
+    task, = MODULE.prepare(FakeContext(paths={DOC: path}), doc)
+    assert task.source.kind == "HWP"
+    assert "시험 조항" in task.parts[0].text
 
 
 def test_conformance_p0(tmp_path):
@@ -553,11 +565,13 @@ def test_prepare_errors(tmp_path):
     with pytest.raises(RoleInputError) as e:
         MODULE.prepare(ctx, doc)
     assert e.value.code == "EMPTY"
-    for ext in ("hwp", "hwpx"):
-        hwp = DocumentRef(id=DOC, role="SPEC", file_name=f"spec.{ext}", extension=ext, revision_label=None)
+    for ext, code in (("hwp", "PARSE_FAILED"), ("hwpx", "PARSE_FAILED"), ("doc", "UNSUPPORTED_FORMAT")):
+        path = tmp_path / f"spec.{ext}"
+        path.write_bytes(b"unknown file")
+        doc = DocumentRef(id=DOC, role="SPEC", file_name=path.name, extension=ext)
         with pytest.raises(RoleInputError) as e:
-            MODULE.prepare(ctx, hwp)
-        assert e.value.code == "UNSUPPORTED_FORMAT"
+            MODULE.prepare(FakeContext(paths={DOC: path}), doc)
+        assert e.value.code == code
 
 
 def test_module_conformance(tmp_path):
