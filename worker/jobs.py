@@ -143,6 +143,34 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
     return out
 
 
+def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict) -> None:
+    """냉매 배관 후보 레이어 가운데 선이 실내기와 하나도 이어지지 않는 레이어를 보류 후보로 바꾼다.
+    후보 역할 그대로 계통을 한 번 미리 구성해 본다. 이미 보류인 후보는 사람이 가려야 해서 건드리고 싶지 않으므로
+    보류 후보를 뺀 구성에서 실내기에 닿는 냉매 배관 레이어가 하나도 없으면 도면을 읽은 결과를 믿을 수 없다고 보고 바꾸지 않는다.
+    바꿀 때는 보류 후보를 뺀 구성과 넣은 구성 어디에서도 닿지 않은 레이어만 고른다. 미리 구성이 실패해도 후보는 그대로 둔다"""
+    def reached(skip_held: bool) -> set:
+        started = time.perf_counter()
+        roles = {n: c["role"] for n, c in candidates.items() if not (skip_held and c["status"] == "HELD")}
+        found = set(cad_graph.build(doc, roles, inp)["indoorPipeLayers"])
+        log.info("analysis %s 냉매 배관 미리 구성(보류 후보 %s) %.1f ms", job_id, "제외" if skip_held else "포함",
+                 (time.perf_counter() - started) * 1000)
+        return found
+
+    try:
+        strict = reached(True)
+        full = reached(False) if any(c["status"] == "HELD" for c in candidates.values()) else strict
+    except Exception:  # noqa: BLE001 - 후보 정리는 선택 기능이라 실패해도 분석은 계속한다
+        log.warning("analysis %s 냉매 배관 미리 구성 실패, 후보 그대로 진행", job_id, exc_info=True)
+        return
+    pipes = {n for n, c in candidates.items() if c["role"] == "REFRIGERANT_PIPE"}
+    changed = sorted(n for n in pipes if candidates[n]["status"] != "HELD" and n.casefold() not in full | strict) \
+        if any(n.casefold() in strict for n in pipes) else []
+    for name in changed:
+        candidates[name].update(status="HELD", holdCode="CAD_NO_INDOOR_LINK",
+                                reason="AI 후보는 냉매 배관이지만 이 레이어의 선은 실내기와 하나도 이어지지 않습니다")
+    log.info("analysis %s 보류로 바꾼 냉매 배관 레이어 %s", job_id, changed)
+
+
 def suggest_types(job: dict, texts: list[str], module, routing, budget=None) -> dict:
     """L4: 도면의 실내기 형식 글자 → (카탈로그 형식 이름들, 두 모델이 같은지). 답이 다르면 둘 다 낸다(D-078).
     모델 하나로 돌렸으면 같은지는 None이다. 실패해도 분석은 계속한다."""
@@ -269,6 +297,8 @@ def handle_analysis(db, storage, job: dict) -> None:
                 budget = (plan or next(iter(doc_plans.values())))[1].budget()
             if roles is None and plan:
                 candidates = suggest_layer_roles(job, layers, *plan, budget=budget)
+                if candidates:
+                    drop_unreached_pipe_layers(job["id"], doc, candidates, inp)
             if roles is not None:
                 try:
                     options = {"budget": budget} if budget is not None else {}

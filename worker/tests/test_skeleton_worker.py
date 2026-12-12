@@ -519,6 +519,106 @@ def test_unstorable_characters_in_ai_answer_are_dropped(dxf, fake_model):
     assert (c["reason"], c["evidenceSamples"]) == ("시험 이유", ["RNW0721C2S"])
 
 
+def reach_dxf(tmp_path, second_pipe_reaches=False, lower_entity_layer=False):
+    """실외기 OD에서 실내기 ID까지 PIPE_A가 이어지고 PIPE_B는 떨어진 선이다(second_pipe_reaches면 실내기 둘에 모두 닿는다)"""
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4
+    doc.appids.new("DVM")
+    doc.blocks.new("UNITB").add_circle((0, 0), 50)
+    msp = doc.modelspace()
+    for kind, layer, at in (("OUTDOOR", "OD", (0, 0)), ("INDOOR", "ID", (1000, 0)), ("INDOOR", "ID", (0, 1000))):
+        ref = msp.add_blockref("UNITB", at, dxfattribs={"layer": layer})
+        ref.set_xdata("DVM", [(1000, "OBJECT_TYPE"), (1000, kind)])
+    msp.add_lwpolyline([(0, 0), (1000, 0)], dxfattribs={"layer": "PIPE_A"})
+    far = [(0, 0), (0, 1000)] if second_pipe_reaches else [(5000, 5000), (6000, 5000)]
+    doc.layers.add("PIPE_B")
+    msp.add_lwpolyline(far, dxfattribs={"layer": "pipe_b" if lower_entity_layer else "PIPE_B"})
+    for layer in ("OD", "ID", "PIPE_A", "PIPE_B"):
+        msp.add_text(f"{layer}-글자", dxfattribs={"layer": layer})
+    path = tmp_path / "reach.dxf"
+    doc.saveas(path)
+    return path
+
+
+def reach_answer(**roles):
+    return {"task": "LAYER_ROLE", "layers": [{"name": n, "role": r, "evidence": [f"{n}-글자"], "sure": True, "reason": "시험"}
+                                             for n, r in ({"OD": "UNIT_LABEL", "ID": "UNIT_LABEL", "PIPE_A": "REFRIGERANT_PIPE",
+                                                          "PIPE_B": "REFRIGERANT_PIPE"} | roles).items()]}
+
+
+UNREACHED = "AI 후보는 냉매 배관이지만 이 레이어의 선은 실내기와 하나도 이어지지 않습니다"
+
+
+def test_refrigerant_layer_not_reaching_indoor_unit_is_held(tmp_path, fake_model):
+    fake_model.responses = [reach_answer()]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(reach_dxf(tmp_path)))
+    a, b = db.candidates["PIPE_A"], db.candidates["PIPE_B"]
+    assert (a["role"], a["status"], a["reason"]) == ("REFRIGERANT_PIPE", "SURE", "시험")
+    assert (b["role"], b["status"], b["holdCode"], b["reason"], b["evidenceSamples"]) == (
+        "REFRIGERANT_PIPE", "HELD", "CAD_NO_INDOOR_LINK", UNREACHED, ["PIPE_B-글자"])
+    assert a["holdCode"] is None
+    assert db.candidates["OD"]["role"] == "UNIT_LABEL"
+
+
+def test_refrigerant_layers_reaching_indoor_units_stay(tmp_path, fake_model):
+    fake_model.responses = [reach_answer()]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(reach_dxf(tmp_path, second_pipe_reaches=True)))
+    assert {n: db.candidates[n]["role"] for n in ("PIPE_A", "PIPE_B")} == {"PIPE_A": "REFRIGERANT_PIPE", "PIPE_B": "REFRIGERANT_PIPE"}
+
+
+def test_layer_name_case_difference_between_table_and_lines_does_not_hold_a_reached_layer(tmp_path, fake_model):
+    fake_model.responses = [reach_answer()]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(reach_dxf(tmp_path, second_pipe_reaches=True, lower_entity_layer=True)))
+    assert db.candidates["PIPE_B"]["status"] == "SURE"
+
+
+def test_held_indoor_layer_candidate_does_not_decide_which_pipe_layers_are_reached(tmp_path, fake_model):
+    answer = reach_answer()
+    answer["layers"][1]["evidence"] = ["없는 글자"]               # 실내기 레이어 후보가 보류
+    fake_model.responses = [answer]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(reach_dxf(tmp_path)))
+    assert db.candidates["ID"]["status"] == "HELD"
+    assert (db.candidates["PIPE_A"]["status"], db.candidates["PIPE_B"]["status"]) == ("SURE", "SURE")
+
+
+def test_layer_reached_only_without_the_held_candidate_is_not_held(monkeypatch):
+    # 보류 후보를 넣었을 때만 닿지 않게 된 배관은 보류 대상이 아니다
+    monkeypatch.setattr(jobs.cad_graph, "build", lambda doc, roles, inp: {"indoorPipeLayers": [] if "ID" in roles else ["pipe_a"]})
+    candidates = {"PIPE_A": {"role": "REFRIGERANT_PIPE", "status": "SURE"}, "PIPE_B": {"role": "REFRIGERANT_PIPE", "status": "SURE"},
+                  "ID": {"role": "UNIT_LABEL", "status": "HELD"}}
+    jobs.drop_unreached_pipe_layers("t", None, candidates, {})
+    assert (candidates["PIPE_A"]["status"], candidates["PIPE_B"]["status"]) == ("SURE", "HELD")
+
+
+def test_no_change_when_no_refrigerant_layer_reaches_indoor_unit(tmp_path, fake_model):
+    fake_model.responses = [reach_answer(PIPE_A="UNKNOWN")]      # 닿는 냉매 배관 레이어가 없으면 도면을 읽은 결과를 믿지 않는다
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(reach_dxf(tmp_path)))
+    assert (db.candidates["PIPE_B"]["role"], db.candidates["PIPE_B"]["reason"]) == ("REFRIGERANT_PIPE", "시험")
+
+
+def test_held_refrigerant_candidate_is_left_for_the_user(tmp_path, fake_model):
+    answer = reach_answer()
+    answer["layers"][3]["evidence"] = ["없는 글자"]               # 근거가 샘플에 없어 보류
+    fake_model.responses = [answer]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(reach_dxf(tmp_path)))
+    b = db.candidates["PIPE_B"]
+    assert (b["role"], b["status"], b["holdCode"]) == ("REFRIGERANT_PIPE", "HELD", "AI_NO_EVIDENCE")
+
+
+def test_preview_failure_keeps_candidates_and_analysis_continues(tmp_path, fake_model, monkeypatch):
+    monkeypatch.setattr(jobs.cad_graph, "build", lambda *a, **k: 1 / 0)
+    fake_model.responses = [reach_answer()]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(reach_dxf(tmp_path)))
+    assert db.calls[-1][0] == "finish_analysis" and db.candidates["PIPE_B"]["role"] == "REFRIGERANT_PIPE"
+
+
 @pytest.fixture
 def two_models(monkeypatch):
     """L1에 확인 모델을 켠 설정. (주 모델, 확인 모델) 가짜 어댑터"""
