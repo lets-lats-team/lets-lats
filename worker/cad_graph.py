@@ -38,6 +38,7 @@ LENGTH_TEXT = re.compile(r"^\d+\.\d+$")
 SYMBOL = re.compile(r"^[A-Z]$")
 DIAMETER = re.compile(r"^(?:ø|Ø|⌀|%%[cC])\s*(\d+(?:\.\d+)?)$")
 NUMBER = re.compile(r"^\d+(?:\.\d+)?$")
+FORM_NAME = re.compile(r"[124][\s_-]*WAY", re.I)          # 모델이 아닌 실내기 형식 이름
 # DVM CAD 장비 표기 블록 속성: 모델(용량 자리가 `.`), 용량 코드, 이름, 번호. 관경 기호 블록: 액관 기호, 가스관 기호
 MARK_MODEL, MARK_CAP, MARK_NAME, MARK_NO = "MNAME", "CAP", "INAME", "NO"
 TAG_LIQUID, TAG_GAS = "L", "G"
@@ -366,8 +367,11 @@ class _Reader:
                 node.clues.add("INDOOR")
             if "LATS_ODUTEMPERATURE" in xdata:
                 node.clues.add("OUTDOOR")
-            if "MODEL" in xdata:
-                attribs.setdefault(MARK_MODEL, xdata["MODEL"])
+            # 표기 이름이 1WAY 같은 형식 글자면 LATS에 저장된 모델이 먼저다
+            lats_model = str(xdata.get("MODEL", "")).strip()       # 확장 데이터 값은 숫자로 올 수도 있다
+            if "MODEL" in xdata and (MARK_MODEL not in attribs
+                                     or not _model(attribs) and _model({MARK_MODEL: lats_model})):
+                attribs[MARK_MODEL] = lats_model
         explicit_mark = any(k in xdata for k in ("OUTDOOR_HANDLE", "INDOOR_HANDLE"))
         node.form_indoor = role == "UNIT_LABEL" and not explicit_mark and geo.indoor_form(layer, insert.dxf.name)
         if explicit_mark and node.attribs and "OBJECT_TYPE" not in xdata:
@@ -476,7 +480,62 @@ def _model(attribs: dict) -> str | None:
     name, cap = attribs.get(MARK_MODEL, ""), attribs.get(MARK_CAP, "")
     if name.count(".") == 1 and cap.isdigit():
         return name.replace(".", cap)
-    return name if name and "." not in name else None
+    return name if "." not in name and _model_like(name) else None
+
+
+def _model_like(name: str) -> bool:
+    """숫자가 없거나 1WAY 같은 형식 이름만이면 모델이 아니다 (LATS 실외기, 실내기 모델은 모두 숫자를 품는다)"""
+    return bool(name) and any(c.isdigit() for c in name) and not FORM_NAME.fullmatch(name.strip())
+
+
+def _mark_key(text: str) -> str:
+    return re.sub(r"[\s\-_]", "", text).casefold()
+
+
+def _model_key(text: str) -> str:
+    # 모델은 밑줄, 하이픈도 글자로 본다 (기호 정규화와 다르다)
+    return re.sub(r"\s", "", text).upper()
+
+
+def _schedule_marks(rows: list) -> dict:
+    """장비일람표 기호 → {종류: 모델}. 기호의 모든 행이 같은 종류, 같은 모델이고 모델이 있을 때만 싣는다"""
+    grouped = defaultdict(list)
+    for row in rows:
+        if row.mark and _mark_key(row.mark):
+            grouped[_mark_key(row.mark)].append(row)
+    model_kinds = defaultdict(set)                 # 같은 모델이 다른 종류 행에도 있으면 종류 단서가 둘이 된다
+    for row in rows:
+        if row.model:
+            model_kinds[_model_key(row.model)].add(row.kind)
+    table = {"OUTDOOR": {}, "INDOOR": {}}
+    for key, group in grouped.items():
+        kinds = {row.kind for row in group}
+        models = {_model_key(row.model or "") for row in group}
+        if (len(kinds) == 1 and kinds <= {"OUTDOOR_UNIT", "INDOOR_UNIT"} and len(models) == 1 and "" not in models
+                and _model_like(group[0].model.strip()) and model_kinds[next(iter(models))] == kinds):
+            table[next(iter(kinds)).removesuffix("_UNIT")][key] = group[0].model.strip()
+    return table
+
+
+def _resolve_mark_models(marks: dict, nodes: list, rows: list) -> None:
+    """도면 표기에 모델이 없으면 CAP+MNAME, CAP이 없을 때만 MNAME과 INAME 순으로 일람표 기호를 찾아 `model`을 채운다.
+    CAP이 있는데 결합 기호가 없으면 태그로 넘어가지 않는다 (용량이 다른 모델이 붙는다)"""
+    table = _schedule_marks(rows)
+    for i, mark in list(marks.items()):
+        if mark.get("model") or _model(mark):
+            continue
+        cap, name = mark.get(MARK_CAP, ""), mark.get(MARK_MODEL, "")
+        # 이름이 "-"처럼 구분자뿐이면 용량만으로 찾는 셈이라 쓰지 않는다
+        keys = [_mark_key(k) for k in ([cap + name if _mark_key(name) else ""] if cap else [name, mark.get(MARK_NAME, "")])
+                if _mark_key(k)]
+        kinds = {nodes[i].hint} if nodes[i].hint else nodes[i].clues & {"OUTDOOR", "INDOOR"}
+        if len(kinds) > 1:
+            continue
+        for key in keys:
+            found = [table[k][key] for k in (kinds or table) if key in table[k]]      # 기호는 한 종류 표에만 들어간다
+            if found:
+                marks[i] = {**mark, "model": found[0]}
+                break
 
 
 class _Graph:
@@ -1198,6 +1257,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
     radius = 500 / mm_per_unit
     unmatched_units = _unit_hints(g, hints.get("units"), radius, mm_per_unit)
     marks = _unit_marks(reader, scale, labels)
+    _resolve_mark_models(marks, reader.nodes, rows)
     for i, mark in marks.items():
         model = _model(mark)
         if model:
@@ -1379,7 +1439,7 @@ def _unit_marks(reader, scale, labels=()):
     limit, tie = MARK_MM / (scale * 1000), TIE_MM / (scale * 1000)
     marks = [n for n in nodes if n.kind == "MARK"]
     for label in labels:
-        if label.kind == "MODEL" and label.model and label.role != "LEGEND_TABLE":
+        if label.kind == "MODEL" and _model_like(label.model or "") and label.role != "LEGEND_TABLE":
             marks.append(Node(label.handle, label.group, label.layer, label.role, (label.x, label.y),
                               {}, {"model": label.model}))
 

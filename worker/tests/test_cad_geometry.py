@@ -1565,3 +1565,142 @@ def test_form_named_block_pointed_by_owner_id_stays_outdoor():
     line(msp, (0, 0), (1000, 0))
     st = cg.build(doc, ROLES, {})["stats"]
     assert (st["outdoorUnits"], st["indoorUnits"], st["unknownUnits"]) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("attribs, expected", [
+    ({"MNAME": "OAC"}, None), ({"MNAME": "1WAY"}, None), ({"MNAME": "2-WAY"}, None), ({"MNAME": "4_way"}, None),
+    ({"MNAME": "1 - WAY"}, None), ({"MNAME": " 1WAY "}, None),
+    ({"MNAME": "1W"}, "1W"), ({"MNAME": "4W"}, "4W"), ({"MNAME": "360CST"}, "360CST"), ({"MNAME": "040"}, "040"),
+    ({"MNAME": "AM072BN4DBH1"}, "AM072BN4DBH1"), ({"MNAME": "AM.BN4DBH1", "CAP": "072"}, "AM072BN4DBH1"),
+    ({"MNAME": "1WAY", "model": "AM040BN1PBH1"}, "AM040BN1PBH1"),
+])
+def test_model_rejects_form_names_only(attribs, expected):
+    assert cg._model(attribs) == expected
+
+
+def _resolve(attribs, rows, clues=(), hint=None):
+    node = cg.Node("h", "", "ID", "UNIT_LABEL", (0, 0), {}, attribs, clues=set(clues), hint=hint)
+    marks = {0: attribs}
+    cg._resolve_mark_models(marks, [node], rows)
+    return marks[0].get("model")
+
+
+def _row(kind, mark, model):
+    return ScheduleRow(kind, mark, model, None, None, None)
+
+
+IDU = "INDOOR_UNIT"
+ODU = "OUTDOOR_UNIT"
+
+
+def test_schedule_mark_matches_cap_and_name_then_tag():
+    rows = [_row(IDU, "040 1WAY", "AM040BN1PBH1"), _row(IDU, "IC-1", "AM072BN4DBH1")]
+    assert _resolve({"CAP": "040", "MNAME": "1WAY"}, rows) == "AM040BN1PBH1"
+    assert _resolve({"CAP": "040", "MNAME": "1WAY", "INAME": "IC-1"}, rows) == "AM040BN1PBH1"
+    assert _resolve({"CAP": "040", "MNAME": "2WAY", "INAME": "ic_1"}, rows) is None    # CAP이 있으면 태그로 넘어가지 않는다
+    assert _resolve({"MNAME": "2WAY", "INAME": "ic_1"}, rows) == "AM072BN4DBH1"
+    assert _resolve({"INAME": "IC-1"}, rows) == "AM072BN4DBH1"
+
+
+def test_schedule_mark_has_no_partial_fallback():
+    rows = [_row(IDU, "1WAY", "AM040BN1PBH1"), _row(IDU, "040", "AM040BN1PBH1")]
+    assert _resolve({"CAP": "040", "MNAME": "1WAY"}, rows) is None          # MNAME 단독으로 넘어가지 않는다
+    assert _resolve({"CAP": "040", "MNAME": ""}, rows) is None              # CAP 단독도 찾지 않는다
+    assert _resolve({"CAP": "040", "MNAME": "-"}, rows) is None             # 구분자뿐인 이름도 CAP 단독과 같다
+    assert _resolve({"MNAME": "1WAY"}, rows) == "AM040BN1PBH1"
+
+
+@pytest.mark.parametrize("rows", [
+    [_row(IDU, "A-1", "M1"), _row(IDU, "A-1", "M2")],
+    [_row(IDU, "A-1", "M1"), _row(IDU, "A-1", None)],
+    [_row(IDU, "A-1", "M1"), _row(ODU, "A-1", "M1")],
+    [_row(None, "A-1", "M1")],
+    [_row(IDU, "A-1", "AM040BN1PBH1"), _row(IDU, "A-1", "AM040_BN1PBH1")],     # 모델은 밑줄도 글자로 본다
+    [_row(IDU, "A-1", "M1"), _row(ODU, "B-1", "M1")],                         # 같은 모델이 다른 종류 행에도 있다
+    [_row(IDU, "A-1", "1WAY")],                                               # 일람표 모델 칸의 형식 이름
+])
+def test_ambiguous_schedule_mark_gives_no_model(rows):
+    assert _resolve({"INAME": "A-1"}, rows) is None
+
+
+def test_schedule_mark_respects_node_kind_clue():
+    rows = [_row(ODU, "A-1", "ODU1"), _row(IDU, "B-1", "IDU1"), _row(ODU, "C-1", "ODU2"), _row(IDU, "C-1", "IDU2")]
+    assert _resolve({"INAME": "A-1"}, rows, {"INDOOR"}) is None             # 실내기 단서가 있으면 실외기 표를 안 본다
+    assert _resolve({"INAME": "A-1"}, rows, {"OUTDOOR"}) == "ODU1"
+    assert _resolve({"INAME": "A-1"}, rows) == "ODU1"                       # 단서가 없고 한쪽 표에만 있다
+    assert _resolve({"INAME": "A-1"}, rows, {"OUTDOOR"}, hint="INDOOR") is None     # 담당자가 지정한 종류가 단서보다 먼저다
+    assert _resolve({"INAME": "B-1"}, rows, {"OUTDOOR"}, hint="INDOOR") == "IDU1"
+    assert _resolve({"INAME": "C-1"}, rows) is None                         # 종류가 섞인 기호는 어느 표에도 없다
+    assert _resolve({"INAME": "C-1"}, rows, {"INDOOR"}) is None
+    assert _resolve({"INAME": "A-1"}, rows, {"OUTDOOR", "INDOOR"}) is None
+
+
+def test_schedule_mark_keeps_existing_model():
+    rows = [_row(IDU, "A-1", "OTHER1")]
+    assert _resolve({"INAME": "A-1", "model": "OWN"}, rows) == "OWN"
+    assert _resolve({"INAME": "A-1", "MNAME": "AM072BN4DBH1"}, rows) is None      # 이미 모델 형식이라 건드리지 않는다
+
+
+def test_build_replaces_form_name_with_schedule_model(monkeypatch):
+    doc = blank()
+    msp = doc.modelspace()
+    idu = unit(msp, (0, 0))
+    for tag, text in (("CAP", "040"), ("MNAME", "1WAY")):
+        idu.add_attrib(tag, text)
+    unit(msp, (5000, 0), "OUTDOOR")
+    monkeypatch.setattr(cg.cad_text, "equipment_schedule", lambda _: [_row(IDU, "040 1WAY", "AM040BN1PBH1")])
+    result = cg.build(doc, ROLES, {}, collect_units=True)
+    models = {u["kind"]: u["model"] for u in result["comparisonUnits"]}
+    assert models["INDOOR_UNIT"] == "AM040BN1PBH1"
+
+
+def test_build_without_pipe_layers_still_collects_units():
+    doc = blank()
+    msp = doc.modelspace()
+    unit(msp, (0, 0), "OUTDOOR")
+    idu = unit(msp, (3000, 0), MODEL="AM072BN4DBH1")
+    idu.add_attrib("MNAME", "OAC")
+    result = cg.build(doc, {k: v for k, v in ROLES.items() if v != "REFRIGERANT_PIPE"}, {}, collect_units=True)
+    assert sorted(u["kind"] for u in result["comparisonUnits"]) == ["INDOOR_UNIT", "OUTDOOR_UNIT"]
+    # 표기 이름이 모델이 아니면 LATS에 저장된 모델을 쓴다
+    assert {u["kind"]: u["model"] for u in result["comparisonUnits"]}["INDOOR_UNIT"] == "AM072BN4DBH1"
+
+
+def test_lats_model_replaces_form_name_but_not_with_non_model(monkeypatch):
+    doc = blank()
+    msp = doc.modelspace()
+    unit(msp, (0, 0), "OUTDOOR")
+    good = unit(msp, (3000, 0), MODEL="AM072BN4DBH1")
+    good.add_attrib("MNAME", "1 - WAY")
+    bad = unit(msp, (6000, 0), MODEL="OAC")       # 모델이 아닌 LATS 값은 일람표 기호를 지우지 않는다
+    for tag, text in (("CAP", "040"), ("MNAME", "1WAY")):
+        bad.add_attrib(tag, text)
+    monkeypatch.setattr(cg.cad_text, "equipment_schedule", lambda _: [_row(IDU, "040 1WAY", "AM040BN1PBH1")])
+    result = cg.build(doc, ROLES, {}, collect_units=True)
+    models = sorted(u["model"] or "" for u in result["comparisonUnits"] if u["kind"] == "INDOOR_UNIT")
+    assert models == ["AM040BN1PBH1", "AM072BN4DBH1"]
+
+
+def test_free_text_form_name_is_not_a_unit_model(monkeypatch):
+    doc = blank()
+    msp = doc.modelspace()
+    unit(msp, (0, 0), "OUTDOOR")
+    unit(msp, (3000, 0))
+    msp.add_text("1WAY", dxfattribs={"layer": "ID", "height": 200}).set_placement((3300, 300))
+    monkeypatch.setattr(cg.cad_text, "equipment_schedule", lambda _: [_row(IDU, "IC-1", "1WAY")])
+    result = cg.build(doc, ROLES, {}, collect_units=True)
+    assert all(u["model"] != "1WAY" for u in result["comparisonUnits"])
+
+
+# 숫자로 온 값은 글자로 바꿔 모델 형식으로 보고, 공백 낀 형식 이름은 일람표 기호를 지우지 않는다
+@pytest.mark.parametrize("lats, expected", [(123, "123"), (" 1WAY ", "AM040BN1PBH1")])
+def test_lats_model_value_is_text_and_form_name_keeps_schedule_mark(monkeypatch, lats, expected):
+    doc = blank()
+    msp = doc.modelspace()
+    unit(msp, (0, 0), "OUTDOOR")
+    idu = unit(msp, (3000, 0), MODEL=lats)
+    for tag, text in (("CAP", "040"), ("MNAME", "1WAY")):
+        idu.add_attrib(tag, text)
+    monkeypatch.setattr(cg.cad_text, "equipment_schedule", lambda _: [_row(IDU, "040 1WAY", "AM040BN1PBH1")])
+    result = cg.build(doc, ROLES, {}, collect_units=True)
+    assert {u["kind"]: u["model"] for u in result["comparisonUnits"]}["INDOOR_UNIT"] == expected
