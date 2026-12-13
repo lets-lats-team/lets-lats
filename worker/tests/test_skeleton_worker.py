@@ -1,5 +1,6 @@
 """MS 골격 워커: S2 레이어 요약, 고정 계통 출력, 작업 한 건 처리의 성공과 실패 (개발 계획 v1.0 PR 6B)."""
 import hashlib
+import shutil
 import uuid
 from pathlib import Path
 
@@ -469,6 +470,81 @@ def test_dwg_conversion_timeout_uses_conversion_code(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", slow)
     with pytest.raises(jobs.JobError, match="DWG_CONVERSION_FAILED"):
         to_dxf(src, tmp_path)
+
+
+def capture_dwg2dxf_format(monkeypatch, src, tmp_path):
+    """변환기를 실패하는 가짜로 바꿔 `--as` 뒤의 값을 돌려준다"""
+    import subprocess
+    argv = []
+
+    def fake_run(cmd, **kwargs):
+        argv.extend(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "변환 실패")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(jobs.JobError, match="DWG_CONVERSION_FAILED"):
+        to_dxf(src, tmp_path)
+    return argv[argv.index("--as") + 1]
+
+
+@pytest.mark.parametrize("header, expected", [
+    (b"AC1012", "r2000"), (b"AC1014", "r2000"), (b"AC1015", "r2000"),
+    (b"AC1009", "r2018"), (b"AC1018", "r2018"), (b"AC1021", "r2018"), (b"AC1024", "r2018"),
+    (b"AC1027", "r2018"), (b"AC1032", "r2018"),
+    (b"", "r2018"), (b"AC1", "r2018"), (b"\x00\x01garbage", "r2018"),
+])
+def test_dwg_output_format_follows_source_header(tmp_path, monkeypatch, header, expected):
+    """LibreDWG가 모형 공간 개체를 빠뜨리는 R13, R14, 2000 원본만 r2000으로 쓰고 나머지는 r2018이다"""
+    src = tmp_path / "input.dwg"
+    src.write_bytes(header + b"\x00" * 20 if len(header) == 6 else header)
+    assert capture_dwg2dxf_format(monkeypatch, src, tmp_path) == expected
+
+
+def test_dwg_header_read_failure_still_calls_converter_with_r2018(tmp_path, monkeypatch):
+    """머리글을 못 읽어도(디렉터리라 열기 실패) 변환기는 r2018로 부르고, 실패는 변환 실패 코드로 끝난다"""
+    src = tmp_path / "input.dwg"
+    src.mkdir()
+    assert capture_dwg2dxf_format(monkeypatch, src, tmp_path) == "r2018"
+
+
+@pytest.mark.skipif(not (shutil.which("dxf2dwg") and shutil.which("dwg2dxf")), reason="LibreDWG 변환기가 없음")
+def test_r2000_dwg_keeps_modelspace_entities_through_conversion(tmp_path):
+    """실제 변환기: 2000 형식 DWG를 r2018로 쓰면 개체가 0개가 되던 증상이 r2000 출력으로 사라진다"""
+    import subprocess
+    doc = ezdxf.new("R2000")
+    doc.layers.add("PIPE")
+    msp = doc.modelspace()
+    for i in range(5):
+        msp.add_line((i, 0), (i, 1), dxfattribs={"layer": "PIPE"})
+    msp.add_text("EHP", dxfattribs={"layer": "PIPE"})
+    src_dxf, dwg, work = tmp_path / "src.dxf", tmp_path / "src.dwg", tmp_path / "work"
+    work.mkdir()
+    doc.saveas(src_dxf)
+    subprocess.run(["dxf2dwg", "--as", "r2000", "-y", "-o", str(dwg), str(src_dxf)], check=True, capture_output=True)
+    assert dwg.read_bytes()[:6] == b"AC1015"
+    layers = by_name(layer_summary(read_dxf(to_dxf(dwg, work))))
+    assert layers["PIPE"]["entityCounts"] == {"LINE": 5, "TEXT": 1}
+
+
+@pytest.fixture
+def empty_dxf(tmp_path):
+    doc = ezdxf.new("R2000")
+    doc.layers.add("PIPE")                        # 레이어만 있고 개체는 없다
+    path = tmp_path / "empty.dxf"
+    doc.saveas(path)
+    return path
+
+
+@pytest.mark.parametrize("input_json", [{}, {"layerRoles": {"PIPE": "REFRIGERANT_PIPE"}}], ids=["first", "roles_confirmed"])
+def test_drawing_without_entities_fails_before_suggestion_and_graph(empty_dxf, monkeypatch, fake_model, input_json):
+    """개체 수 합이 0이면 AI를 켠 첫 분석과 역할 확정 분석 모두 DXF_READ_FAILED로 끝나고 하류 단계와 모델 호출로 가지 않는다"""
+    def unreachable(*args, **kwargs):
+        raise AssertionError("개체가 없는 도면은 여기까지 오면 안 됨")
+    monkeypatch.setattr(jobs, "suggest_inputs", unreachable)
+    monkeypatch.setattr(jobs.cad_graph, "build", unreachable)
+    db = FakeDb(analysis={**AI_JOB, "input_json": input_json})
+    jobs.run_once(db, FakeStorage(empty_dxf))
+    assert db.calls[-1] == ("fail_analysis", "a1", 1, "DXF_READ_FAILED")
+    assert fake_model.requests == []
 
 
 # ---------- L1 레이어 역할 후보 (PR 11A, M2A) ----------
