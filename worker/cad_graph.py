@@ -76,6 +76,7 @@ class Node:
     label_group: str = ""
     physical: bool = False
     fitting_ports: tuple = ()
+    form_indoor: bool = False       # 이름에 실내기 형식만 있음. 다른 종류 단서가 없고 접속점이 있거나 표기 글자 없는 형상일 때만 쓴다
 
     @property
     def kind(self) -> str:
@@ -87,11 +88,14 @@ class Node:
             return "BRANCH"
         if self.role == "PIPE_TAG":
             return "TAG"
+        marked = MARK_MODEL in self.attribs or MARK_NAME in self.attribs
+        if not self.clues and self.form_indoor and (self.physical or (self.bounds and not marked)):
+            return "INDOOR"
         if self.physical and not self.clues:
             return "UNIT"
         if self.clues:
             return next(iter(self.clues)) if len(self.clues) == 1 else "UNIT"
-        return "MARK" if MARK_MODEL in self.attribs or MARK_NAME in self.attribs else "UNIT"
+        return "MARK" if marked else "UNIT"
 
     @property
     def own_mark(self) -> bool:
@@ -365,6 +369,7 @@ class _Reader:
             if "MODEL" in xdata:
                 attribs.setdefault(MARK_MODEL, xdata["MODEL"])
         explicit_mark = any(k in xdata for k in ("OUTDOOR_HANDLE", "INDOOR_HANDLE"))
+        node.form_indoor = role == "UNIT_LABEL" and not explicit_mark and geo.indoor_form(layer, insert.dxf.name)
         if explicit_mark and node.attribs and "OBJECT_TYPE" not in xdata:
             node.clues.clear()
         if node.kind != "TAG" and not explicit_mark:
@@ -616,8 +621,8 @@ class _Graph:
             if i >= start and i not in attached:
                 g, layer, h, bounds = shapes[i - start][:4]
                 a, b, c, d = bounds
-                n = Node(h, g, geo.display_name(layer), "UNIT_LABEL", ((a + c) / 2, (b + d) / 2), {}, {},
-                         bounds=bounds, clues=geo.unit_kinds(layer), label_group=g)
+                n = Node(h, g, geo.display_name(layer), "UNIT_LABEL", ((a + c) / 2, (b + d) / 2), {}, {}, bounds=bounds,
+                         clues=geo.unit_kinds(layer), label_group=g, form_indoor=geo.indoor_form(layer))
                 attached[i] = len(r.nodes)
                 r.nodes.append(n)
             ni = attached.get(i, i)
