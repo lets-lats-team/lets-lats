@@ -23,6 +23,18 @@ def unit_kinds(name):
             if re.search(pattern, name)}
 
 
+# 분기관, 밸브, 환기 부품도 2WAY, 4WAY 이름을 쓰므로 이런 낱말이 들면 실내기 형식으로 보지 않는다
+_NOT_INDOOR = re.compile("SPLT|SPLITTER|분기|분배|VALVE|VLV|밸브|BRANCH|JOINT|HEADER|헤더|REFNET|MANIFOLD|DISTRIBUTOR|"
+                         "DIFFUSER|디퓨저|디퓨져|ANEMO|아네모|GRILLE|그릴|DAMPER|댐퍼|LOUVER|루버|Y관|Y형")
+_INDOOR_FORM = re.compile(r"(?<![A-Z0-9])[124][ _-]?WAY(?![A-Z])|카세트|카셋트|CASSETTE")
+
+
+def indoor_form(*names):
+    """장비 이름에 실내기 형식(1WAY, 2WAY, 4WAY, 카세트)이 있고 분기관, 밸브 같은 제외어가 없는지 본다."""
+    names = [display_name(n).upper() for n in names]
+    return not _NOT_INDOOR.search(" ".join(names)) and any(_INDOOR_FORM.search(n) for n in names)
+
+
 def box(points):
     xs, ys = zip(*(p[:2] for p in points))
     return min(xs), min(ys), max(xs), max(ys)

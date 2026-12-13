@@ -1490,3 +1490,78 @@ def test_same_floor_link_is_not_counted_as_a_riser_for_the_lats_height_differenc
     assert (seg["lengthM"], seg["heightDiffM"]) == (7.0, 3.0)
     seg = fake_measure(risers=(1, 0), delta=2.5, planar=6.0, undirected=(0,))
     assert (seg["lengthM"], seg["heightDiffM"]) == (8.5, 2.5)
+
+
+@pytest.mark.parametrize("names", [
+    "LG-4way", "LG-4way_1", "2WAY", "LG-1way_1", "DVM_ID_4WAY", "4WAY", "4WAY-1", "LG-4WAY-1", "4_WAY", "1 WAY",
+    "4-WAY", "4way카셋트정면도", "천장형카세트", "카셋트", "CASSETTE", "SPLIT_4WAY", ("장비", "LG-4way")])
+def test_indoor_form_true(names):
+    assert geo.indoor_form(*([names] if isinstance(names, str) else names))
+
+
+@pytest.mark.parametrize("names", [
+    "LATS_SPLT_2WAY", "2-WAY VALVE", "2WAY밸브", "분기관2WAY", "4WAY_SPLITTER", "2WAY_BRANCH", "4WAY_JOINT",
+    "HEADER_4WAY", "3WAY", "3-WAY", "3_WAY", "4WAY DIFFUSER", "4WAY디퓨져", "4WAY_ANEMO", "2WAY GRILLE", "DAMPER_2WAY", "14WAY", "4WAYS",
+    "WAY", "", ("VALVE", "2-WAY"), ("장비", "2WAY밸브")])
+def test_indoor_form_false(names):
+    assert not geo.indoor_form(*([names] if isinstance(names, str) else names))
+
+
+def test_unit_kinds_ignores_form_names():
+    assert (geo.unit_kinds("LG-4way"), geo.unit_kinds("실외기"), geo.unit_kinds("실내기")) == (
+        set(), {"OUTDOOR"}, {"INDOOR"})
+
+
+@pytest.mark.parametrize("block, layer, x, kind, counts", [
+    ("LG-4way", "ID", {}, "INDOOR", (0, 1, 0)),
+    ("2-WAY", "VALVE", {}, "UNIT", (0, 0, 1)),
+    ("3WAY", "ID", {}, "UNIT", (0, 0, 1)),
+    ("실외기_2WAY", "ID", {}, "OUTDOOR", (1, 0, 0)),
+    ("LG-4way", "ID", {"LATS_ODUTEMPERATURE": "7"}, "OUTDOOR", (1, 0, 0)),
+    ("LG-4way", "ID", {"OUTDOOR_HANDLE": "1A", "MODEL": "X", "OBJECT_TYPE": "LABEL"}, "MARK", (0, 0, 0))])
+def test_form_named_block_is_indoor_only_without_other_kind_evidence(block, layer, x, kind, counts):
+    """형식 이름은 다른 종류 단서가 없을 때만 실내기다. 실외기 단서와 명시 표기가 이기고 밸브 레이어는 막는다"""
+    doc = blank()
+    doc.layers.add("VALVE")
+    doc.blocks.new(block).add_circle((0, 0), 50)
+    ref = doc.modelspace().add_blockref(block, (1000, 0), dxfattribs={"layer": layer})
+    if x:
+        xdata(ref, **x)
+    line(doc.modelspace(), (0, 0), (1000, 0))
+    roles = {**ROLES, "VALVE": "UNIT_LABEL"}
+    node, = [n for n in cg._Reader(doc, roles).nodes if n.layer == layer]
+    assert node.kind == kind
+    st = cg.build(doc, roles, {})["stats"]
+    assert (st["outdoorUnits"], st["indoorUnits"], st["unknownUnits"]) == counts
+
+
+@pytest.mark.parametrize("shape", ["text", "border", "nested_text"])
+def test_form_named_label_block_stays_mark(shape):
+    """표기 글자가 있는 블록은 테두리나 하위 블록 글자가 있어도 이름이 형식 이름이면 표기로 남고 장비로 세지 않는다"""
+    doc = blank()
+    block = doc.blocks.new("LG-4way")
+    block.add_text("X")
+    if shape == "border":
+        block.add_lwpolyline([(-100, -50), (100, -50), (100, 50), (-100, 50)], close=True)
+    elif shape == "nested_text":
+        doc.blocks.new("LABEL_TEXT").add_text("4WAY")
+        block.add_blockref("LABEL_TEXT", (0, 0))
+    ref = doc.modelspace().add_blockref("LG-4way", (1000, 0), dxfattribs={"layer": "ID"})
+    xdata(ref, MODEL="X", OBJECT_TYPE="LABEL")
+    line(doc.modelspace(), (0, 0), (1000, 0))
+    node, = [n for n in cg._Reader(doc, ROLES).nodes if n.layer == "ID"]
+    assert node.kind == "MARK"
+    st = cg.build(doc, ROLES, {})["stats"]
+    assert (st["outdoorUnits"], st["indoorUnits"], st["unknownUnits"]) == (0, 0, 0)
+
+
+def test_form_named_block_pointed_by_owner_id_stays_outdoor():
+    """다른 장비의 OWNER_ID가 가리키는 장비는 이름이 형식 이름이어도 계통 구성에서 실외기다"""
+    doc = blank()
+    msp = doc.modelspace()
+    doc.blocks.new("LG-4way").add_circle((0, 0), 50)
+    xdata(msp.add_blockref("LG-4way", (0, 0), dxfattribs={"layer": "ID"}), OBJECT_ID="9")
+    unit(msp, (1000, 0), OWNER_ID="9")
+    line(msp, (0, 0), (1000, 0))
+    st = cg.build(doc, ROLES, {})["stats"]
+    assert (st["outdoorUnits"], st["indoorUnits"], st["unknownUnits"]) == (1, 1, 0)
