@@ -16,6 +16,7 @@ TEXT_SAMPLE_LIMIT = 10          # 계약 1.2 layer_summary: 레이어마다 글�
 TEXT_TYPES = ("TEXT", "MTEXT")
 CONVERT_TIMEOUT_S = 300
 CONVERT_FAILED = "DWG_CONVERSION_FAILED"     # 웹(web/src/api/contracts.ts)과 같은 코드
+_R2000_SOURCES = {b"AC1012", b"AC1014", b"AC1015"}     # R13, R14, 2000 머리글
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 _NON_ESCAPE_SURROGATE = re.compile(r"[\ud800-\udc7f\udd00-\udfff]")
 _HANGUL = re.compile(r"[\uac00-\ud7a3]")
@@ -33,7 +34,14 @@ def to_dxf(src: Path, workdir: Path) -> Path:
         raise JobError("UNSUPPORTED_DRAWING", f"도면 확장자가 아님 ({ext})")
     out = workdir / "output.dxf"
     try:
-        done = subprocess.run(["dwg2dxf", "--as", "r2018", "-y", "-o", str(out), str(src)],
+        with src.open("rb") as f:
+            header = f.read(6)
+    except OSError:
+        header = b""
+    # LibreDWG 0.15는 이 옛 형식 원본을 2004 이후 DXF로 쓰면 모형 공간 개체를 빠뜨려 r2000으로 쓴다
+    target = "r2000" if header in _R2000_SOURCES else "r2018"
+    try:
+        done = subprocess.run(["dwg2dxf", "--as", target, "-y", "-o", str(out), str(src)],
                               capture_output=True, text=True, timeout=CONVERT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         raise JobError(CONVERT_FAILED, f"{CONVERT_TIMEOUT_S}초 안에 끝나지 않음") from None
