@@ -123,6 +123,24 @@ test('레이어 역할: 층 수를 미리 채우고, 확인 창은 요약만 보
   await expect(page.getByLabel('계통 선택')).toBeVisible();
 });
 
+test('레이어 역할: 냉매 배관 레이어가 없어도 확정 창이 열리고 경고를 보인다', async ({ page, isMobile }) => {
+  test.skip(isMobile, '[상세 등록 체험]은 좁은 화면에서 숨는다');
+  await openAiLayers(page);
+  const warning = '냉매 배관 역할 레이어가 없습니다. 이대로 확정하면 계통은 배관이 연결되지 않은 보류 상태가 되고 SHD 출력은 할 수 없습니다. 장비 수량 대조는 도면에서 모델이나 용량을 읽은 장비만 할 수 있습니다.';
+  const dialog = page.getByRole('dialog');
+  const confirm = page.getByRole('button', { name: '역할 확정 · 새 분석 만들기' });
+  await confirm.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog).not.toContainText('냉매 배관 역할 레이어가 없습니다');
+  await dialog.getByRole('button', { name: '취소' }).click();
+
+  await page.locator('table').getByLabel('M-REF-PIPE 역할').selectOption('UNKNOWN');
+  await confirm.click();
+  await expect(dialog).toContainText(warning);
+  await dialog.getByRole('button', { name: '새 분석 생성' }).click();
+  await expect(page).toHaveURL(/#review/);
+});
+
 test('계통을 하나도 찾지 못하면 검토 화면에서 레이어 역할을 다시 보라고 안내한다', async ({ page, isMobile }) => {
   test.skip(isMobile, '[상세 등록 체험]은 좁은 화면에서 숨는다');
   await openAiLayers(page);

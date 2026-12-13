@@ -143,7 +143,6 @@ export function LayersPage() {
   const suggestion = a.suggestedInputs?.floorCount ?? null;
   const usingSuggestion = !!suggestion && count.value === suggestion.value;
   const openConfirm = () => {
-    if (!hasPipe) return notify('냉매 배관 역할 레이어가 최소 1개 필요합니다');
     if (floorError) return notify(floorError);
     setConfirm(true);
   };
@@ -330,6 +329,7 @@ export function LayersPage() {
       <Modal open={confirm} onClose={() => setConfirm(false)} label="역할 확정">
         <h2>역할 확정 · 새 분석 만들기</h2>
         <p><b>{summary}</b></p>
+        {!hasPipe && <p className="info warn" role="alert">냉매 배관 역할 레이어가 없습니다. 이대로 확정하면 계통은 배관이 연결되지 않은 보류 상태가 되고 SHD 출력은 할 수 없습니다. 장비 수량 대조는 도면에서 모델이나 용량을 읽은 장비만 할 수 있습니다.</p>}
         {unchecked > 0 && <p className="info warn" role="alert">확인하지 않은 레이어가 {unchecked}개 있습니다. 이대로 확정하면 이 레이어는 계통 구성에 쓰지 않습니다.</p>}
         <p>{unknown ? `해당 없음 ${unknown}개는 계통 구성에 쓰지 않습니다. ` : ''}
           {count.value != null && height.value != null
