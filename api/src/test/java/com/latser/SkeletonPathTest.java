@@ -155,8 +155,10 @@ class SkeletonPathTest {
                        (?, 'ZZ_X3', '{"LINE": 1}', '[]', '{"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "status": "HELD",
                          "holdCode": "CAD_NO_INDOOR_LINK"}'),
                        (?, 'ZZ_X4', '{"LINE": 1}', '[]', '{"role": "LEGEND_TABLE", "evidenceSamples": [], "status": "HELD",
-                         "holdCode": "CAD_MIXED_LAYER"}')""",
-                aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid);
+                         "holdCode": "CAD_MIXED_LAYER"}'),
+                       (?, 'ZZ_X5', '{"LINE": 1}', '[]', '{"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "status": "HELD",
+                         "holdCode": "CAD_NO_OUTDOOR_LINK"}')""",
+                aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid, aid);
         mvc.perform(get("/api/analyses/" + analysisId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.layers[0].aiCandidate.role").value("UNIT_LABEL"))
@@ -216,7 +218,11 @@ class SkeletonPathTest {
                 // 기호표 후보에 선이 많아 보류한 코드도 그대로 나간다
                 .andExpect(jsonPath("$.layers[13].name").value("ZZ_X4"))
                 .andExpect(jsonPath("$.layers[13].aiCandidate.role").value("UNKNOWN"))
-                .andExpect(jsonPath("$.layers[13].aiCandidate.holdCode").value("CAD_MIXED_LAYER"));
+                .andExpect(jsonPath("$.layers[13].aiCandidate.holdCode").value("CAD_MIXED_LAYER"))
+                // 실외기에 닿지 않아 보류한 냉매 배관 후보도 코드가 그대로 나간다
+                .andExpect(jsonPath("$.layers[14].name").value("ZZ_X5"))
+                .andExpect(jsonPath("$.layers[14].aiCandidate.role").value("UNKNOWN"))
+                .andExpect(jsonPath("$.layers[14].aiCandidate.holdCode").value("CAD_NO_OUTDOOR_LINK"));
 
         // 워커가 층 수 후보를 남긴 분석(D-060). sourceRefId와 공사 방식 제안은 아직 없다
         jdbc.update("""

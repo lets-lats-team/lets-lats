@@ -145,31 +145,57 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
 
 
 def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict) -> None:
-    """냉매 배관 후보 레이어 가운데 선이 실내기와 하나도 이어지지 않는 레이어를 보류 후보로 바꾼다.
+    """냉매 배관 후보 레이어 가운데 선이 실내기와 하나도 이어지지 않는 레이어(CAD_NO_INDOOR_LINK)와,
+    다른 냉매 배관 레이어는 실외기까지 이어지는데 실외기에 하나도 닿지 않는 레이어(CAD_NO_OUTDOOR_LINK)를 보류 후보로 바꾼다.
     후보 역할 그대로 계통을 한 번 미리 구성해 본다. 이미 보류인 후보는 사람이 가려야 해서 건드리고 싶지 않으므로
     보류 후보를 뺀 구성에서 실내기에 닿는 냉매 배관 레이어가 하나도 없으면 도면을 읽은 결과를 믿을 수 없다고 보고 바꾸지 않는다.
-    바꿀 때는 보류 후보를 뺀 구성과 넣은 구성 어디에서도 닿지 않은 레이어만 고른다. 미리 구성이 실패해도 후보는 그대로 둔다"""
-    def reached(skip_held: bool) -> set:
+    바꿀 때는 보류 후보를 뺀 구성과 넣은 구성 어디에서도 닿지 않은 레이어만 고른다.
+    실외기 쪽은 보류 후보를 뺀 구성에서 실외기에 닿는 레이어가 하나도 없으면(실외기 기호가 없는 도면) 기준이 없어 바꾸지 않고,
+    실외기와 같은 계통 번호로 계통에 합쳐진 배관은 실외기 쪽으로 본다. 보류할 레이어가 걸친 떨어진 성분들의 실내기 수 합
+    (실내기를 공유하는 성분은 한 번만 센다)이 실외기에 닿은 실내기 수보다 많으면 따로 그려진 본 계통일 수 있어 모두 바꾸지 않는다.
+    미리 구성이 실패해도 후보는 그대로 둔다"""
+    def build(skip_held: bool) -> dict:
         started = time.perf_counter()
         roles = {n: c["role"] for n, c in candidates.items() if not (skip_held and c["status"] == "HELD")}
-        found = set(cad_graph.build(doc, roles, inp)["indoorPipeLayers"])
+        found = cad_graph.build(doc, roles, inp)
         log.info("analysis %s 냉매 배관 미리 구성(보류 후보 %s) %.1f ms", job_id, "제외" if skip_held else "포함",
                  (time.perf_counter() - started) * 1000)
         return found
 
     try:
-        strict = reached(True)
-        full = reached(False) if any(c["status"] == "HELD" for c in candidates.values()) else strict
+        strict = build(True)
+        full = build(False) if any(c["status"] == "HELD" for c in candidates.values()) else strict
     except Exception:  # noqa: BLE001 - 후보 정리는 선택 기능이라 실패해도 분석은 계속한다
         log.warning("analysis %s 냉매 배관 미리 구성 실패, 후보 그대로 진행", job_id, exc_info=True)
         return
+    indoor = set(strict["indoorPipeLayers"])
     pipes = {n for n, c in candidates.items() if c["role"] == "REFRIGERANT_PIPE"}
-    changed = sorted(n for n in pipes if candidates[n]["status"] != "HELD" and n.casefold() not in full | strict) \
-        if any(n.casefold() in strict for n in pipes) else []
+    changed = sorted(n for n in pipes if candidates[n]["status"] != "HELD" and n.casefold() not in set(full["indoorPipeLayers"]) | indoor) \
+        if any(n.casefold() in indoor for n in pipes) else []
     for name in changed:
         candidates[name].update(status="HELD", holdCode="CAD_NO_INDOOR_LINK",
                                 reason="AI 후보는 냉매 배관이지만 이 레이어의 선은 실내기와 하나도 이어지지 않습니다")
     log.info("analysis %s 보류로 바꾼 냉매 배관 레이어 %s", job_id, changed)
+    outdoor = {n.casefold() for n in strict.get("outdoorPipeLayers", ())}
+    if not outdoor:
+        return
+    seen = outdoor | {n.casefold() for n in full.get("outdoorPipeLayers", ())}
+    counts = strict.get("pipeLayerIndoors", {})
+    reached = max((counts.get(n, {}).get("outdoor", 0) for n in outdoor), default=0)
+    held = {n: counts.get(n.casefold(), {}).get("other", 0) for n in sorted(pipes)
+            if candidates[n]["status"] != "HELD" and n.casefold() not in seen}
+    held = {n: k for n, k in held.items() if k >= 1}
+    layers = {n.casefold() for n in held}
+    # 실내기를 공유하는 성분은 레이어마다 세면 중복되므로 성분마다 한 번만 합친다
+    total = sum(g["indoors"] for g in strict.get("detachedPipeGroups", ()) if layers & set(g["layers"]))
+    changed = []
+    for name, n in (held.items() if total <= reached else ()):
+        candidates[name].update(status="HELD", holdCode="CAD_NO_OUTDOOR_LINK",
+                                reason=f"AI 후보는 냉매 배관이지만 이 레이어의 선은 실외기에 하나도 닿지 않습니다(실내기 {n}대). "
+                                       "같은 도면의 다른 냉매 배관 레이어는 실외기까지 이어집니다. 옛 도면이나 철거 도면일 수 있고, "
+                                       "실외기가 다른 시트에 있거나 배관이 끊긴 정상 레이어일 수도 있습니다. 확인 뒤 냉매 배관으로 되돌릴 수 있습니다")
+        changed.append(name)
+    log.info("analysis %s 실외기에 닿지 않아 보류로 바꾼 냉매 배관 레이어 %s", job_id, changed)
 
 
 MIXED_LINES_MIN = 1000      # 선이 이만큼이면 비율과 상관없이 표와 도면 본문이 섞인 레이어로 본다(정상 기호표는 선 733개 이하)

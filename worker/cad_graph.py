@@ -1270,7 +1270,9 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
     _join_owned_fragments(g)
     _attach_tags(reader, scale, labels, g)
     systems, orphan, used = [], [], set()
-    indoor_layers = set()
+    indoor_layers, outdoor_layers = set(), set()
+    layer_indoors = defaultdict(lambda: {"outdoor": 0, "other": 0})   # 레이어별로 실외기 성분과 그 밖의 성분에 있는 실내기 수
+    detached = []                                     # 실외기 계통에 속하지 않고 실내기가 있는 성분
     by_owner = defaultdict(list)
     for seed in sorted((v for v in g.kind if g.kind[v] == "OUTDOOR"), key=lambda v: g.at[v]):
         if seed in used:
@@ -1278,8 +1280,12 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
         verts, edges = g.component(seed)
         used.update(verts)
         _infer_leaves(g, verts)
-        if any(g.kind[v] == "INDOOR" for v in verts):
-            indoor_layers.update(_pipe_layers(g, edges))
+        layers, indoors = _pipe_layers(g, edges), sum(g.kind[v] == "INDOOR" for v in verts)
+        outdoor_layers.update(layers)
+        for name in layers:
+            layer_indoors[name]["outdoor"] += indoors
+        if indoors:
+            indoor_layers.update(layers)
         s = _system(g, reader, seed, verts, edges, legend, marks, scale, floor_h, reuse)
         geometry = _geometry(g, verts, edges)
         s["graph"].update(geometry)
@@ -1298,15 +1304,23 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
         used.update(verts)
         if not edges:
             continue
-        if any(g.kind[v] == "INDOOR" for v in verts):
-            indoor_layers.update(_pipe_layers(g, edges))
+        layers, indoors = _pipe_layers(g, edges), sum(g.kind[v] == "INDOOR" for v in verts)
+        if indoors:
+            indoor_layers.update(layers)
         affiliation = {_owner(reader.nodes[u[1]]) for u in verts if u[0] == "n"} - {None}
         if len(affiliation) == 1:
             linked = by_owner.get(next(iter(affiliation)), [])
             if len(linked) == 1 and linked[0]["reason"]:
                 for k, values in _geometry(g, verts, edges).items():
                     linked[0]["graph"][k].extend(values)
+                outdoor_layers.update(layers)          # 같은 계통으로 합쳐진 성분은 실외기 쪽이다
+                for name in layers:
+                    layer_indoors[name]["outdoor"] += indoors
                 continue
+        for name in layers:
+            layer_indoors[name]["other"] += indoors
+        if indoors:
+            detached.append({"layers": sorted(layers), "indoors": indoors})
         count = len({reader.pipes[w[1]].source for e in edges for w in (g.edges[e][2],) if w[0] == "pipe"})
         if count >= 3 or any(g.kind[u] in ("INDOOR", "UNIT") for u in verts):
             orphan.append((-count, min(g.at[u] for u in verts), verts, edges))
@@ -1324,6 +1338,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
         _finish_items(s, insunits)
     result = {"systems": [{"key": s["key"], "graph": s["graph"], "items": s["items"]} for s in systems], "items": items,
             "mmPerUnit": mm_per_unit, "indoorPipeLayers": sorted(indoor_layers),
+            "outdoorPipeLayers": sorted(outdoor_layers), "pipeLayerIndoors": dict(layer_indoors),
+            "detachedPipeGroups": detached,
             "schedule": rows, "stats": {"systems": len(systems), "trees": sum("root" in s["graph"] for s in systems),
                       "indoor": [s["indoor"] for s in systems], "isolatedIndoor": isolated,
                       "unknownUnits": sum(n.kind == "UNIT" for n in reader.nodes) - len(g.inferred),

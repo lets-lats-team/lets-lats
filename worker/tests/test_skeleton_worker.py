@@ -734,6 +734,128 @@ def test_preview_failure_keeps_candidates_and_analysis_continues(tmp_path, fake_
     assert db.calls[-1][0] == "finish_analysis" and db.candidates["PIPE_B"]["role"] == "REFRIGERANT_PIPE"
 
 
+def far_dxf(tmp_path, b_indoors=1, outdoor=True, b_joins=False):
+    """PIPE_A는 실외기 OD에서 실내기 둘로 이어지고, PIPE_B는 실외기 없이 따로 실내기 b_indoors대를 잇는다.
+    b_joins면 PIPE_B 선 하나가 A의 실외기 성분에도 걸친다. outdoor가 False면 실외기 기호가 없다"""
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4
+    doc.appids.new("DVM")
+    doc.blocks.new("UNITB").add_circle((0, 0), 50)
+    msp = doc.modelspace()
+    units = [("OUTDOOR" if outdoor else "INDOOR", "OD", (0, 0)), ("INDOOR", "ID", (1000, 0)), ("INDOOR", "ID", (0, 1000))]
+    units += [("INDOOR", "ID", (5000 + 1000 * i, 5000)) for i in range(b_indoors)]
+    for kind, layer, at in units:
+        msp.add_blockref("UNITB", at, dxfattribs={"layer": layer}).set_xdata("DVM", [(1000, "OBJECT_TYPE"), (1000, kind)])
+    for end in ((1000, 0), (0, 1000)):
+        msp.add_lwpolyline([(0, 0), end], dxfattribs={"layer": "PIPE_A"})
+    for i in range(b_indoors - 1):
+        msp.add_lwpolyline([(5000 + 1000 * i, 5000), (6000 + 1000 * i, 5000)], dxfattribs={"layer": "PIPE_B"})
+    if b_joins:
+        msp.add_lwpolyline([(1000, 0), (2000, 0)], dxfattribs={"layer": "PIPE_B"})
+    for layer in ("OD", "ID", "PIPE_A", "PIPE_B"):
+        msp.add_text(f"{layer}-글자", dxfattribs={"layer": layer})
+    path = tmp_path / "far.dxf"
+    doc.saveas(path)
+    return path
+
+
+def plan_dxf(tmp_path, units, pipes, owner=None):
+    """실외기 OD에서 실내기 둘로 PIPE_A가 이어진 도면에 units(종류, 위치)와 pipes(레이어, 두 끝)를 더한다.
+    owner는 (위치, 계통 번호) 목록으로, 그 위치의 장비에 같은 계통 번호를 준다"""
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4
+    doc.appids.new("DVM")
+    doc.blocks.new("UNITB").add_circle((0, 0), 50)
+    msp = doc.modelspace()
+    owners = dict(owner or ())
+    for kind, at in (("OUTDOOR", (0, 0)), ("INDOOR", (1000, 0)), ("INDOOR", (0, 1000))) + tuple(units):
+        tags = [(1000, "OBJECT_TYPE"), (1000, kind)] + ([(1000, "SYSTEM_ID"), (1000, owners[at])] if at in owners else [])
+        msp.add_blockref("UNITB", at, dxfattribs={"layer": "OD" if kind == "OUTDOOR" else "ID"}).set_xdata("DVM", tags)
+    for layer, a, b in (("PIPE_A", (0, 0), (1000, 0)), ("PIPE_A", (0, 0), (0, 1000))) + tuple(pipes):
+        msp.add_lwpolyline([a, b], dxfattribs={"layer": layer})
+    for layer in ("OD", "ID", "PIPE_A", "PIPE_B", "PIPE_C"):
+        msp.add_text(f"{layer}-글자", dxfattribs={"layer": layer})
+    path = tmp_path / "plan.dxf"
+    doc.saveas(path)
+    return path
+
+
+def run_plan(tmp_path, fake_model, answer=None, **plan):
+    fake_model.responses = [answer or reach_answer(PIPE_C="REFRIGERANT_PIPE")]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(plan_dxf(tmp_path, **plan)))
+    return {n: (c["status"], c["holdCode"]) for n, c in db.candidates.items() if n.startswith("PIPE")}
+
+
+B2 = (("INDOOR", (5000, 5000)), ("INDOOR", (6000, 5000))), (("PIPE_B", (5000, 5000), (6000, 5000)),)
+
+
+def test_layer_reaching_outdoor_unit_only_through_a_held_candidate_is_not_held(tmp_path, fake_model):
+    # PIPE_C는 근거가 없어 보류인데 PIPE_B는 이 레이어를 거쳐야만 실외기에 닿는다
+    answer = reach_answer(PIPE_C="REFRIGERANT_PIPE")
+    answer["layers"][4]["evidence"] = ["없는 글자"]
+    units, pipes = B2
+    got = run_plan(tmp_path, fake_model, answer, units=units, pipes=pipes + (("PIPE_C", (1000, 0), (5000, 5000)),))
+    assert got["PIPE_C"] == ("HELD", "AI_NO_EVIDENCE") and got["PIPE_B"] == ("SURE", None)
+
+
+def test_detached_pipe_with_the_same_system_id_as_the_outdoor_unit_is_not_held(tmp_path, fake_model):
+    # 실외기 계통이 보류 사유(이진 분기 아님)를 갖고, 같은 계통 번호의 떨어진 배관 B는 그 계통에 합쳐진다
+    units, pipes = B2
+    got = run_plan(tmp_path, fake_model, units=units, pipes=pipes,
+                   owner=(((0, 0), "7"), ((5000, 5000), "7")))
+    assert got["PIPE_B"] == ("SURE", None)
+
+
+def test_layers_sharing_an_indoor_unit_are_not_held_when_together_they_exceed_the_outdoor_component(tmp_path, fake_model):
+    # B와 C는 실내기 하나를 공유하고 각각 실내기 하나짜리 선이 따로 있다. 레이어마다 2대로 세면 A의 2대를 넘지 않지만 실제로는 3대다
+    units = (("INDOOR", (5000, 5000)), ("INDOOR", (8000, 5000)), ("INDOOR", (8000, 8000)))
+    pipes = (("PIPE_B", (5000, 5000), (5500, 5000)), ("PIPE_C", (5000, 5000), (5000, 5500)),
+             ("PIPE_B", (8000, 5000), (9000, 5000)), ("PIPE_C", (8000, 8000), (9000, 8000)))
+    got = run_plan(tmp_path, fake_model, units=units, pipes=pipes)
+    assert (got["PIPE_B"], got["PIPE_C"]) == (("SURE", None), ("SURE", None))
+
+
+def test_layers_sharing_an_indoor_unit_are_held_together_when_the_total_fits(tmp_path, fake_model):
+    units = (("INDOOR", (5000, 5000)),)
+    pipes = (("PIPE_B", (5000, 5000), (5500, 5000)), ("PIPE_C", (5000, 5000), (5000, 5500)))
+    got = run_plan(tmp_path, fake_model, units=units, pipes=pipes)
+    assert (got["PIPE_B"], got["PIPE_C"]) == (("HELD", "CAD_NO_OUTDOOR_LINK"), ("HELD", "CAD_NO_OUTDOOR_LINK"))
+
+
+def run_far(tmp_path, fake_model, answer=None, **options):
+    fake_model.responses = [answer or reach_answer()]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(far_dxf(tmp_path, **options)))
+    return db.candidates
+
+
+def test_refrigerant_layer_not_reaching_outdoor_unit_is_held(tmp_path, fake_model):
+    a, b = (run_far(tmp_path, fake_model, b_indoors=2)[n] for n in ("PIPE_A", "PIPE_B"))
+    assert (a["status"], a["holdCode"]) == ("SURE", None)
+    assert (b["role"], b["status"], b["holdCode"], b["evidenceSamples"]) == ("REFRIGERANT_PIPE", "HELD", "CAD_NO_OUTDOOR_LINK", ["PIPE_B-글자"])
+    assert "실외기에 하나도 닿지 않습니다(실내기 2대)" in b["reason"]
+
+
+def test_nothing_changes_when_no_layer_reaches_an_outdoor_unit(tmp_path, fake_model):
+    assert run_far(tmp_path, fake_model, outdoor=False, b_indoors=2)["PIPE_B"]["status"] == "SURE"
+
+
+def test_held_candidate_keeps_its_hold_code_when_not_reaching_outdoor_unit(tmp_path, fake_model):
+    answer = reach_answer()
+    answer["layers"][3]["evidence"] = ["없는 글자"]
+    b = run_far(tmp_path, fake_model, answer, b_indoors=2)["PIPE_B"]
+    assert (b["status"], b["holdCode"]) == ("HELD", "AI_NO_EVIDENCE")
+
+
+def test_layer_used_in_the_outdoor_component_is_not_held(tmp_path, fake_model):
+    assert run_far(tmp_path, fake_model, b_indoors=2, b_joins=True)["PIPE_B"]["status"] == "SURE"
+
+
+def test_layer_with_more_indoor_units_than_the_outdoor_component_is_not_held(tmp_path, fake_model):
+    assert run_far(tmp_path, fake_model, b_indoors=3)["PIPE_B"]["status"] == "SURE"
+
+
 def mixed_layers(**counts):
     return [{"name": n, "entityCounts": c, "textSamples": []} for n, c in counts.items()]
 
