@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
-import type { Point, Topology, TopologyHints } from '../../api/contracts';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
+import type { Point, Topology, TopologyHints, ViewFit } from '../../api/contracts';
 import { Icon } from '../../components/Sprite';
+import { useBackground } from '../../hooks/queries';
+import { Arch } from '../review/Arch';
 
 /**
  * 배관 잇기 도면. 실제 도면 좌표(mm, y 위쪽, -518560 같은 큰 값)를 bounds 기준으로 옮겨 그린다:
  * x' = x - minX, y' = maxY - y. 큰 좌표를 SVG에 그대로 넣으면 확대할 때 선이 떨리기 때문이다.
  * 확대 한도는 bounds 크기로 정하고, 점과 선 굵기는 확대와 상관없이 화면에서 같은 크기다(누르는 범위 44px).
- * 예시 건물 벽(검토 화면 뷰어의 Arch)은 그리지 않는다. 실무자가 자기 도면으로 오해하지 않게 배관만 보인다.
+ * 실제 건축 배경(A04A 건물 선 · 방 이름)을 배관 아래에 그린다. A04A와 topology는 같은 좌표계라 같은 자리에 겹친다. 배경이 없거나 실패하면 배관만 그린다.
  */
 
 export interface PickRef { kind: 'terminal' | 'unit'; f: number; i: number }
@@ -14,8 +16,10 @@ export const ptKey = (x: number, y: number) => `${x}:${y}`;
 
 interface VB { x: number; y: number; w: number; h: number }
 
-export function TopologyViewer({ topology, hints, used, pick, picks = [], focus, onPick, onSelectFragment }: {
+export function TopologyViewer({ topology, analysisId, hasBackground, hints, used, pick, picks = [], focus, onPick, onSelectFragment }: {
   topology: Topology;
+  analysisId: string | null;
+  hasBackground: boolean;
   hints: TopologyHints;
   /** 이미 이은 열린 끝(좌표 키). 다시 고르지 못한다 */
   used: Set<string>;
@@ -37,6 +41,8 @@ export function TopologyViewer({ topology, hints, used, pick, picks = [], focus,
 
   const svg = useRef<SVGSVGElement>(null);
   const [px, setPx] = useState({ w: 800, h: 560 });
+  /** ResizeObserver가 처음 잰 뒤에만 전체 맞춤을 한다(기본값 크기로 맞추고 끝나지 않게) */
+  const [measured, setMeasured] = useState(false);
   const [vb, setVb] = useState<VB>({ x: 0, y: 0, w: bw, h: bh });
   const aspect = px.h / px.w;
 
@@ -53,12 +59,17 @@ export function TopologyViewer({ topology, hints, used, pick, picks = [], focus,
   useLayoutEffect(() => {
     const el = svg.current;
     if (!el) return;
-    const ro = new ResizeObserver(([e]) => setPx({ w: Math.max(1, e.contentRect.width), h: Math.max(1, e.contentRect.height) }));
+    const ro = new ResizeObserver(([e]) => { setPx({ w: Math.max(1, e.contentRect.width), h: Math.max(1, e.contentRect.height) }); setMeasured(true); });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // 처음과 화면 크기가 바뀔 때 전체 맞춤
-  useEffect(() => { fitAll(); }, [fitAll]);
+  // 처음 잰 뒤와 다른 분석을 열었을 때만 전체 맞춤
+  useEffect(() => { if (measured) fitAll(); }, [measured, topology]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 크기만 바뀌면(안내 줄 높이, 창 크기) 보던 가운데와 너비를 두고 높이만 맞춘다
+  useEffect(() => {
+    if (!measured) return;
+    setVb((v) => { const h = v.w * aspect; return { ...v, y: v.y + v.h / 2 - h / 2, h }; });
+  }, [aspect]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 묶음으로 확대
   useEffect(() => {
@@ -174,6 +185,8 @@ export function TopologyViewer({ topology, hints, used, pick, picks = [], focus,
 
   /** 화면 1px이 로컬 좌표로 얼마인지. 점 크기를 확대와 상관없이 같게 그린다 */
   const u = vb.w / px.w;
+  const bg = useBackground(analysisId, hasBackground);
+  const archFit = useMemo<ViewFit>(() => ({ minX, maxY, k: 1, ox: 0, oy: 0 }), [minX, maxY]);
   const R = { open: 9 * u, hit: 22 * u, small: 4 * u, unit: 7 * u, ring: 15 * u };
   const pickPt = pick && (pick.kind === 'terminal' ? topology.fragments[pick.f]?.terminals[pick.i] : topology.fragments[pick.f]?.units[pick.i]);
 
@@ -229,6 +242,7 @@ export function TopologyViewer({ topology, hints, used, pick, picks = [], focus,
       <svg ref={svg} className="tv-svg" viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} role="group" aria-label="배관 잇기 도면 · 배관과 열린 끝"
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onDoubleClick={fitAll}>
         <rect x={vb.x - vb.w} y={vb.y - vb.h} width={vb.w * 3} height={vb.h * 3} className="tv-bg" />
+        {bg.data && <Arch bg={bg.data} fit={archFit} s={u} />}
         {/* 묶음마다 나눠 그린다: 완성된 계통은 흐리게 */}
         {topology.fragments.map((fr, f) => (
           <g key={fr.systemKey + f} className={`tv-frag ${fr.holdReason === null ? 'done' : ''} ${focusOn(focus, f) ? 'on' : ''}`} data-frag={f}>
