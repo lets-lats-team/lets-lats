@@ -82,7 +82,6 @@ export function Shell({ view, children, loadProject = true }: { view: View; chil
         <ThemeToggle />
         <AccountMenu />
         {stateBadge(a?.state, a?.stage)}
-        {a && <span className="ver num" title={`분석 ${a.analysisId} · 검토 버전 ${a.reviewVersion}`}>검토 v{a.reviewVersion}</span>}
         <TrashButton current={projectId && p && !isAccount && view !== 'projects' ? { projectId, name: p.name } : undefined} />
         <span className={`savest ${dirty ? 'dirty' : ''}`} title="저장 상태">
           <Icon name={dirty ? 'i-alert' : 'i-ok'} />

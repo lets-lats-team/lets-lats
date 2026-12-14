@@ -81,7 +81,7 @@ test('내 작업 카드의 휴지통 버튼은 휴지통으로 옮기고, 휴지
 test('작업 화면의 휴지통 아이콘: 이 작업을 휴지통으로 옮기고, [영구 삭제]는 한 번 더 묻고 서버에서 지운다', async ({ page }) => {
   await login(page);
   await page.goto('/#layers?p=p_done');
-  await expect(page.locator('.top')).toContainText('검토 v');
+  await expect(page.locator('.top').getByRole('button', { name: /^휴지통 열기/ })).toBeVisible();
   await page.locator('.top').getByRole('button', { name: /^휴지통 열기/ }).click();
   const bin = page.getByRole('dialog', { name: '휴지통' });
   // 처음 초점은 [닫기]에 둔다(엔터로 실수로 옮기지 않게)
