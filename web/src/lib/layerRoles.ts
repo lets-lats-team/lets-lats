@@ -17,6 +17,7 @@ export const HOLD_LABEL: Record<string, string> = {
   AI_DISAGREE: '두 AI의 답이 다름',
   AI_NO_RESPONSE: 'AI 하나가 답하지 못함',
   CAD_NO_INDOOR_LINK: '실내기와 이어진 선이 없음',
+  CAD_NO_OUTDOOR_LINK: '실외기 연결 없음 · 옛 도면이거나 다른 시트일 수 있음',
   CAD_MIXED_LAYER: '표와 도면 본문이 섞인 레이어. 기호표로 두면 본문의 관경, 모델명 표기를, 해당 없음으로 두면 기호표의 관경 기호 풀이를 계통에 쓰지 않음',
 };
 /** 보류 코드 글자. 모르는 코드(새로 생긴 값)나 없음은 "확인 필요" */

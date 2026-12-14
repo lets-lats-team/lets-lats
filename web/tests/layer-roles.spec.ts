@@ -17,6 +17,13 @@ test('섞인 레이어 후보는 확인 필요 묶음에 두고 선택 칸을 �
   expect(holdText('CAD_MIXED_LAYER')).toBe('표와 도면 본문이 섞인 레이어. 기호표로 두면 본문의 관경, 모델명 표기를, 해당 없음으로 두면 기호표의 관경 기호 풀이를 계통에 쓰지 않음');
 });
 
+test('실외기에 닿지 않는 냉매 배관 후보도 확인 필요 묶음에 두고 보류 글자를 보인다', () => {
+  const l = layer({ aiCandidate: candidate({ holdCode: 'CAD_NO_OUTDOOR_LINK' }) });
+  expect(groupOf(l, true)).toBe('check');
+  expect(initialRoleOf(l)).toBe('UNKNOWN');
+  expect(holdText('CAD_NO_OUTDOOR_LINK')).toBe('실외기 연결 없음 · 옛 도면이거나 다른 시트일 수 있음');
+});
+
 test('보류가 아닌 후보는 후보 역할을 미리 채운다', () => {
   expect(initialRoleOf(layer({ aiCandidate: candidate({ role: 'LEGEND_TABLE', status: 'SURE', holdCode: null }) }))).toBe('LEGEND_TABLE');
   expect(initialRoleOf(layer({ aiCandidate: candidate({ role: 'REFRIGERANT_PIPE', status: 'SURE', holdCode: null }) }))).toBe('REFRIGERANT_PIPE');

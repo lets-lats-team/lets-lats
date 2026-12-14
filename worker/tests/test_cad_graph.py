@@ -778,3 +778,22 @@ def test_empty_own_attributes_do_not_block_outside_mark():
     mark(msp, (0, -300), "회의실")
     reader = cg._Reader(doc, ROLES)
     assert cg._unit_marks(reader, 0.001)[0]["INAME"] == "회의실"
+
+
+def test_pipe_layers_report_where_their_indoor_units_are():
+    # PIPE는 실외기에서 실내기 하나로 이어지고, PIPE2는 실외기 없이 실내기 둘만 잇는다
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4
+    doc.appids.new("DVM")
+    doc.blocks.new("UNITB").add_circle((0, 0), 50)
+    msp = doc.modelspace()
+    for kind, layer, at in (("OUTDOOR", "OD", (0, 0)), ("INDOOR", "ID", (1000, 0)),
+                            ("INDOOR", "ID", (5000, 5000)), ("INDOOR", "ID", (6000, 5000))):
+        xdata(msp.add_blockref("UNITB", at, dxfattribs={"layer": layer}), OBJECT_TYPE=kind)
+    msp.add_lwpolyline([(0, 0), (1000, 0)], dxfattribs={"layer": "PIPE"})
+    msp.add_lwpolyline([(5000, 5000), (6000, 5000)], dxfattribs={"layer": "PIPE2"})
+    out = cg.build(doc, ROLES | {"PIPE2": "REFRIGERANT_PIPE"}, {"floorHeightM": 3.0})
+    assert out["outdoorPipeLayers"] == ["pipe"]
+    assert out["indoorPipeLayers"] == ["pipe", "pipe2"]
+    assert out["pipeLayerIndoors"] == {"pipe": {"outdoor": 1, "other": 0}, "pipe2": {"outdoor": 0, "other": 2}}
+    assert out["detachedPipeGroups"] == [{"layers": ["pipe2"], "indoors": 2}]
