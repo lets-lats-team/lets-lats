@@ -12,10 +12,12 @@ def _esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-def write_pdf(path: Path, pages: list[list[str]]) -> Path:
-    """pages[i]는 i+1쪽에 위에서 아래로 쓸 줄들. 빈 쪽([])도 된다."""
+def write_pdf(path: Path, pages: list[list[str | list[tuple[int, str]]]]) -> Path:
+    """pages[i]는 i+1쪽에 위에서 아래로 쓸 줄들. 빈 쪽([])도 된다.
+    줄이 [(x, 글자), ...]이면 같은 높이에 그 순서대로 쓴다 (화면 순서와 저장 순서가 다른 PDF)."""
+    pages = [[[(72, x)] if isinstance(x, str) else x for x in lines] for lines in pages]
     for lines in pages:
-        for s in lines:
+        for s in (s for line in lines for _, s in line):
             if not s.isascii():
                 raise ValueError(f"ASCII 글자만 쓴다: {s!r}")
     objs: list[bytes] = []
@@ -25,7 +27,8 @@ def write_pdf(path: Path, pages: list[list[str]]) -> Path:
     objs.append(f"<< /Type /Pages /Kids [{kids}] /Count {n} >>".encode())
     font_id = 3 + 2 * n
     for i, lines in enumerate(pages):
-        body = "".join(f"BT /F1 12 Tf 72 {770 - 14 * k} Td ({_esc(s)}) Tj ET\n" for k, s in enumerate(lines)).encode()
+        body = "".join(f"BT /F1 12 Tf {x} {770 - 14 * k} Td ({_esc(s)}) Tj ET\n"
+                       for k, line in enumerate(lines) for x, s in line).encode()
         objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {4 + 2 * i} 0 R "
                     f"/Resources << /Font << /F1 {font_id} 0 R >> >> >>".encode())
         objs.append(b"<< /Length %d >>\nstream\n" % len(body) + body + b"endstream")
