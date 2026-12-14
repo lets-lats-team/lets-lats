@@ -421,6 +421,60 @@ def test_non_qty_sheet_skipped_in_prepare(tmp_path):
     assert e.value.code == "EMPTY"
 
 
+LOAD = [["공사명 : 시험관"], ["구분", "호 실 명", "면적", "냉방적용부하", "실 내 기 선 정"],
+        [None, None, None, None, "모 델 명", "수량"], ["1층", "사무실", 30, 5000, "XQ100AB01", 2]]
+
+
+def test_load_calculation_sheet_skipped_by_header(tmp_path):
+    _, _, tasks = _prep(tmp_path, {"시트A": LOAD, "내역서": HEAD + BODY})
+    assert {t.private["sheet"] for t in tasks} == {"내역서"}
+    with pytest.raises(RoleInputError) as e:
+        _prep(tmp_path, {"시트A": LOAD})
+    assert e.value.code == "EMPTY"
+
+
+@pytest.mark.parametrize("rows", [
+    [["강의실 호실별 면적과 냉방부하 개선 공사"], *HEAD[1:], *BODY],          # 제목 줄에만 있는 낱말
+    [["구분", "호실명", "면적", "수량"], ["1층", "사무실", 30, 2]],          # 부하 열이 없음
+    LOAD + [["품 명", "규 격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]],   # 아래에 내역표가 섞임
+    LOAD + [["품명/규격", "내역"], [None, "단위", "수량"], ["실내기", "대", 2]],     # 두 줄 머리글 내역표
+    LOAD + [["장비명", "규격", "대수"], ["실내기", "XQ100AB01", 2]],
+    LOAD + [["자재명", "규격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]],   # 낯선 품명 표기
+    [["공사명", "호실별 면적 및 냉방부하 개선공사"], ["구분", "모델", "수량"], ["실내기", "XQ100AB01", 2]],   # 두 칸 제목 줄
+])
+def test_sheet_that_may_hold_items_is_not_skipped(tmp_path, rows):
+    _, _, tasks = _prep(tmp_path, {"시트A": rows})
+    assert tasks
+
+
+@pytest.mark.parametrize("label, ok", [("단 가", False), ("금액", False), ("재료비", False), ("노무비", False),
+                                       ("경 비", False), ("경비(원)", False), ("금액(수량×단가)", False), ("수량×단가", False),
+                                       ("경비실", True), ("대수", True), ("수량(단가 별도)", True)])
+def test_price_column_is_not_quantity(tmp_path, label, ok):
+    sheet = [["품 명", "규 격", "단위", "수량", label], ["실내기", "XQ100AB01", "대", 1, 10000]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+    out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": "E"},
+                                      rows=[{"row": 2, "class": "ITEM", "kind": "EQUIPMENT"}]))
+    assert {c.hold_code for c in out} == ({None} if ok else {"AI_OUT_OF_DOMAIN"})
+
+
+def test_price_column_under_merged_total_is_not_quantity(tmp_path):
+    sheet = [["품 명", "규 격", "단위", "수량", "합계"], [None, None, None, None, "금액"], ["실내기", "XQ100AB01", "대", 1, 10000]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+    for qty, code in (("E", "AI_OUT_OF_DOMAIN"), ("D", None)):
+        out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": qty},
+                                          rows=[{"row": 3, "class": "ITEM", "kind": "EQUIPMENT"}]))
+        assert {c.hold_code for c in out} == {code}
+
+
+def test_price_word_in_first_data_row_keeps_the_quantity_column(tmp_path):
+    sheet = [["품 명", "규 격", "단위", "수량"], ["동관", "15.88", "m", "단가별도"], ["실내기", "XQ100AB01", "대", 1]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+    out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": "D"},
+                                      rows=[{"row": 3, "class": "ITEM", "kind": "EQUIPMENT"}]))
+    assert {c.hold_code for c in out} == {None}
+
+
 # ---- pair_key, 엔진 흐름 (시연: 교차 확인 끔) ----
 
 def test_pair_key_and_single_model(tmp_path):
