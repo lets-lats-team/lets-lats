@@ -25,13 +25,14 @@ clause_no 만드는 법 (정답 입력과 pair_key가 같은 문자열을 쓴다
   중간에 긴 본문 문장이 나오면 지우지 않음). 첫 조항 번호 앞(표지)도 뺀다.
 다시 읽기 (read_clauses): PDF에서 조항이 MIN_CLAUSES나 줄 수의 1/LINES_PER_CLAUSE보다 적으면 위치 순서로 다시 읽는다.
   조항이 늘고 번호 조항이 줄지 않고 처음 조항에 든 글자가 하나도 빠지지 않을 때만 그 결과를 쓴다.
+  여러 단이 한 줄로 붙은 결과(_joins_columns)는 다른 조항의 값이 섞이므로 쓰지 않는다.
   어느 쪽이든 첫 조항 앞에서 버리는 줄이 절반을 넘으면 그 부분을 ○로 시작하는 줄마다 나눈다 (번호 없는 현장설명서).
   번호는 ○1, ○2이고 번호 조항은 그대로 둔다
 """
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
@@ -61,6 +62,9 @@ SQUASH = re.compile(r"\s+")
 FIXED_RANK = {"chapter": 0, "box": 1, "attach": 1}   # 소수점 번호는 1 + 자리 수 (1.1 → 3, 1.1.7 → 4)
 MIN_CLAUSES = 5
 LINES_PER_CLAUSE = 10        # 조항 하나에 줄이 이보다 많으면 번호 순서가 깨진 PDF로 의심한다 (실제 사례: 774줄에서 13개, 다시 읽으면 401개)
+JOINED_MIN_CHARS = 6         # 이보다 짧은 줄은 우연히 다른 줄에 들어 있을 수 있어 세지 않는다
+JOINED_PAGE = 1 / 3          # 실제 문서: 한 단은 표와 서식이 있어도 21%까지, 두 단으로 바꾼 시방서는 61%부터
+_VALUE = re.compile(r"\d[\d.,]*(?:[a-z㎾%℃]|$)", re.I)
 DYNAMIC = ("num_dot", "hangul", "paren_r", "paren_both", "circled")
 
 
@@ -346,6 +350,39 @@ def _chars(doc: ClauseDoc) -> Counter:
     return Counter(c for x in doc.clauses.values() for c in x.text if not c.isspace())
 
 
+def _joins_columns(numbered: ClauseDoc, spec: SpecText, placed: SpecText) -> bool:
+    """다시 읽으며 여러 단이 한 줄로 붙었는가. 둘 중 하나면 그렇다.
+    1) 처음 읽을 때 조항을 시작한 줄이 다른 줄의 중간에 있다 ('1. 실외기 2. 실내기')
+    2) 처음에 떨어져 있던 줄 둘이 붙은 줄이 한 쪽의 JOINED_PAGE 이상이다 (번호까지 밀려 1)로 못 찾는 문서)"""
+    plain, pages = defaultdict(lambda: defaultdict(list)), defaultdict(list)
+    for i, x in enumerate(spec.lines):
+        plain[x.page][squash(x.text)].append(i)        # 표의 이름 칸처럼 같은 줄이 되풀이될 수 있다
+    for x in _split_inline(placed.lines):               # 조항 첫 줄도 이렇게 나눈 줄이다
+        pages[x.page].append(squash(x.text))
+    for c in numbered.clauses.values():
+        head, lines = squash(c.lines[0].text), pages.get(c.lines[0].page, [])
+        # 바로 앞이 숫자면 '11. 배관'이나 '3.1. 배관' 속의 '1. 배관'이다
+        if (not any(t.startswith(head) for t in lines)
+                and any(re.search(rf"(?<!\d)(?<!\d\.){re.escape(head)}", t) for t in lines)):
+            return True
+    for page, lines in pages.items():
+        joined = 0
+        for text in lines:
+            end, last, apart = 0, None, False
+            parts = [(text.find(p), p) for p in plain[page] if JOINED_MIN_CHARS <= len(p) < len(text) and p in text]
+            for at, part in sorted(parts, key=lambda x: (x[0], -len(x[1]))):
+                if at >= end:
+                    now = plain[page][part]
+                    # 번호 조각이 사이에 낀 이웃 줄(차이 2)은 같은 줄이다
+                    # 이름 칸과 값 칸이 따로 저장된 표('정격냉방능력', '28 kW 이상')도 한 줄이 맞다
+                    apart |= last is not None and not _VALUE.match(part) and min(abs(i - j) for i in now for j in last) > 2
+                    end, last = at + len(part), now
+            joined += apart
+        if joined >= len(lines) * JOINED_PAGE:
+            return True
+    return False
+
+
 def read_clauses(path: Path, doc_id: UUID, extension: str) -> tuple[SpecText, ClauseDoc]:
     """문서를 읽어 조항으로 나눈다. 다시 읽기 규칙은 모듈 설명 참고."""
     spec = read_spec(path, doc_id, extension)
@@ -359,6 +396,6 @@ def read_clauses(path: Path, doc_id: UUID, extension: str) -> tuple[SpecText, Cl
         again = _add_bullets(placed, renumbered := split_clauses(placed))
         # 번호 자체는 처음 읽을 때 틀릴 수 있어 수만 견준다. ○만 늘고 번호 조항이 줄면 쓰지 않는다
         if (len(again.clauses) > len(doc.clauses) and len(renumbered.clauses) >= len(numbered.clauses)
-                and not _chars(doc) - _chars(again)):
+                and not _chars(doc) - _chars(again) and not _joins_columns(numbered, spec, placed)):
             return placed, again
     return spec, doc
