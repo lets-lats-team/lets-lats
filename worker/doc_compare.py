@@ -136,15 +136,18 @@ def capacity_from_spec(spec: str) -> float | None:
 
 
 def _names_both_kinds(text: str) -> bool:
-    return "실외" in text and "실내" in text
+    # '실 외 기'처럼 띄어 쓴 것도 찾되 '기계실 내'를 '실내'로 읽지 않는다
+    return all(re.search(rf"실{c}|(?<![가-힣])실\s+{c}", text) for c in "외내")
 
 
 def kind_from_item(item: str) -> str | None:
     """내역서 품명의 장비 종류. '실외기'와 '실내기' 가운데 하나만 있고 제외, 미포함 같은 말이 없을 때만 정한다."""
-    text = "".join((item or "").split())         # '실 외 기'처럼 띄어 쓴 품명
-    if _NOT_KIND.search(text) or _names_both_kinds(text):     # '실외/실내기'는 둘 다일 수 있다
+    text = item or ""
+    if _NOT_KIND.search("".join(text.split())) or _names_both_kinds(text):     # '실외/실내기'는 둘 다일 수 있다
         return None
-    found = {k for word, k in (("실외기", "OUTDOOR_UNIT"), ("실내기", "INDOOR_UNIT")) if word in text}
+    # '실 외 기'처럼 띄어 쓴 품명도 받되 '기계실 내 기존 장비'를 실내기로 읽지 않는다
+    found = {k for c, k in (("외", "OUTDOOR_UNIT"), ("내", "INDOOR_UNIT"))
+             if re.search(rf"실{c}기|(?:실{c}|(?<![가-힣])실\s+{c})\s*기(?![가-힣])", text)}
     return found.pop() if len(found) == 1 else None
 
 
