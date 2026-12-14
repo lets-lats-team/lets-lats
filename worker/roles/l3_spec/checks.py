@@ -7,17 +7,18 @@
 G2 (D-021, 보류 코드 AI_NO_EVIDENCE)
   quote를 normalize_text(줄바꿈은 공백) 뒤 조항 원문의 부분 문자열로 찾지 못하면 탈락. 값 근거도 본다:
   model은 모델명이 quote 안에 영숫자 경계로, capacity_kw는 숫자와 단위가 quote 안에 있어야 한다.
+  숫자 바로 뒤에 다른 단위가 붙어 있으면 그 단위의 값이므로 탈락한다 ('9,000 W, 난방 11 kW'의 9,000 kW).
+  모델명 속 숫자, 맨 앞 항목 번호, 잘못된 쉼표 숫자(12,34)는 용량 숫자로 세지 않는다.
   piping_mode는 원문 부분 문자열 일치만 본다 (근거 낱말 검사는 하지 않음)
 G3 (보류 코드 AI_OUT_OF_DOMAIN)
   표준 키 밖, 연산자 6개 밖, model 형식(빈 쉼표 항목 포함), capacity_kw 범위 값과 환산할 수 없는 단위
 """
 from __future__ import annotations
 
-import math
 import re
 import unicodedata
 
-from ..contract import normalize_text, normalize_unit
+from ..contract import normalize_text, normalize_unit, parse_number
 
 OPERATORS = ["=", "!=", ">=", "<=", ">", "<"]       # 설계서 11.4 연산자 6개
 # 기능 명세 R01, DB 설계 analysis.input_json.pipingMode. L3 행은 A03 제안값 후보일 뿐 (G7: 확정은 담당자)
@@ -108,14 +109,12 @@ def _unit_key(unit: str) -> str:
 
 
 def to_kw(value: str, unit: str) -> tuple[float | None, str | None]:
-    """capacity_kw: (kW 숫자, 문제 사유). 숫자는 쉼표를 지우고 소수 넷째 자리에서 반올림한다 (계약 1.2: value는 숫자)."""
-    v = normalize_text(value).replace(",", "")
-    try:
-        x = float(v)
-    except ValueError:
+    """capacity_kw: (kW 숫자, 문제 사유). 천 단위 쉼표만 받고 소수 넷째 자리까지 반올림한다 (계약 1.2: value는 숫자)."""
+    x = parse_number(value)
+    if x is None:
         return None, f"capacity_kw 값 '{value}'가 숫자 하나가 아님"
-    if not math.isfinite(x) or x <= 0:          # nan, inf, 음수, 0 (float()는 'nan', 'inf'도 받는다)
-        return None, f"capacity_kw 값은 0보다 큰 유한한 숫자여야 함 (받은 값 '{value}')"
+    if x <= 0:
+        return None, f"capacity_kw 값은 0보다 커야 함 (받은 값 '{value}')"
     u = _unit_key(unit)
     if u not in TO_KW:
         return None, f"capacity_kw 단위 '{unit}'를 kW로 바꾸는 기준이 없음 ({', '.join(TO_KW)}만)"
@@ -173,6 +172,24 @@ def _unit_in_quote(unit: str, quote: str) -> bool:
     return any(re.search(rf"(?<![a-z]){f}(?![a-z])", q) for f in forms)
 
 
+# 앞이 영문이나 숫자(XQ9000, AB-900)면 모델명 조각이다. 단위는 숫자 바로 뒤 글자
+# 공백으로만 이어진 숫자는 통째로 잡아 근거에서 뺀다: '2 800 5600'이 2,800인지 표의 수량, 풍량, 용량인지 알 수 없다
+_QUOTE_NUMBER = re.compile(r"(?<![a-z0-9.,])(?<![a-z]-)(\d+(?:[.,]\d+)*(?:\s+\d+(?:[.,]\d+)*)*)"
+                           r"(?:\s*([a-z]+(?:/[a-z]+)?|마력|평형|평(?![가-힣])|대(?!형)|개))?")
+
+
+def _quote_numbers(quote: str) -> list[tuple[float, str | None]]:
+    """인용문의 숫자와 바로 뒤 단위. 단위가 떨어져 있으면(23/26 kW, 5~7 kW, 표) None."""
+    q = unicodedata.normalize("NFKC", normalize_text(quote)).lower().replace("|", " ")
+    q = re.sub(r"^\s*\(?\d+\)", "", re.sub(r"\s*/\s*", "/", q))
+    out = []
+    for m in _QUOTE_NUMBER.finditer(q):
+        x = parse_number(m.group(1))
+        if x is not None:
+            out.append((x, m.group(2) and m.group(2).replace("/hr", "/h")))
+    return out
+
+
 def _model_in_quote(piece: str, q_spaced: str) -> bool:
     """모델 조각(원래 띄어쓰기 유지)이 인용문(하이픈만 지움, 공백 유지)에 영숫자 경계로 있는가.
     공백을 지운 모델명을 먼저 찾고, 모델명 자체에 공백이 있을 때만 그 자리에 선택적 공백을 허용한다
@@ -214,10 +231,15 @@ def check_standard_quote(quote: str, source: str, attribute: str, value: str, un
         nums = numbers(value)
         if not nums:                             # nan, inf, 빈 값, 글자: 숫자가 없으면 근거를 볼 수 없다
             return f"용량 값 '{value}'에 숫자가 없음"
-        have = {float(n) for n in numbers(quote)}
-        missing = [n for n in nums if float(n) not in have]
+        have = _quote_numbers(quote)
+        # 붙여 읽은 숫자(numbers)에도 있어야 한다: '5. 6 kW'의 6, 표 'AC-1 | 2'의 2처럼 잘린 조각을 막는다
+        found = {float(n) for n in numbers(quote)} & {x for x, _ in have}
+        missing = [n for n in nums if float(n) not in found]
         if missing:
             return f"용량 숫자 {missing}가 인용문에 없음"
         if normalize_text(unit) and not _unit_in_quote(unit, quote):
             return f"용량 단위 '{unit}'가 인용문에 없음 (9,000 W를 kW로 읽는 것 같은 단위 오류)"
+        ok = {None, _unit_fold(unit).replace("/hr", "/h")}
+        if normalize_text(unit) and any(ok.isdisjoint(u for x, u in have if x == float(n)) for n in nums):
+            return f"용량 숫자 {nums}의 단위가 인용문에서는 '{unit}'가 아님"
     return None

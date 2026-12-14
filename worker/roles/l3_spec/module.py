@@ -23,8 +23,8 @@ from pathlib import Path
 from ..contract import (CONTRACT_VERSION, AITask, Candidate, DocumentRef, Evidence, Part, RoleContext,
                         RoleInputError, normalize_text, normalize_unit)
 from . import checks
-from .clauses import ClauseDoc, split_clauses
-from .reader import EXTENSIONS, read_spec
+from .clauses import ClauseDoc, read_clauses
+from .reader import EXTENSIONS
 
 HERE = Path(__file__).resolve().parent
 HAS_NOTE = "note" in getattr(Candidate, "model_fields", {})   # 계약 1.2 정식 Candidate에는 note가 없다
@@ -86,8 +86,7 @@ class L3SpecModule:
     def prepare(self, ctx: RoleContext, doc: DocumentRef) -> list[AITask]:
         if doc.extension.lower().lstrip(".") not in EXTENSIONS:
             raise RoleInputError("UNSUPPORTED_FORMAT", doc.id, f"지원하지 않는 확장자 {doc.extension}")
-        spec = read_spec(ctx.document_path(doc.id), doc.id, doc.extension)
-        cdoc = split_clauses(spec)
+        spec, cdoc = read_clauses(ctx.document_path(doc.id), doc.id, doc.extension)
         if not cdoc.clauses:
             raise RoleInputError("EMPTY", doc.id, "조항 번호를 찾지 못함")
         lim = ctx.limits()
