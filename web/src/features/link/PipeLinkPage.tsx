@@ -258,7 +258,7 @@ export function PipeLinkPage() {
                 <button type="button" className="btn b-ghost sm" onClick={() => { setPick(null); setUnitPicks([]); }}>취소 (Esc)</button>
               </>}
           </div>
-          <TopologyViewer topology={t} hints={hints} used={used} pick={pick} picks={unitPicks} focus={focus} onPick={onPick} onSelectFragment={focusDrawing} />
+          <TopologyViewer topology={t} analysisId={a.analysisId} hasBackground={!!a.hasBackground} hints={hints} used={used} pick={pick} picks={unitPicks} focus={focus} onPick={onPick} onSelectFragment={focusDrawing} />
         </div>
 
         <aside className="lk-hints card" aria-label="지정한 목록">

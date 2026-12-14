@@ -150,6 +150,31 @@ test.describe('배관 잇기 화면', () => {
     await expect(page.getByRole('button', { name: '적용 · 새 분석 (5)' })).toBeDisabled();
   });
 
+  test('확대한 뒤 열린 끝을 눌러 안내 줄 높이가 바뀌어도 확대가 풀리지 않는다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '휴대폰은 아래 탭 시험에서 본다');
+    await open(page);
+    const svg = page.locator('.tv-svg');
+    const width = async () => Number((await svg.getAttribute('viewBox'))!.split(' ')[2]);
+    const full = await width();
+    await page.getByRole('button', { name: '확대', exact: true }).click();
+    await page.getByRole('button', { name: '확대', exact: true }).click();
+    const zoomed = await width();
+    expect(zoomed).toBeLessThan(full);
+    // 끝을 고르면 안내 줄에 단추가 생겨 도면 영역 높이가 바뀐다
+    await ends(page, 'PIPE-1 열린 끝').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: '여기에 실외기' })).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await width()).toBeCloseTo(zoomed, 3);
+  });
+
+  test('건축 배경이 있는 분석이면 배관 잇기 도면에 건축 배경이 깔린다', async ({ page, isMobile }) => {
+    test.skip(isMobile, '휴대폰은 아래 탭 시험에서 본다');
+    await open(page);
+    // Mock 배경은 Mock 배관과 좌표가 달라 자리는 맞지 않는다. 그려지는지만 본다
+    await expect(page.locator('.tv-svg .arch')).toHaveCount(1);
+  });
+
   test('실내기 0대 묶음은 따로 접어 두고, 이어야 할 묶음 수에는 세지 않는다', async ({ page, isMobile }) => {
     test.skip(isMobile, '휴대폰은 아래 탭 시험에서 본다');
     await open(page);
