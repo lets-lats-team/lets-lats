@@ -40,6 +40,8 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   const maxW = span * 4;
 
   const svg = useRef<SVGSVGElement>(null);
+  /** 좁은 화면에서만 쓰는 [기호 설명] 펼침 */
+  const [legendOpen, setLegendOpen] = useState(false);
   const [px, setPx] = useState({ w: 800, h: 560 });
   /** ResizeObserver가 처음 잰 뒤에만 전체 맞춤을 한다(기본값 크기로 맞추고 끝나지 않게) */
   const [measured, setMeasured] = useState(false);
@@ -285,8 +287,9 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
         <button type="button" onClick={() => zoomAt(1.33)} aria-label="축소" title="축소"><Icon name="i-zout" /></button>
         <button type="button" onClick={fitAll} aria-label="전체 보기" title="전체 보기 (더블클릭)"><Icon name="i-fit" /></button>
       </div>
-      <div className="tv-legend" aria-hidden>
-        <span><i className="lg-open" />열린 끝</span><span><i className="lg-ou" />실외기</span><span><i className="lg-unit" />종류 모름</span><span><i className="lg-link" />이은 곳</span><span><i className="lg-done" />완성된 계통</span>
+      <button type="button" className="tv-legend-btn" aria-expanded={legendOpen} onClick={() => setLegendOpen(!legendOpen)}>기호 설명</button>
+      <div className="tv-legend" data-open={legendOpen} aria-hidden={!legendOpen}>
+        <span><i className="lg-open" />이을 배관 끝</span><span><i className="lg-ou" />실외기</span><span><i className="lg-in" />실내기</span><span><i className="lg-end" />실내기 연결점</span><span><i className="lg-unit" />종류 확인 필요 장비</span><span><i className="lg-link" />직접 이은 곳</span><span><i className="lg-done" />완성된 계통</span>
       </div>
     </div>
   );
