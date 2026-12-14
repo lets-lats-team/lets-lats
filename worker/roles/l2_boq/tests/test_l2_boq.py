@@ -425,11 +425,19 @@ LOAD = [["공사명 : 시험관"], ["구분", "호 실 명", "면적", "냉방�
         [None, None, None, None, "모 델 명", "수량"], ["1층", "사무실", 30, 5000, "XQ100AB01", 2]]
 
 
-def test_load_calculation_sheet_skipped_by_header(tmp_path):
-    _, _, tasks = _prep(tmp_path, {"시트A": LOAD, "내역서": HEAD + BODY})
+@pytest.mark.parametrize("load", [
+    LOAD,
+    [LOAD[0], LOAD[1] + ["단위부하", "단위면적당 부하"], *LOAD[2:]],               # '단위'로 시작해도 단위 열이 아니다
+    [["호실", "면적", "설계부하", None, "실내기 선정"], [None, None, "냉방부하", "난방부하", "모델명", "수량"],
+     ["101", 30, 5000, 6000, "XQ100AB01", 2]],                                   # 아랫줄에도 부하가 있다
+    [["단위(m²)", "단위(㎉/h)", "단위(kW)"], ["호실", "세대수", "면적", "냉방부하", "장비선정"], [None, None, None, None, "모델명", "대수"],
+     ["101호실", 1, 50, 7.2, "모델미정", 1]],                                     # 부하 단위, 세대수, 데이터 행의 '모델'
+])
+def test_load_calculation_sheet_skipped_by_header(tmp_path, load):
+    _, _, tasks = _prep(tmp_path, {"시트A": load, "내역서": HEAD + BODY})
     assert {t.private["sheet"] for t in tasks} == {"내역서"}
     with pytest.raises(RoleInputError) as e:
-        _prep(tmp_path, {"시트A": LOAD})
+        _prep(tmp_path, {"시트A": load})
     assert e.value.code == "EMPTY"
 
 
@@ -441,6 +449,10 @@ def test_load_calculation_sheet_skipped_by_header(tmp_path):
     LOAD + [["장비명", "규격", "대수"], ["실내기", "XQ100AB01", 2]],
     LOAD + [["자재명", "규격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]],   # 낯선 품명 표기
     [["공사명", "호실별 면적 및 냉방부하 개선공사"], ["구분", "모델", "수량"], ["실내기", "XQ100AB01", 2]],   # 두 칸 제목 줄
+    LOAD + [["자재명", "내역"], ["실내기", 2]],
+    LOAD + [["구분", "단위(대)"], ["실내기", 2]],
+    [["기기", "모델명", "수량", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", 2, "101", 30, 5000]],   # 한 행에 모델명, 수량
+    [["기기", "형식", "대수", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", 2, "101", 30, 5000]],
 ])
 def test_sheet_that_may_hold_items_is_not_skipped(tmp_path, rows):
     _, _, tasks = _prep(tmp_path, {"시트A": rows})
@@ -449,7 +461,9 @@ def test_sheet_that_may_hold_items_is_not_skipped(tmp_path, rows):
 
 @pytest.mark.parametrize("label, ok", [("단 가", False), ("금액", False), ("재료비", False), ("노무비", False),
                                        ("경 비", False), ("경비(원)", False), ("금액(수량×단가)", False), ("수량×단가", False),
-                                       ("경비실", True), ("대수", True), ("수량(단가 별도)", True)])
+                                       ("경비실", True), ("대수", True), ("수량(단가 별도)", True),
+                                       ("수량당 단가", False), ("수량/단가", False), ("물량 금액(원)", False),
+                                       ("수량(단가)", False), ("대수(단가 별도)", True), ("수량[단가 별도]", True)])
 def test_price_column_is_not_quantity(tmp_path, label, ok):
     sheet = [["품 명", "규 격", "단위", "수량", label], ["실내기", "XQ100AB01", "대", 1, 10000]]
     _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
@@ -458,8 +472,10 @@ def test_price_column_is_not_quantity(tmp_path, label, ok):
     assert {c.hold_code for c in out} == ({None} if ok else {"AI_OUT_OF_DOMAIN"})
 
 
-def test_price_column_under_merged_total_is_not_quantity(tmp_path):
-    sheet = [["품 명", "규 격", "단위", "수량", "합계"], [None, None, None, None, "금액"], ["실내기", "XQ100AB01", "대", 1, 10000]]
+@pytest.mark.parametrize("below, price", [(None, "금액"), ("품 명", "금액"), ("세부품명", "금액"), (None, "금액 합계"), (None, "단가/대"),
+                                          (None, "금액(부가세 별도)")])
+def test_price_column_under_merged_total_is_not_quantity(tmp_path, below, price):
+    sheet = [["품 명", "규 격", "단위", "수량", "합계"], [below, None, None, None, price], ["실내기", "XQ100AB01", "대", 1, 10000]]
     _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
     for qty, code in (("E", "AI_OUT_OF_DOMAIN"), ("D", None)):
         out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": qty},
@@ -467,8 +483,18 @@ def test_price_column_under_merged_total_is_not_quantity(tmp_path):
         assert {c.hold_code for c in out} == {code}
 
 
-def test_price_word_in_first_data_row_keeps_the_quantity_column(tmp_path):
-    sheet = [["품 명", "규 격", "단위", "수량"], ["동관", "15.88", "m", "단가별도"], ["실내기", "XQ100AB01", "대", 1]]
+def test_quantity_under_merged_quantity_and_price_header(tmp_path):
+    sheet = [["품 명", "규 격", "단위", "수량 및 금액", None], [None, None, None, "수량", "금액"], ["실내기", "XQ100AB01", "대", 1, 10000]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+    for qty, code in (("D", None), ("E", "AI_OUT_OF_DOMAIN")):
+        out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": qty},
+                                          rows=[{"row": 3, "class": "ITEM", "kind": "EQUIPMENT"}]))
+        assert code in {c.hold_code for c in out}, qty
+
+
+@pytest.mark.parametrize("label", ["수량", "대수", "개수", "예정수량"])
+def test_price_word_in_first_data_row_keeps_the_quantity_column(tmp_path, label):
+    sheet = [["품 명", "규 격", "단위", label], ["동관", "15.88", "m", "단가별도"], ["실내기", "XQ100AB01", "대", 1]]
     _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
     out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": "D"},
                                       rows=[{"row": 3, "class": "ITEM", "kind": "EQUIPMENT"}]))
