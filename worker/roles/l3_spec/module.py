@@ -197,7 +197,7 @@ class L3SpecModule:
             if no is None:
                 code, note = "AI_NO_EVIDENCE", f"clause_no '{r['clause_no']}'가 이 묶음에 없음"
             elif why := checks.check_standard_quote(r["quote"], self.source_text(priv, no), r["attribute"], r["value"],
-                                                    r["unit"], r["item"]):
+                                                    r["unit"], r["item"], no):
                 code, note = "AI_NO_EVIDENCE", why
             elif why := checks.check_standard(r["item"], r["attribute"], r["operator"], r["value"], r["unit"]):
                 code, note = "AI_OUT_OF_DOMAIN", why
