@@ -6,11 +6,12 @@ G2 근거   머리글 행 (find_header_row): 수량 열 글자가 수량 머리�
           그 행(2줄 머리글일 때만 바로 아래 행까지)에 원문이 있어야 한다 (없으면 AI_NO_EVIDENCE).
           rows의 행 번호는 이 묶음이 보낸 행이어야 한다.
 G3 값     품명(item), 수량(qty) 열은 꼭 있어야 하고, item, spec, unit, qty 가운데 비어 있지 않은 열 문자는
-          서로 겹치면 안 된다 (AI_OUT_OF_DOMAIN).
+          서로 겹치면 안 된다 (AI_OUT_OF_DOMAIN). 수량 열 머리글이 단가, 금액, 재료비, 노무비, 경비여도 같다.
           ITEM 행은 kind가 있어야 하고 품명 칸이 비면 안 된다. EQUIPMENT 품목은 수량 칸이 숫자여야 한다
           (장비 대수는 class ITEM ∧ kind EQUIPMENT 행의 수량만 더한다).
 수량 시트 필터 (L2 모듈 내부 상수): 시트 이름에 일위대가, 단가대비, 원가계산, 집계표가 들어 있으면
           prepare에서 작업을 만들지 않고 건너뛴다. 단가 시트의 품목이 장비 대수에 섞이지 않게 한다.
+          실별 부하 계산표(load_calculation_sheet)도 건너뛴다. 장비를 고른 근거표라 세면 내역과 겹친다.
 """
 from __future__ import annotations
 
@@ -25,6 +26,10 @@ ROW_KINDS = ("EQUIPMENT", "PIPE", "OTHER")
 NO_KIND = "NONE"      # 스키마에서 null 대신 쓰는 글자 (허용 type에 null이 없음). 저장 값에서는 None
 NON_QTY_NAME_WORDS = ("일위대가", "단가대비", "원가계산", "집계표")
 QTY_HEADER_WORDS = ("수량", "물량", "QTY", "Q'TY", "QUANTITY")   # is_qty_header: 공백 지운 대문자 글자에서 찾음
+_PRICE_HEADER = re.compile(r"단가|금액|재료비|노무비|경비(?!실)")
+ITEM_HEADERS = ("품명", "품목", "명칭", "공종명", "장비명", "기기명")   # 공백 지운 머리글의 앞부분
+TABLE_HEADERS = ("규격", "단위")        # 품명 표기가 낯설어도 내역표로 볼 머리글
+LOAD_HEADERS = (("호실", "실명"), ("면적",), ("부하",))
 # 천 단위 쉼표만 숫자로 본다 ('1,200', '-1,234.5', '1234'). '1,2', '1,2,3', '1,', ',100'은 숫자가 아니다
 _NUM = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
 _CELL = re.compile(r"^([A-Z]{1,3})(\d+)$")
@@ -35,6 +40,20 @@ def non_qty_sheet(name: str) -> str | None:
     squashed = "".join(name.split())
     hit = next((w for w in NON_QTY_NAME_WORDS if w in squashed), None)
     return f"시트 이름 '{name}'에 '{hit}' — 수량 시트가 아님 (단가, 금액 시트는 장비 대수에 넣지 않음)" if hit else None
+
+
+def load_calculation_sheet(rows: dict[int, dict[str, str]], header_rows: list[int]) -> bool:
+    """실별 부하 계산표인가: 머리글 후보 행에 호실(실명), 면적, 부하가 서로 다른 칸으로 모두 있고(제목 한 칸에 모인 낱말은
+    세지 않는다), 시트 어디에도 품명이나 규격, 단위 머리글 칸이 없다. 내역표가 섞였을 수 있는 시트는 건너뛰지 않는다."""
+    found = set()
+    for r, cells in rows.items():
+        for t in ("".join(t.split()) for t in cells.values()):
+            if t.startswith(ITEM_HEADERS) or t in TABLE_HEADERS:
+                return False
+            hit = [words for words in LOAD_HEADERS if any(w in t for w in words)]
+            if r in header_rows and len(hit) == 1:
+                found.add(hit[0])
+    return len(found) == len(LOAD_HEADERS)
 
 
 def norm_columns(cols: dict) -> dict[str, str]:
@@ -135,6 +154,13 @@ def check_columns(cols: dict[str, str], cells: dict[str, str], header_rows: list
     if hr is None:
         return "AI_NO_EVIDENCE", (f"머리글 후보 행에 품명 열 {cols['item']}과 수량 열 {cols['qty']}의 머리글이 함께 있는 행이 없음"
                                   " (2줄 머리글이면 바로 아래 행까지 봄)"), None
+    # 윗줄이 '합계'이고 아랫줄이 '금액'인 머리글도 있어 수량 낱말이 없으면 바로 아래 행까지 본다
+    for r in (hr, hr + 1):
+        head = "".join(cells.get(f"{cols['qty']}{r}", "").split()).upper() if r in header_rows else ""
+        if head.startswith(QTY_HEADER_WORDS) and not re.search(r"[×X*]", head):
+            break
+        if _PRICE_HEADER.search(head):      # '금액(수량×단가)', '수량×단가'도 금액 열이다
+            return "AI_OUT_OF_DOMAIN", f"수량 열 {cols['qty']}의 머리글 '{head}'은 금액 열임", hr
     missing = [f"{role}={v}" for role, v in cols.items() if v and not header_text(cells, hr, v, header_rows, two)]
     if missing:
         where = f"머리글 행 {hr}~{hr + 1}(2줄 머리글)" if two else f"머리글 행 {hr}(한 줄 머리글)"
