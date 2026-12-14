@@ -338,6 +338,11 @@ export interface TopologyHints { links: TopologyLink[]; units: TopologyUnitHint[
 /** floorCount: 도면 글자에서 찾은 지상 층 수(value)와 근거 문구(evidenceText) */
 export type SuggestedInputs = components['schemas']['SuggestedInputs'];
 export type FloorCountSuggestion = components['schemas']['FloorCountSuggestion'];
+/** 공사 방식 네 값(A03 pipingMode, A04 input · suggestedInputs) */
+export type PipingMode = components['schemas']['PipingMode'];
+export const PIPING_MODE_LABEL: Record<PipingMode, string> = {
+  NEW_ROUTE: '신규 경로', REUSE_ROUTE: '기존 경로 재사용', REUSE_PIPE: '기존 배관 재사용', REPLACE_AFTER_DEMO: '철거 후 교체',
+};
 
 /* ---------- 요청 바디 ---------- */
 export interface CreateProjectBody { name: string; siteKey?: string; aiEnabled: boolean } // A01

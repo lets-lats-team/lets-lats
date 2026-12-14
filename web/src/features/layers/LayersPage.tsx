@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
-import { LAYER_ROLE_LABEL, SYSTEM_ROLES, type Layer, type LayerRole } from '../../api/contracts';
+import { LAYER_ROLE_LABEL, PIPING_MODE_LABEL, SYSTEM_ROLES, type Layer, type LayerRole, type PipingMode } from '../../api/contracts';
 import { Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { useCurrent } from '../../hooks/useCurrent';
 import { qk } from '../../hooks/queries';
 import { go } from '../../lib/router';
-import { reanalysisBody } from '../../lib/reanalysis';
+import { initialPipingMode, isPipingMode, reanalysisBody } from '../../lib/reanalysis';
 import { useHiddenLayers, useTrash } from '../../store/trashStore';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { parseFloorCount, parseFloorHeight } from '../../lib/floorInputs';
@@ -17,6 +17,7 @@ import { useUi } from '../../store/uiStore';
 import { confirmedCount } from '../../lib/names';
 
 const ROLES = Object.keys(LAYER_ROLE_LABEL) as LayerRole[];
+const PIPING_MODES = Object.keys(PIPING_MODE_LABEL) as PipingMode[];
 
 export function LayersPage() {
   const { projectId, project, analysis } = useCurrent();
@@ -32,6 +33,11 @@ export function LayersPage() {
   const [floorHeight, setFloorHeight] = useState('');
   /** 도면 단위. ''(자동)이면 A03에 보내지 않고 서버가 읽는다 */
   const [unit, setUnit] = useState<'' | 'MM' | 'M'>('');
+  const [pipingMode, setPipingMode] = useState<PipingMode>('NEW_ROUTE');
+  /** 담당자가 이 칸들을 고친 뒤에는 분석 갱신으로 처음 값을 다시 채우지 않는다 */
+  const inputsEdited = useRef(false);
+  const filledFor = useRef<string | null>(null);
+  const edit = <T,>(set: (v: T) => void) => (v: T) => { inputsEdited.current = true; set(v); };
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   /**
@@ -59,11 +65,15 @@ export function LayersPage() {
   }, [a?.analysisId, a?.layers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    const suggested = a?.suggestedInputs?.floorCount?.value;
-    setFloorCount(a?.input.floorCount != null ? String(a.input.floorCount) : suggested != null ? String(suggested) : '');
-    setFloorHeight(a?.input.floorHeightM != null ? String(a.input.floorHeightM) : '');
-    setUnit(a?.input.unit === 'MM' || a?.input.unit === 'M' ? a.input.unit : '');
-  }, [a?.analysisId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!a) return;
+    // 분석이 바뀌면 처음부터. 같은 분석이 REVIEW가 되며 제안이 들어올 때는 고친 칸이 없을 때만 다시 채운다
+    if (filledFor.current !== a.analysisId) { filledFor.current = a.analysisId; inputsEdited.current = false; } else if (inputsEdited.current) return;
+    const suggested = a.suggestedInputs?.floorCount?.value;
+    setFloorCount(a.input.floorCount != null ? String(a.input.floorCount) : suggested != null ? String(suggested) : '');
+    setFloorHeight(a.input.floorHeightM != null ? String(a.input.floorHeightM) : '');
+    setUnit(a.input.unit === 'MM' || a.input.unit === 'M' ? a.input.unit : '');
+    setPipingMode(initialPipingMode(a));
+  }, [a?.analysisId, a?.state, a?.suggestedInputs, a?.input]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 휴지통에서 되돌리거나 여기서 지우면 역할을 맞춘다: 지운 레이어는 해당 없음, 되돌린 레이어는 처음 값
   const prevHidden = useRef(hidden);
@@ -142,6 +152,7 @@ export function LayersPage() {
   const floorError = count.error ?? height.error;
   const suggestion = a.suggestedInputs?.floorCount ?? null;
   const usingSuggestion = !!suggestion && count.value === suggestion.value;
+  const modeSuggestion = a.suggestedInputs?.pipingMode && isPipingMode(a.suggestedInputs.pipingMode.value) ? a.suggestedInputs.pipingMode : null;
   const openConfirm = () => {
     if (floorError) return notify(floorError);
     setConfirm(true);
@@ -183,6 +194,7 @@ export function LayersPage() {
     hiddenLayers.length > 0 && `목록에서 지운 ${hiddenLayers.length}개`,
     count.value != null && `층 수 ${count.value}`,
     height.value != null && `층고 ${height.value} m`,
+    `공사 방식 ${PIPING_MODE_LABEL[pipingMode]}`,
   ].filter(Boolean).join(', ');
 
   const submit = async () => {
@@ -193,7 +205,7 @@ export function LayersPage() {
     try {
       // 역할 확정 · 수정은 항상 새 분석 (A03 + layerRoles). 이전 분석은 덮어쓰지 않음.
       // A04 input(범위 · 단위 · 축척 · 배관 방식 · 배관 잇기 지정)은 그대로 다시 보낸다
-      const r = await api.startAnalysis(projectId, reanalysisBody(a, p, { layerRoles: roles, floorCount: count.value ?? null, floorHeightM: height.value ?? null, unit: unit || null }));
+      const r = await api.startAnalysis(projectId, reanalysisBody(a, p, { layerRoles: roles, floorCount: count.value ?? null, floorHeightM: height.value ?? null, unit: unit || null, pipingMode }));
       setConfirm(false);
       await qc.invalidateQueries({ queryKey: qk.project(projectId) });
       await qc.invalidateQueries({ queryKey: qk.projects });
@@ -229,12 +241,12 @@ export function LayersPage() {
         : aiOn && <Info kind="warn">표시할 AI 후보가 없습니다. 역할을 직접 지정해 주세요.</Info>}
       {err != null && <ErrorBox error={err} />}
       <div className="card pad20 stack14">
-        <b>층 수 · 층고 · 도면 단위 <span className="mut12">선택 · 수직 구간과 길이 계산용</span></b>
+        <b>층 수 · 층고 · 도면 단위 · 공사 방식 <span className="mut12">선택 · 수직 구간과 길이 계산용</span></b>
         <div className="grid3 g12">
           <div className="stack14" style={{ gap: 6 }}>
             <label className="f">층 수
               <input type="number" inputMode="numeric" min={1} step={1} value={floorCount} placeholder="예: 3"
-                onChange={(e) => setFloorCount(e.target.value)} aria-invalid={!!count.error} aria-describedby={count.error ? 'floor-count-error' : undefined} />
+                onChange={(e) => edit(setFloorCount)(e.target.value)} aria-invalid={!!count.error} aria-describedby={count.error ? 'floor-count-error' : undefined} />
             </label>
             {count.error && <small id="floor-count-error" role="alert" style={{ color: 'var(--err)', fontSize: 12 }}>{count.error}</small>}
             {suggestion && (usingSuggestion
@@ -242,20 +254,20 @@ export function LayersPage() {
               : <div className="mut12" role="note">
                 도면에서 찾은 층 수: <b className="num">{suggestion.value}</b> (근거: {suggestion.evidenceText}){' '}
                 <button type="button" className="btn b-ghost sm" aria-label={`도면에서 찾은 층 수 ${suggestion.value} 적용`}
-                  onClick={() => setFloorCount(String(suggestion.value))}>적용</button>
+                  onClick={() => edit(setFloorCount)(String(suggestion.value))}>적용</button>
               </div>)}
           </div>
           <div className="stack14" style={{ gap: 6 }}>
             <label className="f">층고 (m)
               <input type="number" inputMode="decimal" min={0} step="any" value={floorHeight} placeholder="예: 3.6"
-                onChange={(e) => setFloorHeight(e.target.value)} aria-invalid={!!height.error} aria-describedby={height.error ? 'floor-height-error' : undefined} />
+                onChange={(e) => edit(setFloorHeight)(e.target.value)} aria-invalid={!!height.error} aria-describedby={height.error ? 'floor-height-error' : undefined} />
             </label>
             {height.error && <small id="floor-height-error" role="alert" style={{ color: 'var(--err)', fontSize: 12 }}>{height.error}</small>}
             {!floorHeight.trim() && <div className="mut12" role="note">도면에 층고가 없어 직접 입력합니다. 비우면 수직 구간은 보류됩니다.</div>}
           </div>
           <div className="stack14" style={{ gap: 6 }}>
             <label className="f">도면 단위
-              <select value={unit} onChange={(e) => setUnit(e.target.value as '' | 'MM' | 'M')}>
+              <select value={unit} onChange={(e) => edit(setUnit)(e.target.value as '' | 'MM' | 'M')}>
                 <option value="">자동 (도면에서 읽음)</option>
                 <option value="MM">mm</option>
                 <option value="M">m</option>
@@ -263,6 +275,21 @@ export function LayersPage() {
             </label>
             <div className="mut12">단위가 적혀 있지 않은 도면이면 mm나 m를 골라 주세요.</div>
           </div>
+        </div>
+        <div className="stack14" style={{ gap: 6 }}>
+          <label className="f">공사 방식
+            <select value={pipingMode} onChange={(e) => edit(setPipingMode)(e.target.value as PipingMode)}>
+              {PIPING_MODES.map((m) => <option key={m} value={m}>{PIPING_MODE_LABEL[m]}</option>)}
+            </select>
+          </label>
+          {modeSuggestion && (modeSuggestion.value === pipingMode
+            ? <div className="mut12" role="note">공고문 · 시방서에서 찾은 공사 방식입니다. 근거: {modeSuggestion.evidenceText}</div>
+            : <div className="mut12" role="note">
+              문서에서 찾은 공사 방식: <b>{PIPING_MODE_LABEL[modeSuggestion.value]}</b> (근거: {modeSuggestion.evidenceText}){' '}
+              <button type="button" className="btn b-ghost sm" aria-label={`문서에서 찾은 공사 방식 ${PIPING_MODE_LABEL[modeSuggestion.value]} 적용`}
+                onClick={() => edit(setPipingMode)(modeSuggestion.value)}>적용</button>
+            </div>)}
+          {pipingMode === 'REUSE_PIPE' && <div className="mut12" role="note">기존 배관 재사용은 관경도 SHD 필수 값이 됩니다.</div>}
         </div>
         {!floorError && count.value == null && height.value != null
           && <Info kind="warn" style={{ margin: 0 }}>층 수가 비어 있습니다. 수직 구간은 층 수와 층고가 모두 있어야 계산됩니다. 지금은 수직 구간이 보류됩니다.</Info>}

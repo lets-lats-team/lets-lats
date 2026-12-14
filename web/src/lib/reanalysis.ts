@@ -1,4 +1,4 @@
-import type { Analysis, LayerRole, Project, StartAnalysisBody, TopologyHints } from '../api/contracts';
+import { PIPING_MODE_LABEL, type Analysis, type LayerRole, type PipingMode, type Project, type StartAnalysisBody, type TopologyHints } from '../api/contracts';
 import { newRequestId } from './util';
 
 /**
@@ -13,6 +13,8 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
   floorHeightM?: number | null;
   /** 도면 단위 MM · M. null이면 보내지 않는다(자동) */
   unit?: string | null;
+  /** 공사 방식. undefined면 지금 분석의 값을 다시 보낸다 */
+  pipingMode?: PipingMode;
   topologyHints?: TopologyHints | null;
 }): StartAnalysisBody {
   const i = a.input;
@@ -25,13 +27,29 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
     scope: i.scope ?? undefined,
     unit: pick(change.unit, i.unit),
     scale: i.scale ?? undefined,
-    pipingMode: i.pipingMode ?? undefined,
+    pipingMode: change.pipingMode ?? i.pipingMode ?? undefined,
     floorCount: pick(change.floorCount, i.floorCount),
     floorHeightM: pick(change.floorHeightM, i.floorHeightM),
     layerRoles: roles,
     ...(hints && (hints.links.length || hints.units.length) ? { topologyHints: hints } : {}),
     requestId: newRequestId(),
   };
+}
+
+export const isPipingMode = (v: unknown): v is PipingMode => Object.keys(PIPING_MODE_LABEL).includes(v as string);
+const asPipingMode = (v: unknown): PipingMode | null => (isPipingMode(v) ? v : null);
+
+/**
+ * 레이어 역할 화면의 공사 방식 처음 값. 네 값 밖의 글자는 없는 것으로 본다.
+ * A03은 공사 방식이 없으면 NEW_ROUTE로 저장하므로 첫 분석(layerRoles 없음 · 빈 객체)의 NEW_ROUTE 입력은 정한 값이 아니다.
+ * 그때만 공고문 · 시방서 제안을 먼저 쓰고, 그 밖에는 담당자가 보낸 입력을 덮어쓰지 않는다
+ */
+export function initialPipingMode(a: Analysis): PipingMode {
+  const input = asPipingMode(a.input.pipingMode);
+  const suggested = asPipingMode(a.suggestedInputs?.pipingMode?.value);
+  const first = !a.input.layerRoles || Object.keys(a.input.layerRoles).length === 0;
+  if (first && suggested && (!input || input === 'NEW_ROUTE')) return suggested;
+  return input ?? 'NEW_ROUTE';
 }
 
 /**
