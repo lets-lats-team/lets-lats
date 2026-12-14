@@ -786,6 +786,59 @@ def test_capacity_number_and_unit_are_paired(quote, value, unit, ok):
     assert (why is None) == ok, why
 
 
+@pytest.mark.parametrize("quote, value, ok", [
+    ("냉방 및 난방능력은 각각 28, 31.5 kW 이상", "28", True),             # '각각'이 앞 숫자에 용량 이름을 준다
+    ("냉방 및 난방능력은 각각 28, 31.5 kW 이상", "31.5", True),
+    ("냉방능력 28부터 32 kW까지", "28", True),
+    ("냉방능력 28 혹은 31.5 kW", "28", True),
+    ("실외기 번호 2부터 냉방 28 kW 적용", "2", False),                  # 이름 없는 숫자는 '부터'로 단위를 빌리지 않는다
+    ("실외기 번호 2부터 냉방 28 kW 적용", "28", True),
+    ("냉방능력(kW) : (28) 이상", "28", True),                          # 용량 머리글 바로 뒤의 값은 항목 번호가 아니다
+    ("냉방능력(kW) 28. 난방능력(kW) 31.5", "28", True),
+    ("냉방능력(kW) 28. 난방능력(kW) 31.5", "31.5", True),
+    ("1) 냉방 28 이상 2) 난방 32 kW", "28", True),
+    ("1) 냉방능력(kW) 28 이상 2) 난방능력(kW) 32 이상", "28", True),
+    ("1) 냉방능력(kW) 28 이상 2) 난방능력(kW) 32 이상", "2", False),
+    ("냉방능력(kW) 1) 실내기 28 이상 2) 실외기 32 이상", "1", False),      # 머리글 뒤라도 품목 설명이 이어지면 항목 번호다
+    ("냉방능력(kW) 1) 실내기 28 이상 2) 실외기 32 이상", "2", False),
+    ("냉방능력(kW) 1) 실내기 28 이상 2) 실외기 32 이상", "28", True),
+    ("냉방능력(kW) 1) 실내기 28 이상 2) 실외기 32 이상", "32", True),
+    ("냉방능력(kW) (1) 실내기 28 이상 (2) 실외기 32 이상", "1", False),
+    ("냉방능력(kW) (1) 실내기 28 이상 (2) 실외기 32 이상", "28", True),
+    ("냉방능력(kW) 1. 실내기 28 이상 2. 실외기 32 이상", "1", False),
+    ("냉방능력(kW) 1. 실내기 28 이상 2. 실외기 32 이상", "28", True),
+    ("정격능력(kW) 1) 냉방 28 이상 2) 난방 32 이상", "1", False),          # 번호 뒤에 용량 낱말이 와도 번호다
+    ("정격능력(kW) 1) 냉방 28 이상 2) 난방 32 이상", "2", False),
+    ("정격능력(kW) 1) 냉방 28 이상 2) 난방 32 이상", "28", True),
+    ("정격능력(kW) 1) 냉방 28 이상 2) 난방 32 이상", "32", True),
+    ("정격능력(kW) (1) 냉방 28 이상 (2) 난방 32 이상", "1", False),
+    ("정격능력(kW) (1) 냉방 28 이상 (2) 난방 32 이상", "28", True),
+    ("정격능력(kW) 1. 냉방 28 이상 2. 난방 32 이상", "1", False),
+    ("정격능력(kW) 1. 냉방 28 이상 2. 난방 32 이상", "28", True),
+    ("실외기 수량 2 이상 각각 냉방능력 28 kW 이상", "2", False),           # '각각', '모두'는 앞 숫자의 단위를 빌려 주지 않는다
+    ("실외기 수량 2 이상 각각 냉방능력 28 kW 이상", "28", True),
+    ("실외기 수량 2 이상 모두 냉방능력 28 kW 이상", "2", False),
+    ("실외기 수량 2 이상 모두 냉방능력 28 kW 이상", "28", True),
+    ("Cooling 28 kW / Heating 31.5 kW", "28", True),
+    ("실외기 2대, 냉방 28 kW", "2", False),
+    ("3상 380V 60Hz, 냉방 28 kW", "3", False),
+    ("냉방 23/26 kW", "23", True),
+])
+def test_capacity_sharing_words_and_header_values(quote, value, ok):
+    why = checks.check_standard_quote(quote, quote, "capacity_kw", value, "kW")
+    assert (why is None) == ok, why
+
+
+@pytest.mark.parametrize("quote, value, ok", [
+    ("1.5 kW 이상", "1.5", True), ("1.5 ㎾ 이상", "1.5", True), ("1.5 (kW) 이상", "1.5", True),
+    ("1.1 냉방능력(kW) 28", "1.1", False), ("1.1 냉방능력(kW) 28", "28", True),
+])
+def test_clause_number_equal_to_value_is_kept_when_unit_follows(quote, value, ok):
+    no = quote.split()[0]
+    source = quote if no == "1.1" else f"1.5 실내기 냉방능력은 {quote}으로 한다."
+    assert (checks.check_standard_quote(quote, source, "capacity_kw", value, "kW", clause_no=no) is None) == ok
+
+
 @pytest.mark.parametrize("no, value, ok", [("1.1", "1.1", False), ("1.1#2", "1.1", False), ("1.1", "28.0", True),
                                            ("2.3", "1.1", True), ("1.", "1.1", True)])
 def test_own_decimal_clause_number_is_not_capacity(no, value, ok):
