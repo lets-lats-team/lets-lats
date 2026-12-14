@@ -244,9 +244,9 @@ export function PipeLinkPage() {
 
         <div className="lk-draw">
           <div className="lk-step" role="status">
-            {!picked ? <span><b>1.</b> 이을 <b>열린 끝</b>(큰 점)을 누르세요. 종류를 모르는 장비(마름모)를 누르면 종류를 정할 수 있습니다.</span>
+            {!picked ? <span><b>1.</b> <b>빨간 점</b>을 누르세요. 빨간 점은 아직 이어지지 않은 배관 끝입니다. 종류를 모르는 장비(마름모)를 누르면 종류를 정할 수 있습니다.</span>
               : pick!.kind === 'terminal' ? <>
-                <span><b>2.</b> <b>{picked.fr.systemKey}</b>의 끝을 골랐습니다. 이어질 <b>열린 끝</b>이나 <b>실외기</b>를 누르세요.</span>
+                <span><b>2.</b> <b>{picked.fr.systemKey}</b>의 끝을 골랐습니다. 이을 다른 <b>빨간 점</b>이나 <b>실외기</b>(채운 사각형)를 누르세요. 배관 선 중간에는 이을 수 없습니다.</span>
                 <button type="button" className="btn b-sec sm" onClick={outdoorHere}>여기에 실외기</button>
                 <button type="button" className="btn b-ghost sm" onClick={() => setPick(null)}>취소 (Esc)</button>
               </> : <>

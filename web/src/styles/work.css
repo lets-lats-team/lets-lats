@@ -436,10 +436,13 @@
 .tv-legend i { display: inline-block; width: 10px; height: 10px; }
 .tv-legend .lg-open { border-radius: 50%; background: var(--brand); }
 .tv-legend .lg-ou { border-radius: 2px; background: var(--cad-unit); }
+.tv-legend .lg-in { border: 1.5px solid var(--cad-unit); border-radius: 2px; background: var(--cad-unit-fill); }
+.tv-legend .lg-end { width: 6px; height: 6px; margin: 0 2px; border-radius: 50%; background: var(--cad-unit); }
 .tv-legend .lg-unit { background: var(--cad-sel); transform: rotate(45deg) scale(.8); }
 .tv-legend .lg-link { height: 0; width: 14px; border-top: 2px dashed var(--brand); }
 .tv-legend .lg-done { height: 3px; width: 14px; background: var(--cad-pipe); opacity: .35; }
 .tv { --cad-unit-fill: var(--card); }
+[data-theme='dark'] .tv { --cad-room: #6b727d; }
 
 @media (max-width: 1180px) { .lk { grid-template-columns: 220px minmax(0, 1fr) 240px; } }
 @media (max-width: 980px) {
@@ -453,7 +456,13 @@
 .tv-unit.done, .tv-open.done { opacity: .3; }
 /* 누르는 범위(44px)는 코드에서 가장 가까운 점으로 고른다. 큰 원끼리 서로 가리지 않게 눌림은 받지 않는다 */
 .tv-hit { pointer-events: none; }
-@media (max-width: 600px) { .tv-legend { display: none; } }
+/* 좁은 화면에서는 [기호 설명] 단추로 펼친다(오른쪽 위 확대 단추와 겹치지 않게 왼쪽 아래) */
+.tv-legend-btn { display: none; position: absolute; left: 10px; bottom: 10px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--t1); font-size: 12px; cursor: pointer; }
+@media (max-width: 600px) {
+  .tv-legend-btn { display: block; }
+  .tv-legend { display: none; bottom: 48px; right: 10px; }
+  .tv-legend[data-open='true'] { display: flex; }
+}
 
 /* 두 AI의 답이 다를 때 고르는 단추 */
 .lr-pick-roles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; white-space: normal; }

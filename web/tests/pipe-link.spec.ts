@@ -86,9 +86,14 @@ test.describe('배관 잇기 화면', () => {
     // 고르고 Esc로 취소
     const step = page.locator('.lk-step');
     await ends(page, 'PIPE-1 열린 끝').click();
-    await expect(step).toContainText('PIPE-1의 끝을 골랐습니다');
+    await expect(step).toContainText('PIPE-1의 끝을 골랐습니다. 이을 다른 빨간 점이나 실외기(채운 사각형)를 누르세요. 배관 선 중간에는 이을 수 없습니다.');
     await page.keyboard.press('Escape');
-    await expect(step).toContainText('이을 열린 끝(큰 점)을 누르세요');
+    await expect(step).toContainText('빨간 점을 누르세요. 빨간 점은 아직 이어지지 않은 배관 끝입니다.');
+    // 범례(aria-hidden)는 그림의 일곱 모양을 모두 설명한다
+    await expect(page.locator('.tv-legend span')).toHaveText(['이을 배관 끝', '실외기', '실내기', '실내기 연결점', '종류 확인 필요 장비', '직접 이은 곳', '완성된 계통']);
+    // 넓은 화면은 늘 보이고 [기호 설명] 단추는 없다
+    await expect(page.locator('.tv-legend')).toBeVisible();
+    await expect(page.getByRole('button', { name: '기호 설명' })).toBeHidden();
 
     // 끝 → 실외기. 층 차이는 기본값이 없고 비우면 넘어가지 않는다
     await ends(page, 'PIPE-1 열린 끝').click();
@@ -200,5 +205,16 @@ test.describe('배관 잇기 화면', () => {
     await page.getByRole('button', { name: 'PIPE-2 묶음 보기' }).click();
     await expect(page.locator('.tv-svg')).toBeVisible();
     await expect(page.locator('.lk-list')).toBeHidden();
+    // 기호 설명은 단추를 눌러야 보인다
+    const toggle = page.getByRole('button', { name: '기호 설명' });
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('.tv-legend')).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.tv-legend')).toBeVisible();
+    await expect(page.locator('.tv-legend span')).toHaveCount(7);
+    await toggle.click();
+    await expect(page.locator('.tv-legend')).toBeHidden();
   });
 });
