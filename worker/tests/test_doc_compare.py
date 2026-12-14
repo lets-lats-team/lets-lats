@@ -406,12 +406,17 @@ def test_kind_conflict_line_points_to_the_held_row():
     assert all(e in line["evidence"] for c in held.candidates.values() for e in c.evidence)
 
 
-@pytest.mark.parametrize("item", ["실외기(실내 설치형)", "실내기 (실외 포함)"])
+@pytest.mark.parametrize("item", ["실외기(실내 설치형)", "실내기 (실외 포함)", "실내기 및 실 외 기"])
 @pytest.mark.parametrize("qty", [1, 2])
 def test_counted_row_naming_both_kinds_is_not_compared(item, qty):
     units = _units("XQ100AB01", 1) + _units("", 1, "OUTDOOR_UNIT")
     line = _by_model(compare_boq(units, [_row(5, "XQ100AB01", qty, item=item)]))["XQ100AB01"]
     assert line["verdict"] == "NOT_COMPARABLE"
+
+
+def test_room_name_before_outdoor_unit_is_not_indoor():
+    line, = compare_boq(_units("XQ200OD01", 1, "OUTDOOR_UNIT"), [_row(5, "XQ200OD01", 1, item="기계실 내 실외기")])
+    assert line["verdict"] == "MATCH"
 
 
 def test_zero_on_both_sides_gives_no_line():
@@ -684,6 +689,8 @@ def test_capacity_from_spec(spec, kw):
     ("GHP 실외기", "OUTDOOR_UNIT"), ("시스템 냉난방기 실내기", "INDOOR_UNIT"), ("멀티 실외기(에너지효율 1등급)", "OUTDOOR_UNIT"),
     ("천장형 냉난방기(4way)", None), ("실내기 및 실외기", None), ("", None),
     ("실외기 제외 냉난방기", None), ("실내기(판넬 별도)", "INDOOR_UNIT"),
+    ("기계실 내 실외기", "OUTDOOR_UNIT"), ("실 외 / 실 내 기", None),
+    ("실 외 기", "OUTDOOR_UNIT"), ("기계실 내 기존 실외기", "OUTDOOR_UNIT"), ("기계실 내 기존 장비", None),
 ])
 def test_kind_from_item(item, kind):
     assert kind_from_item(item) == kind
