@@ -9,6 +9,7 @@ G2 (D-021, 보류 코드 AI_NO_EVIDENCE)
   model은 모델명이 quote 안에 영숫자 경계로, capacity_kw는 숫자와 단위가 quote 안에 있어야 한다.
   숫자 바로 뒤에 다른 단위가 붙어 있으면 그 단위의 값이므로 탈락한다 ('9,000 W, 난방 11 kW'의 9,000 kW).
   모델명 속 숫자, 항목 번호('1)', '(1)', '1.', 원문자 ①), 잘못된 쉼표 숫자(12,34)는 용량 숫자로 세지 않는다.
+  다만 용량 머리글 바로 뒤에서 '이상'으로 끝나거나 다음 용량 머리글로 이어지는 값('냉방능력(kW) : (28) 이상')은 항목 번호로 지우지 않는다.
   piping_mode는 원문 부분 문자열 일치만 본다 (근거 낱말 검사는 하지 않음)
 G3 (보류 코드 AI_OUT_OF_DOMAIN)
   표준 키 밖, 연산자 6개 밖, model 형식(빈 쉼표 항목 포함), capacity_kw 범위 값과 환산할 수 없는 단위
@@ -184,8 +185,10 @@ _QUOTE_NUMBER = re.compile(
 _ITEM_NUMBER = re.compile(r"^\s*\(?\d+(?:\)|\.(?!\d))|(?<![\da-z-])(?<!\d[.,])"
                           r"(?:(?:\(\d+\)|\d+\))(?=\s*[가-힣a-z\d])|\d+\.(?=\s*[가-힣a-z]))(?!\s*(?:k?w|kcal|hp|rt)(?![a-z]))")
 # 두 숫자가 단위를 나눠 쓸 때 사이에 오는 글자: '23/26 kW', '5~7 kW', '28 이상, 난방 31.5 kW'
-_SHARING = re.compile(r"[,;~∼〜˜/\-–—−·・]|또는|및|내지|와|과|에서|이상|이하|초과|미만")
+_SHARING = re.compile(r"[,;~∼〜˜/\-–—−·・]|또는|및|내지|와|과|에서|이상|이하|초과|미만|부터|혹은")
 _SHARING_WORDS = re.compile(r"최대|최소|정격|표준|저온|고온|냉방|난방|능력|용량|cooling|heating|max|min|\b[ch]\b|[은는이의시약며고]")
+# 숫자 앞 이름 판정에서만 쓴다. 숫자 사이 글자로 쓰면 '수량 2 이상 각각 냉방능력 28 kW'의 2가 단위를 빌린다
+_LABEL_WORDS = re.compile(_SHARING_WORDS.pattern + "|각각|모두")
 
 
 def _shares_unit(between: str) -> bool:
@@ -200,12 +203,24 @@ def _labeled(before: str) -> bool:
     label = None
     for label in _LABEL.finditer(before):
         pass
-    return label is not None and not _SHARING_WORDS.sub("", before[label.end():]).strip(" :()")
+    return label is not None and not _LABEL_WORDS.sub("", before[label.end():]).strip(" :()")
+
+
+_LABEL_END = re.compile(r"(?:냉방|난방|능력|용량|정격|cooling|heating)\s*(?:[(\[][^()\[\]]*[)\]])?\s*:?\s*$")
+
+
+# 용량 머리글 바로 뒤의 숫자를 값으로 보는 경우. ')' 꼴('28)', '(28)')은 뒤가 '28) 이상'처럼 끝나야 하고 ('1) 냉방'의 1은 번호다)
+# '.' 꼴은 뒤가 '28. 난방능력(kW)'처럼 그 자체로 머리글이어야 한다
+_VALUE_NEXT_PAREN = re.compile(r"\s*(?:$|이상|이하|초과|미만|[,/])")
+_VALUE_NEXT_DOT = re.compile(r"\s*[가-힣a-z]*(?:냉방|난방|능력|용량)[가-힣a-z]*\s*[(\[:]")
 
 
 def _drop_item_number(m: re.Match) -> str:
-    """앞에서 연 괄호를 닫는 숫자('(냉방 28 kW, 32) 이상')는 값이라 남긴다."""
+    """앞에서 연 괄호를 닫는 숫자('(냉방 28 kW, 32) 이상')와 용량 머리글 바로 뒤에서 값처럼 끝나는 숫자('냉방능력(kW) : (28) 이상',
+    '냉방능력(kW) 28. 난방')는 값이라 남긴다. '냉방능력(kW) 1) 실내기 28'의 1은 번호다."""
     before = m.string[:m.start()]
+    if _LABEL_END.search(before) and (_VALUE_NEXT_PAREN if m.group()[-1] == ")" else _VALUE_NEXT_DOT).match(m.string, m.end()):
+        return m.group()
     closes = m.group()[0] != "(" and m.group()[-1] == ")" and before.rfind("(") > before.rfind(")")
     return m.group() if closes else ";"
 
@@ -215,7 +230,7 @@ def _quote_numbers(quote: str, unit: str) -> set[float]:
     단위가 없는 숫자는 다음일 때만 받는다 ('3상 380V, 냉방 28 kW'의 3처럼 다른 숫자의 kW를 빌리지 않게)
       - 단위가 머리글처럼 숫자와 떨어져 있다: '냉방능력(kW) 28.0'
       - 바로 뒤 숫자와 단위를 나눠 쓴다: '23/26 kW', '냉방 28, 난방 31.5 kW'. 쉼표로 이으면 앞 숫자에도 용량 이름이 있어야
-        한다 ('실외기 2, 냉방 28 kW'의 2는 수량이다)
+        한다 ('실외기 2, 냉방 28 kW'의 2는 수량이다). '28부터 32 kW', '28 혹은 31.5 kW'도 같다
       - 같은 단위의 값 바로 뒤에서 괄호나 문장이 끝난다: '(28 kW, 32)'"""
     q = re.sub("[①-⑳㉑-㉟㊱-㊿]", ";", normalize_text(quote))      # NFKC가 ①을 1로 바꾸기 전에 뺀다
     q = unicodedata.normalize("NFKC", q).lower().replace("|", " ")
@@ -231,7 +246,7 @@ def _quote_numbers(quote: str, unit: str) -> set[float]:
     for i, gap in enumerate(gaps):      # '냉방 23, 28, 32 kW'의 28은 앞 숫자의 이름을 잇는다
         labeled.append(_labeled(gap) or (i > 0 and not ok[i - 1] and labeled[-1] and not gap.strip(" ,/")))
     for i in reversed(range(len(found) - 1)):
-        if not ok[i] and _shares_unit(gaps[i + 1]) and (labeled[i] or not re.search("[,;]", gaps[i + 1])):
+        if not ok[i] and _shares_unit(gaps[i + 1]) and (labeled[i] or not re.search("[,;]|부터|혹은", gaps[i + 1])):
             ok[i] = ok[i + 1]
     for i in range(1, len(found)):
         if not ok[i] and gaps[i].strip() in (",", "/") and re.match(r"\s*(?:[).]|$)", q[found[i].end():]):
@@ -261,6 +276,7 @@ def check_standard_quote(quote: str, source: str, attribute: str, value: str, un
     값 근거는 설계서보다 엄격한 곳: 모델명은 인용문 안에 영숫자 경계로, 용량은 숫자와 단위(unit)가 모두 인용문 안에
     있어야 한다. piping_mode는 D-021 부분 문자열 일치만 본다.
     clause_no를 주면 인용문 맨 앞에 있는 그 조항의 소수점 번호('1.1 냉방능력(kW) 28')는 용량 숫자로 세지 않는다.
+    바로 뒤에 용량 단위가 오면('1.5 kW 이상') 번호가 아니라 값이다.
     item이나 attribute가 'other'면 D-021 인용문 일치만 보고 값 근거 검사는 건너뛴다 (G3가 AI_OUT_OF_DOMAIN 보류)."""
     q = g2_strict(quote)
     if not q:
@@ -286,7 +302,9 @@ def check_standard_quote(quote: str, source: str, attribute: str, value: str, un
             return f"용량 단위 '{unit}'가 인용문에 없음 (9,000 W를 kW로 읽는 것 같은 단위 오류)"
         # 붙여 읽은 숫자(numbers)에도 있어야 한다: '5. 6 kW'의 6, 표 'AC-1 | 2'의 2처럼 잘린 조각을 막는다
         own = re.search(r"(\d+(?:\.\d+)+)(?:#\d+)?$", clause_no)
-        body = re.sub(rf"^{re.escape(own[1])}(?!\d|\.\d)\.?", "", q) if own else q
+        # 뒤에 용량 단위가 바로 오면 조항 번호가 아니라 값이다 ('1.5 kW 이상')
+        unit_next = r"(?!\s*[(\[]?\s*(?:k?w|㎾|kcal|hp|rt)(?![a-z]))"
+        body = re.sub(rf"^{re.escape(own[1])}(?!\d|\.\d){unit_next}\.?", "", q, flags=re.I) if own else q
         found = {float(n) for n in numbers(body)} & _quote_numbers(body, unit)
         missing = [n for n in nums if float(n) not in found]
         if missing:
