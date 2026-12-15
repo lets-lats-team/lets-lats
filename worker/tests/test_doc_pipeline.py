@@ -447,3 +447,161 @@ def test_hwp_source_ref_uses_clause_and_section(location, section):
     assert _source_ref(evidence) == {
         "documentId": document_id, "kind": "HWP", "location": {"clauseNo": "1.", "section": section},
     }
+
+
+# ---------- E1 시트 종류 판단 (설계 밖 제안: 내역서 부하 계산표 판정과 AI 판단) ----------
+
+LOAD_SHEET = [["구 분", "실 명", "실면적", "건물선정 부하량", "형식", "수량", "규 격"],     # 표본 B형 머리글 낱말
+              ["1층", "강의실", 30, 5000, "벽걸이", 2, "XQ100AB01"]]
+BOQ_ROWS = [["품명", "규격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 1], ["실외기", "XQ200AB01", "대", 2],
+            ["실내기", "XQ400AB01", "대", 1]]
+
+
+def _workbook(tmp_path, sheets):
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    for title, rows in sheets.items():
+        sheet = workbook.create_sheet(title)
+        for row in rows:
+            sheet.append(row)
+    tmp_path.mkdir(exist_ok=True)
+    path = tmp_path / "sheets.xlsx"
+    workbook.save(path)
+    return _doc("BOQ", path)
+
+
+def _sheet_reply(*sheets, kind="LOAD_CALC"):
+    evidence = [{"cell": "C1", "text": "실면적"}, {"cell": "D1", "text": "부하량"}]
+    return {"task": "SHEET_KIND", "sheets": [{"sheet": s, "kind": kind, "evidence": evidence, "reason": ""} for s in sheets]}
+
+
+def _sheet_items(result):
+    return {item["targetKey"]: item for item in result["items"] if item["targetKey"].endswith(":sheet_kind")}
+
+
+def test_e1_skips_load_sheet_before_l2(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([BOQ_REPLY]), "E1": FakeProvider([_sheet_reply("부하")], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 1 and len(providers["L2"].requests) == 1      # L2는 내역 시트만 읽는다
+    item = _sheet_items(result)["boq:부하:sheet_kind"]
+    assert item["status"] == "HELD" and item["holdCode"] is None
+    assert item["original"]["reason"] == "AI가 부하 계산표로 보고 대조에서 뺀 시트 '부하' (근거 C1 '실면적',D1 '건물선정 부하량')"
+    assert [ref["location"]["cell"] for ref in item["sourceRefs"]] == ["A1", "C1", "D1"]
+    assert not result["optionalDocFailed"]
+
+
+def test_without_e1_l2_reads_ambiguous_sheet_as_before(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([BOQ_REPLY, BOQ_REPLY])}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    assert len(providers["L2"].requests) == 2 and _sheet_items(result) == {}
+
+
+def test_e1_format_errors_hold_the_sheet(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([BOQ_REPLY]), "E1": FakeProvider([{"task": "X"}, {"task": "X"}], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 2 and len(providers["L2"].requests) == 1
+    item = _sheet_items(result)["boq:부하:sheet_kind"]
+    assert (item["holdCode"], item["verdict"]) == ("AI_NO_RESPONSE", "NOT_COMPARABLE")
+
+
+def test_e1_calls_stop_at_three_tasks(tmp_path):
+    sheets = {"내역": BOQ_ROWS, **{f"부하{i:02d}": LOAD_SHEET for i in range(13)}}       # 4개씩 묶으면 작업 4개
+    providers = {"L2": FakeProvider([BOQ_REPLY]), "E1": FakeProvider([], name="check")}    # 응답 없음 (호출 예외)
+    result = run_doc_compare(UNITS, [_workbook(tmp_path, sheets)], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 3
+    codes = {key: item["holdCode"] for key, item in _sheet_items(result).items()}
+    assert codes == {**{f"boq:부하{i:02d}:sheet_kind": "AI_NO_RESPONSE" for i in range(12)}, "boq:부하12:sheet_kind": "AI_BUDGET"}
+
+
+def test_e1_cap_spans_documents(tmp_path):
+    first = _workbook(tmp_path / "a", {"내역": BOQ_ROWS, **{f"부하{i:02d}": LOAD_SHEET for i in range(12)}})   # 작업 3개
+    second = _workbook(tmp_path / "b", {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([BOQ_REPLY, BOQ_REPLY]), "E1": FakeProvider([], name="check")}
+    result = run_doc_compare(UNITS, [first, second], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 3 and len(providers["L2"].requests) == 2    # 둘째 문서의 부하 시트는 읽지 않는다
+    assert _sheet_items(result)["boq:부하:sheet_kind"]["holdCode"] == "AI_BUDGET"
+
+
+def test_e1_format_retries_count_toward_the_call_cap(tmp_path):
+    first = _workbook(tmp_path / "a", {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    second = _workbook(tmp_path / "b", {"내역": BOQ_ROWS, "부하2": LOAD_SHEET})
+    e1 = FakeProvider([{"task": "X"}, _sheet_reply("부하"), {"task": "X"}, _sheet_reply("부하2")], name="check")
+    budget = _budget()
+    result = run_doc_compare(UNITS, [first, second], _ctx, {"L2": FakeProvider([BOQ_REPLY] * 2), "E1": e1}, budget)
+    assert len(e1.requests) == 3 and budget.calls == 5                               # 재요청까지 3회에서 멈추고 분석 예산에도 센다
+    items = _sheet_items(result)
+    assert items["boq:부하:sheet_kind"]["holdCode"] is None and items["boq:부하2:sheet_kind"]["holdCode"] == "AI_BUDGET"
+
+
+def test_e1_failure_keeps_l2_reading(tmp_path, monkeypatch):
+    from worker.roles.l2_boq import sheet_kind
+
+    def broken(ctx, doc):
+        raise ValueError("시험용 고장")
+
+    monkeypatch.setattr(sheet_kind.MODULE, "prepare", broken)
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([BOQ_REPLY, BOQ_REPLY]), "E1": FakeProvider([], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    assert len(providers["L2"].requests) == 2 and _sheet_items(result) == {}         # 결정 없이 지금처럼 읽는다
+    assert not result["optionalDocFailed"]
+
+
+def test_spent_budget_holds_e1_sheets(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([]), "E1": FakeProvider([], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget(calls=0))
+    assert providers["E1"].requests == [] and _sheet_items(result)["boq:부하:sheet_kind"]["holdCode"] == "AI_BUDGET"
+
+
+def test_held_sheets_stay_when_no_sheet_is_left_for_l2(tmp_path):
+    doc = _workbook(tmp_path, {"부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([]), "E1": FakeProvider([_sheet_reply("부하", kind="UNSURE")], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    assert result["optionalDocFailed"] and providers["L2"].requests == []          # L2는 EMPTY
+    assert _sheet_items(result)["boq:부하:sheet_kind"]["holdCode"] == "AI_UNREADABLE"
+
+
+def test_read_decision_adds_no_item(tmp_path):
+    doc = _workbook(tmp_path, {"부하": LOAD_SHEET})
+    reply = {"task": "SHEET_KIND", "sheets": [{"sheet": "부하", "kind": "BOQ", "reason": "",
+                                               "evidence": [{"cell": "F1", "text": "수량"}]}]}
+    providers = {"L2": FakeProvider([BOQ_REPLY]), "E1": FakeProvider([reply], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    assert len(providers["L2"].requests) == 1 and _sheet_items(result) == {}
+
+
+def test_e1_plan_needs_l2_and_key(monkeypatch):
+    from worker import analysis_docs, jobs
+    from worker.roles.l2_boq import sheet_kind
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert jobs.ai_plan(True, "E1", sheet_kind.MODULE) is None                     # 키가 없으면 E1 호출 0번
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
+    module, routing = jobs.ai_plan(True, "E1", sheet_kind.MODULE)
+    assert module is sheet_kind.MODULE and routing.limits("E1").max_tokens == 512
+
+    seen = {}
+
+    def compare(units, docs, context, providers, *args, **kwargs):
+        seen["roles"] = set(providers)
+        return {"items": [], "documentValues": [], "optionalDocFailed": False}
+
+    monkeypatch.setattr(analysis_docs.doc_pipeline, "run_doc_compare", compare)
+
+    class Route:
+        provider = verifier_provider = staticmethod(lambda role: role)
+        limits = staticmethod(lambda role: RoleLimits())
+
+    plans = {"L2": (None, Route()), "E1": (None, Route())}
+    result = {"items": [], "documentValues": [], "optionalDocFailed": False}
+    job = {"id": uuid4(), "document_id": uuid4()}
+    analysis_docs.compare_documents(job, [], {}, [{"role": "BOQ"}], plans, None, None, False, result)
+    assert seen["roles"] == {"L2", "E1"}
+    seen.clear()
+    analysis_docs.compare_documents(job, [], {}, [{"role": "SPEC"}], {"L3": (None, Route()), "E1": (None, Route())},
+                                    None, None, False, result)
+    assert seen["roles"] == {"L3"}                                               # 내역서가 없으면 E1을 만들지 않는다
