@@ -539,9 +539,9 @@ def test_명확한_내역에는_부하표_응답을_쓰지_않는다(tmp_path):
     reply["sheets"][0]["evidence"] = [{"cell": "F1", "text": "면적"}, {"cell": "G1", "text": "냉방부하"}]
     providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}]), "E1": FakeProvider([reply])}
     result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
-    assert providers["E1"].requests == []
-    item, = result["items"]
-    assert item["targetKey"] == "compare:boq:XQ100AB01" and item["verdict"] == "MATCH"
+    assert len(providers["E1"].requests) == 1 and providers["L2"].requests == []      # 부하표 답은 내역 머리글 근거로 보류
+    assert _sheet_items(result)["boq:내역:sheet_kind"]["holdCode"] == "AI_NO_EVIDENCE"
+    assert not any(i["verdict"] == "MATCH" for i in result["items"])
 
 
 def test_without_e1_l2_reads_ambiguous_sheet_as_before(tmp_path):
@@ -727,3 +727,109 @@ def test_e1_plan_needs_l2_and_key(monkeypatch):
     analysis_docs.compare_documents(job, [], {}, [{"role": "SPEC"}], {"L3": (None, Route()), "E1": (None, Route())},
                                     None, None, False, result)
     assert seen["roles"] == {"L3"}                                               # 내역서가 없으면 E1을 만들지 않는다
+
+
+# PR 89 검토 반례
+SELECTION_LOAD = [["호실", "면적", "냉방부하", "장비 선정"], [None, None, None, "장비명", "단위", "수량", "모델명"],
+                  ["101호", 30, 5000, "실내기", "대", 1, "XQ100AB01"]]
+
+
+def _compare_lines(result):
+    return {i["targetKey"]: i for i in result["items"] if i["targetKey"].startswith("compare:boq:")}
+
+
+def test_부하표_선정_칸은_내역으로_세지_않는다(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS[:2], "부하": SELECTION_LOAD})
+    reply = _sheet_reply("부하")
+    reply["sheets"][0]["evidence"] = [{"cell": "B1", "text": "면적"}, {"cell": "C1", "text": "냉방부하"}]
+    providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}]), "E1": FakeProvider([reply], name="check")}
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 1 and len(providers["L2"].requests) == 1   # 선정 칸 시트는 L2가 읽지 않는다
+    assert _sheet_items(result)["boq:부하:sheet_kind"]["holdCode"] is None
+    item = _compare_lines(result)["compare:boq:XQ100AB01"]
+    assert (item["verdict"], item["original"]["documentValue"]) == ("MATCH", "1")
+
+
+LATE_BOQ = ([["호실", "면적", "냉방부하"], ["101호", 30, 5000]] + [[f"안내 {i}"] for i in range(6)]
+            + [["품명", "규격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]])                 # 9행 내역 머리글
+
+
+def test_e1이_읽으라고_한_시트의_열을_못_잡으면_수량을_비교하지_않는다(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS[:2], "추가": LATE_BOQ})
+    e1 = _sheet_reply("추가", kind="BOQ")
+    e1["sheets"][0]["evidence"] = [{"cell": "A9", "text": "품명"}, {"cell": "D9", "text": "수량"}]
+    empty = {"task": "BOQ_MAP", "columns": {"item": "", "spec": "", "unit": "", "qty": ""}, "rows": []}
+    providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}, empty]),
+                 "E1": FakeProvider([e1], name="check")}
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    assert len(providers["L2"].requests) == 2 and "boq:추가:sheet_kind" not in _sheet_items(result)   # E1은 READ
+    item = _compare_lines(result)["compare:boq:XQ100AB01"]
+    assert (item["verdict"], item["holdCode"], item["original"]["difference"]) == ("NOT_COMPARABLE", "AI_OUT_OF_DOMAIN", None)
+    assert "추가" in item["original"]["reason"] and item["original"]["documentValue"] == "1"
+    assert {("추가", "D9"), ("추가", "A9")} <= {(r["location"]["sheet"], r["location"]["cell"]) for r in item["sourceRefs"]}
+
+
+KNOWN_LOAD = [["구분", "호 실 명", "면적", "냉방적용부하", "실 내 기"], [None] * 4 + ["모 델 명", "수량"],
+              ["1층", "사무실", 30, 5000, "XQ100AB01", 2]]                                # 규칙으로 빼는 알려진 부하표 (C2)
+
+
+@pytest.mark.parametrize("extra", [["선정 수량 합계", 1], ["※ 수량은 선정 근거"]])
+def test_부하표_아래_합계와_비고는_e1을_부르지_않는다(tmp_path, extra):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS[:2], "부하": KNOWN_LOAD + [extra]})
+    providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}]), "E1": FakeProvider([], name="check")}
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 0 and len(providers["L2"].requests) == 1
+    assert _compare_lines(result)["compare:boq:XQ100AB01"]["verdict"] == "MATCH"
+
+
+def test_l2_보류와_e1_보류가_겹치면_공통_우선순위로_코드를_고른다(tmp_path):
+    rows = [BOQ_ROWS[0], ["실내기", "XQ100AB01", "대", -1]]                                    # L2: 음수 수량 AI_OUT_OF_DOMAIN
+    doc = _workbook(tmp_path, {"내역": rows, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}]),
+                 "E1": FakeProvider([TimeoutError("시간 초과")], name="check")}                  # E1: AI_NO_RESPONSE
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    lines = _compare_lines(result)
+    assert lines and all((i["verdict"], i["holdCode"]) == ("NOT_COMPARABLE", "AI_NO_RESPONSE") for i in lines.values())
+
+
+def test_제목_줄의_면적_부하로_아래_내역을_빼지_않는다(tmp_path):
+    rows = [["장비 내역서", None, None, None, None, None, "면적 30㎡", "냉방부하 5kW"],
+            ["품명", "규격", "단위", "수량", "단가", "금액"], ["실내기", "XQ100AB01", "대", 2, 100, 200]]
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS[:2], "추가": rows})
+    reply = _sheet_reply("추가")
+    reply["sheets"][0]["evidence"] = [{"cell": "G1", "text": "면적"}, {"cell": "H1", "text": "냉방부하"}]
+    providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}]), "E1": FakeProvider([reply], name="check")}
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    assert _sheet_items(result)["boq:추가:sheet_kind"]["holdCode"] == "AI_NO_EVIDENCE"
+    assert _compare_lines(result)["compare:boq:XQ100AB01"]["verdict"] == "NOT_COMPARABLE"   # 추가 2대를 빼고 일치로 보지 않는다
+
+
+@pytest.mark.parametrize("header", [["장비", "사양", "수량"], ["장비", "MODEL", "QTY"], ["기기", "형식", "합계수량"],
+                                    ["기기", "형식", "수량", "※ 지급자재"], ["기기", "형식", "1층 수량", "2층 수량"],
+                                    ["비고", "기기", "형식", "수량"], ["기기", "형식", "수량", "합계"],
+                                    ["합계 수량", "기기", "형식"], ["기기", "형식", "수량", 2025, 2026],
+                                    ["※ 지급자재", "기기", "형식", "수량"], ["장비", "형식", "수량", "적용면적", "냉방부하"]])
+def test_부하표_아래_장비표가_있으면_시트를_통째로_빼지_않는다(tmp_path, header):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS[:2], "추가": KNOWN_LOAD + [header, ["실내기", "XQ100AB01", 2]]})
+    providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}]),
+                 "E1": FakeProvider([TimeoutError("시간 초과")], name="check")}
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 1                                               # 알려진 부하표로 빼지 않고 E1에 묻는다
+    assert _compare_lines(result)["compare:boq:XQ100AB01"]["verdict"] == "NOT_COMPARABLE"
+
+
+def test_한_시트의_여러_묶음_보류_코드도_우선순위로_고른다(tmp_path):
+    rows = [["기기", "형식", "대수", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", 2, "101", 30, 5000]]
+    rows += [["비고"]] * 48 + [["1. 장비비"]]                                                  # 51행: L2 묶음 둘
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS[:2], "추가": rows})
+    e1 = _sheet_reply("추가", kind="BOQ")
+    e1["sheets"][0]["evidence"] = [{"cell": "C1", "text": "대수"}]
+    empty = {"task": "BOQ_MAP", "columns": {"item": "", "spec": "", "unit": "", "qty": ""}, "rows": []}
+    no_header = {"task": "BOQ_MAP", "columns": {"item": "A", "spec": "", "unit": "", "qty": "Z"},
+                 "rows": [{"row": 51, "class": "SECTION", "kind": "NONE"}]}
+    first = {**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}
+    for replies in ([first, empty, no_header], [first, no_header, empty]):                   # 묶음 순서와 상관없다
+        providers = {"L2": FakeProvider(replies), "E1": FakeProvider([e1], name="check")}
+        result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+        item = _compare_lines(result)["compare:boq:XQ100AB01"]
+        assert (item["verdict"], item["holdCode"]) == ("NOT_COMPARABLE", "AI_NO_EVIDENCE")

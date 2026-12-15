@@ -62,9 +62,9 @@ def test_schema_is_inside_contract_subset():
 def test_only_ambiguous_sheets_become_tasks(tmp_path):
     ctx, doc = _ctx(tmp_path, {"내역": BOQ, "부하": KNOWN, "부하B": LOAD_B, "반례": MIXED, "단가대비표": LOAD_B})
     task, = MODULE.prepare(ctx, doc)
-    assert [s["sheet"] for s in task.private["sheets"]] == ["부하B"]
+    assert [s["sheet"] for s in task.private["sheets"]] == ["부하B", "반례"]
     assert task.target_key == f"sheetkind:{DOC}:0" and task.source.location == {"sheet": "부하B", "cell": "A1"}
-    assert "시트 1/1 '부하B'" in task.parts[0].text and "[1행] A1: 구 분 | B1: 실 명" in task.parts[0].text
+    assert "시트 1/2 '부하B'" in task.parts[0].text and "[1행] A1: 구 분 | B1: 실 명" in task.parts[0].text
     assert MODULE.prepare(ctx, doc.model_copy(update={"extension": "xls"})) == []
 
 
@@ -73,16 +73,20 @@ def test_five_ambiguous_sheets_make_two_tasks(tmp_path):
     assert [len(t.private["sheets"]) for t in MODULE.prepare(ctx, doc)] == [4, 1]
 
 
-@pytest.mark.parametrize("rows", [
-    [["품명", "규격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]],
-    [["품명", "규격", "단위", "수량", "호실", "면적", "냉방부하"], *MIXED[1:]],
-    MIXED,
-])
-def test_분명한_내역은_시트_판단_없이_읽는다(tmp_path, rows):
-    ctx, doc = _ctx(tmp_path, {"내역": rows})
+def test_부하_칸이_없는_내역은_시트_판단_없이_읽는다(tmp_path):
+    ctx, doc = _ctx(tmp_path, {"내역": [["품명", "규격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]]})
     assert MODULE.prepare(ctx, doc) == []
     task, = L2.prepare(ctx, doc)
     assert task.private["sheet"] == "내역"
+
+
+@pytest.mark.parametrize("rows", [[["품명", "규격", "단위", "수량", "호실", "면적", "냉방부하"], *MIXED[1:]], MIXED])
+def test_부하_칸이_섞인_내역은_E1에_보내되_부하표_답으로_빼지_않는다(tmp_path, rows):
+    ctx, doc = _ctx(tmp_path, {"내역": rows})
+    task, = MODULE.prepare(ctx, doc)                     # 장비 선정 칸과 모양으로 가를 수 없어 바로 읽지 않는다
+    assert task.private["sheets"][0]["has_boq"]
+    result, = _run(task, answer("내역", "LOAD_CALC", ("F1", "면적"), ("G1", "냉방부하")))
+    assert decide([task], [result])[0]["decision"] == "HOLD"
 
 
 @pytest.mark.parametrize("rows", [
@@ -101,7 +105,7 @@ def test_늦은_내역_머리글은_E1에_보내되_제외하지_못한다(tmp_p
 
 @pytest.mark.parametrize("rows, has_boq", [
     ([["부하계산표", "단위", "kcal/h"]] + LOAD_B, False),                             # 단위 범례 한 칸
-    (LOAD_B + [["※ 비고", "명칭 기준", "단위(계산식)", "수량 산출"]], False),         # 비고 행
+    (LOAD_B + [["※ 비고", "명칭 기준", "단위(계산식)", "수량 산출"]], True),          # ※ 칸만 빼고 본다 ('※ 지급자재 | 품명 | ...' 장비표)
     ([["공종명: 기계설비공사"]] + LOAD_B + [LOAD_B[1]] * 6 + [["기기", "형식", "수량"], ["실내기", "XQ100AB01", 2]], True),
 ])
 def test_제목과_범례와_비고는_내역_머리글이_아니다(tmp_path, rows, has_boq):
@@ -120,6 +124,185 @@ def test_빈_행_아래_장비표는_통째로_제외하지_않는다(tmp_path, 
     ctx, doc = _ctx(tmp_path, {"혼합": rows})
     task, = MODULE.prepare(ctx, doc)
     assert task.private["sheets"][0]["has_boq"]
+
+
+# PR 89 검토 1: 부하 머리글 바로 아랫줄의 장비 선정 칸 (면적, 부하 열은 비어 있다)
+SELECTION = [["호실", "면적", "냉방부하", "장비 선정"], [None, None, None, "장비명", "단위", "수량", "모델명"],
+             ["101호", 30, 5000, "실내기", "대", 1, "XQ100AB01"]]
+
+
+def test_부하_머리글_아래_선정_칸은_바로_읽지_않고_부하표_답을_받는다(tmp_path):
+    ctx, doc = _ctx(tmp_path, {"부하": SELECTION})
+    task, = MODULE.prepare(ctx, doc)                                   # L2가 바로 읽지 않고 E1에 보낸다
+    assert not task.private["sheets"][0]["has_boq"]
+    result, = _run(task, answer("부하", "LOAD_CALC", ("B1", "면적"), ("C1", "냉방부하")))
+    assert result.hold_code is None and decide([task], [result])[0]["decision"] == "SKIP"
+
+
+@pytest.mark.parametrize("rows", [
+    [SELECTION[0], [None, None, None, "(실내기 기준)"], *SELECTION[1:]],                       # 사이에 안내 줄
+    [SELECTION[0], [None, "(㎡)", "(kW)", "장비명", "단위", "수량", "모델명"], SELECTION[2]],    # 면적, 부하 아래 단위 줄
+    [SELECTION[0], [None, None, None, "실내기"], *SELECTION[1:]],                              # 세 줄 머리글
+    [SELECTION[0], [None, "(평)", "산정", "장비명", "단위", "수량", "모델명"], SELECTION[2]],   # 부하 열 아래 계산 단위 칸
+])
+def test_선정_칸_변형도_바로_읽지_않고_부하표_답을_받는다(tmp_path, rows):
+    ctx, doc = _ctx(tmp_path, {"부하": rows})
+    task, = MODULE.prepare(ctx, doc)                                   # 선정 수량을 내역으로 바로 세지 않는다
+    assert not task.private["sheets"][0]["has_boq"]
+    result, = _run(task, answer("부하", "LOAD_CALC", ("B1", "면적"), ("C1", "냉방부하")))
+    assert decide([task], [result])[0]["decision"] == "SKIP"
+
+
+@pytest.mark.parametrize("rows, cells", [
+    ([["장비 내역서", None, None, None, None, None, "면적 30㎡", "냉방부하 5kW"],                     # 제목 줄의 면적, 부하
+      ["품명", "규격", "단위", "수량", "단가", "금액"], ["실내기", "XQ100AB01", "대", 2, 100, 200]], ("G1", "H1")),
+    ([["공사명", "냉난방기 설치", None, None, "연면적", "1,200㎡", "냉방부하", "150kW"],               # 개요 줄
+      ["품명", "규격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]], ("E1", "G1")),
+    ([["명칭", "규격", "호실", "면적", "냉방부하", "설치"], [None] * 5 + ["단위", "수량"],            # 두 줄 내역 머리글
+      ["실내기", "XQ100AB01", "101", 30, 5000, "대", 2]], ("D1", "E1")),
+    ([["연면적: 1,200㎡", "냉방부하: 150kW"], ["번호", "구분", "품명", "규격", "단위", "수량", "단가", "금액"],   # 왼쪽 개요 줄
+      [1, "기계", "실내기", "XQ100AB01", "대", 2, 100, 200]], ("A1", "B1")),
+    ([["연면적", "1,200㎡", "냉방부하", "150kW"], ["순번", "층별", "공종", "품명", "규격", "단위", "수량", "단가", "금액"],
+      [1, "1층", "기계", "실내기", "XQ100AB01", "대", 2, 100, 200]], ("A1", "C1")),
+    ([["면적 30㎡", "냉방부하 5kW"], ["공종", "구분", "품명", "규격", "단위", "수량", "단가", "금액"],          # 오른쪽 내역표
+      ["냉방", "신설", "실내기", "XQ100AB01", "대", 2, 100, 200]], ("A1", "B1")),
+    ([["연면적 1200㎡", "냉방부하 150kW"], ["기기", "형식", "수량", "금액"], ["실내기", "XQ100AB01", 2, 200]], ("A1", "B1")),
+    ([["면적 30㎡", "냉방부하 5kW"], ["품명"], [None, "규격", "단위", "수량", "단가", "금액"],                # 품명 한 칸 두 줄 머리글
+      ["실내기", "XQ100AB01", "대", 2, 100, 200]], ("A1", "B1")),
+])
+def test_면적_부하_아래의_내역_머리글은_선정_칸이_아니다(tmp_path, rows, cells):
+    ctx, doc = _ctx(tmp_path, {"내역": rows})
+    task, = MODULE.prepare(ctx, doc)
+    assert task.private["sheets"][0]["has_boq"]
+    result, = _run(task, answer("내역", "LOAD_CALC", (cells[0], "면적"), (cells[1], "부하")))
+    assert decide([task], [result])[0]["decision"] == "HOLD"           # 부하표 답으로 내역을 빼지 않는다
+
+
+# PR 89 검토 3: 알려진 부하표 데이터 아래의 합계 줄과 비고 줄은 새 장비표가 아니다
+@pytest.mark.parametrize("extra", [
+    ["선정 수량 합계", 1], ["※ 수량은 선정 근거"], ["합계", None, None, None, None, 2], ["기기 합계", "수량", 2],
+    ["형식별 소계", "대수", 2], ["기기 합계", "총 수량", 2], ["기기", "선정 수량 계(대)", 1], ["기기 합계", "총 수량"],
+    ["비고", "※ 수량은 선정 근거"],
+])
+def test_부하표_아래_합계와_비고_줄은_새_표가_아니다(tmp_path, extra):
+    ctx, doc = _ctx(tmp_path, {"부하": KNOWN + [extra]})
+    assert MODULE.prepare(ctx, doc) == []                             # 알려진 부하표로 빼고 E1을 부르지 않는다
+
+
+@pytest.mark.parametrize("extra", [["비고", "기기 선정 기준", "수량 확인"]])
+def test_첫_칸이_비고인_줄은_장비표일_수_있어_e1에_묻는다(tmp_path, extra):
+    ctx, doc = _ctx(tmp_path, {"부하": KNOWN + [extra]})              # '비고 | 기기 | 형식 | 수량' 장비표와 가를 수 없다
+    task, = MODULE.prepare(ctx, doc)
+    result, = _run(task, answer("부하", "LOAD_CALC", ("C1", "면적"), ("D1", "냉방적용부하")))
+    assert decide([task], [result])[0]["decision"] == "HOLD"          # 안전한 쪽: 부하표로 빼지 않고 보류
+
+
+# 부하표 아래의 진짜 장비표는 머리글 낱말이 낯설어도 놓치지 않는다 (놓치면 시트 전체가 빠진다)
+@pytest.mark.parametrize("table", [
+    [["장비", "사양", "수량"], ["실내기", "XQ100AB01", 2]],
+    [["장비", "MODEL", "QTY"], ["실내기", "XQ100AB01", 2]],
+    [["기기", "형식", "합계수량"], ["실내기", "XQ100AB01", 2]],
+    [["기기", "형식", "수량", "※ 지급자재"], ["실내기", "XQ100AB01", 2]],
+    [["구분", "수량"], ["실내기", 2]],
+    [["기기", "모델명", "신설"], [None, None, "수량", "비고"], ["실내기", "XQ100AB01", 2]],         # 두 줄 머리글
+    [["품명", "규격", "설치"], [None, None, "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]],
+    [["(아래는 별도 장비)"], ["기기", "모델명", "수량"], ["실외기", "XQ900AB01", 1]],               # 사이에 안내 줄
+])
+def test_부하표_아래_장비표는_머리글이_낯설어도_e1에_보낸다(tmp_path, table):
+    ctx, doc = _ctx(tmp_path, {"혼합": KNOWN + table})
+    task, = MODULE.prepare(ctx, doc)
+    assert task.private["sheets"][0]["has_boq"]                       # E1이 부하표라고 답해도 빼지 않는다
+
+
+@pytest.mark.parametrize("rows", [
+    KNOWN + [["장비", "형식", "1층 수량", "2층 수량"], ["실내기", "XQ100AB01", 1, 2]],               # 숫자로 시작하는 머리글
+    KNOWN + [["장비", "형식", "수량", "합계"], ["실내기", "XQ100AB01", 2, 2]],                       # 오른쪽 합계 열
+    KNOWN + [KNOWN[2]] * 6 + [["장비", "형식", "수량", "단가", "합계금액"], ["실내기", "XQ100AB01", 2, 100, 200]],  # 9행 이후
+    [["구분", "호실명", "면적(㎡)", "설계조건", None, "실내기"],                                     # 두 줄로 나뉜 면적, 부하 머리글
+     [None, None, None, "냉방부하", "난방부하", "모델명", "수량"], ["1층", "사무실", 30, 5000, 6000, "XQ100AB01", 2],
+     ["장비", "형식", "수량"], ["실외기", "XQ900AB01", 1]],
+    KNOWN + [["합계", None, "총면적 30㎡", "총부하 5000W"], ["장비", "형식", "수량"], ["실외기", "XQ900AB01", 1]],   # 요약 줄
+    KNOWN + [["장비", "형식", "냉방부하(kW)", "수량"], ["실외기", "XQ900AB01", 29, 1]],              # 장비표의 부하 열
+    [["구분", "장비", "형식", "수량"], ["신설", "실외기", "XQ900AB01", 1]] + KNOWN,                   # 부하표 위의 장비표
+    KNOWN + [["기기", "형식", "2차 수량"], ["실내기", "XQ100AB01", 2]],
+    KNOWN + [["기기", "형식", "신설 수량", "이설 수량", "합계"], ["실내기", "XQ100AB01", 2, 0, 2]],
+    KNOWN + [["비고", "기기", "형식", "수량"], ["신설", "실내기", "XQ100AB01", 2]],                    # 첫 열이 비고
+    KNOWN + [["장비", "사양", "수량", "적용면적"], ["실내기", "XQ100AB01", 2, 30]],                    # 적용면적 열
+    KNOWN[:2] + [["1층", "사무실", "약 30㎡", "약 5000W", "XQ100AB01", 2], ["기기", "형식", "수량"],     # 글자로 시작하는 부하 데이터
+                 ["실내기", "XQ100AB01", 2]],
+    [["호실", "면적"], [None, "㎡", "냉방부하"], ["101호", 30, 5000], ["기기", "형식", "수량"], ["실내기", "XQ100AB01", 2]],
+])
+def test_부하표와_함께_있는_장비표는_시트를_통째로_빼지_않는다(tmp_path, rows):
+    ctx, doc = _ctx(tmp_path, {"혼합": rows})
+    task, = MODULE.prepare(ctx, doc)                                  # 알려진 부하표로 빼지 않고 E1에 묻는다
+    assert task.private["sheets"][0]["has_boq"]
+
+
+M = "XQ100AB01"
+EQUIP = [["기기", "형식", "수량"], ["실외기", "XQ900AB01", 1]]
+
+
+# PR 89 v8 검토 반례: 부하표 머리글 영역 밖이나 선정 칸이 아닌 수량 머리글 줄은 모두 장비표로 지킨다
+@pytest.mark.parametrize("rows", [
+    KNOWN + [["냉방부하별 장비 내역"]] + EQUIP,                                                    # 부하 낱말 제목 줄
+    KNOWN + [["※ 부하 계산은 참고용"]] + EQUIP,
+    [["냉난방 부하 검토 및 장비 현황"], ["구분", "장비", "형식", "수량"], ["신설", "실외기", "XQ900AB01", 1]] + KNOWN,
+    KNOWN + [["합계 수량", "기기", "형식"], [2, "실내기", M]],                                    # 첫 칸이 합계 수량
+    KNOWN + [["품명", "규격", "설치"], [None, None, "단위", "수량", "적용면적", "냉방부하", "금액"],   # 두 줄 내역 머리글
+             ["실내기", M, "대", 2, 30, 5000, 200]],
+    [["품명", "규격", "설계조건", None, "설치", None, "공사비"],
+     [None, None, "면적", "냉방부하", "단위", "수량", "단가", "금액"], ["실내기", M, 30, 5000, "대", 2, 100, 200]],
+    [["호실", "면적", "냉방부하"], ["101호", "미정", "별도"], []] + EQUIP,                           # 숫자 없는 부하 데이터
+    [["호실", "면적", "냉방부하"], ["101호", "면적 30㎡", "부하 5kW"], []] + EQUIP,
+    [["호실", "면적", "냉방부하"], ["101호", "미정", "별도"], [], ["추가 장비 내역"],               # 빈 행 뒤 오른쪽 장비표
+     [None] * 3 + ["품명", "규격", "단위", "수량"], [None] * 3 + ["실내기", M, "대", 2]],
+    KNOWN[:2] + [["1층", "사무실", None, None, M, 1]] * 10                                         # 늦은 오른쪽 장비표
+    + [[None] * 4 + ["품명", "규격", "단위", "수량"], [None] * 4 + ["실내기", M, "대", 2]],
+    KNOWN + [["장비", "형식", "수량", "적용면적", "냉방부하"], ["실내기", M, 2, 30, 5000]],         # 장비표의 면적, 부하 열
+    KNOWN + [["장비", "형식", "냉방부하", "신설"], [None, None, "(kW)", "수량"], ["실외기", "XQ900AB01", 29, 1]],
+    [["장비", "형식", "단위", "수량", "단가", "금액", "면적", "냉방부하"], ["실내기", M, "대", 2, 100, 200, 30, 5000]],
+    KNOWN + [["기기", "형식", "수량", 2025, 2026], ["실내기", M, 2, 1, 1]],                          # 숫자 머리글 칸
+    KNOWN + [["장비", "형식", "6kW", "10kW", "수량"], ["실내기", "4WAY", 2, 1, 3]],
+    KNOWN + [["※ 지급자재", "기기", "형식", "수량"], ["신설", "실내기", M, 2]],                     # 첫 칸이 ※
+    KNOWN + [["※ 지급자재", "품명", "규격", "단위", "수량", "금액"], [None, "실내기", M, "대", 2, 200]],
+    [["구분", "호실명", "면적", None, "냉방부하", None, "실내기"],                                   # 병합 칸 아래 글자 데이터
+     [None, None, "구분", "㎡", "구분", "W", "모델명", "수량"], ["1층", "사무실", "전용", 30, "냉방", 5000, M, 2]] + EQUIP,
+    [["호실별 냉방부하", "전용면적 기준"], ["번호", "구분", "품명", "규격", "단위", "수량"],          # 제목 칸의 호실
+     [1, "기계", "실내기", M, "대", 2]],
+    [["호실별 냉방부하 기준 장비 내역서"], ["구분", "품명", "규격", "단위", "수량"], ["신설", "실내기", M, "대", 2],
+     ["전용면적", "1,200㎡"]],
+    [["구분", "호실", "면적", "냉방부하", "장비 선정"], ["기기", "형식", None, None, "수량"], ["실내기", M, None, None, 2]],
+    [["공사개요", "연면적", "냉방부하"], ["품명"], [None, "규격", "단위", "수량", "단가", "금액"], ["실내기", M, "대", 2, 100, 200]],
+])
+def test_선정_칸이_아닌_수량_머리글은_장비표로_지킨다(tmp_path, rows):
+    ctx, doc = _ctx(tmp_path, {"혼합": rows})
+    task, = MODULE.prepare(ctx, doc)                                  # 알려진 부하표로 빼지 않고 E1에 묻는다
+    assert task.private["sheets"][0]["has_boq"]                       # E1이 부하표라고 답해도 빼지 않는다
+
+
+@pytest.mark.parametrize("rows, cells", [
+    ([["호실", "면적(㎡)", "열량", None, "장비 선정"],                                                # 두 줄로 나뉜 면적, 부하
+      [None, None, "냉방부하", "난방부하", "장비명", "단위", "수량", "모델명"],
+      ["101호", 30, 5000, 6000, "실내기", "대", 1, "XQ100AB01"]], (("B1", "면적"), ("C2", "냉방부하"))),
+    ([["호실", "면적", None, "장비 선정"], [None, "㎡", "냉방부하"], [None, None, None, "장비명", "단위", "수량", "모델명"],
+      ["101호", 30, 5000, "실내기", "대", 1, "XQ100AB01"]], (("B1", "면적"), ("C2", "냉방부하"))),
+])
+def test_두_줄_부하_머리글의_선정_칸도_부하표_답을_받는다(tmp_path, rows, cells):
+    ctx, doc = _ctx(tmp_path, {"부하": rows})
+    task, = MODULE.prepare(ctx, doc)
+    assert not task.private["sheets"][0]["has_boq"]
+    result, = _run(task, answer("부하", "LOAD_CALC", *cells))
+    assert decide([task], [result])[0]["decision"] == "SKIP"
+
+
+@pytest.mark.parametrize("rows", [
+    [["구분", "호실 현황", None, None, "장비 선정"], [None, "실명", "면적", "냉방부하", "장비명", "단위", "수량", "모델명"],
+     ["1층", "101호", 30, 5000, "실내기", "대", 1, "XQ100AB01"]],                                   # 묶음 제목 아래 한 줄 머리글
+    [["규모", "냉방부하", "장비 선정"], ["바닥면적", None, "장비명", "단위", "수량"], ["30", 5000, "실내기", "대", 1]],
+])
+def test_부하_칸이_있는_선정표는_바로_읽지_않는다(tmp_path, rows):
+    ctx, doc = _ctx(tmp_path, {"부하": rows})
+    assert len(MODULE.prepare(ctx, doc)) == 1                         # 선정 수량을 내역으로 바로 세지 않고 E1에 묻는다
 
 
 @pytest.mark.parametrize("rows", [

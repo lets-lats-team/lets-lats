@@ -600,9 +600,9 @@ def test_부하_데이터가_아닌_숫자_아래_선정_칸은_그대로_제외
     assert _shape(tmp_path, rows)[0] == "LOAD_KNOWN"
 
 
-def test_자재명과_단위와_수량이_있으면_바로_읽는다(tmp_path):
+def test_부하_칸이_섞인_내역은_E1이_판단한다(tmp_path):
     rows = [["자재명", "모델명", "단위(대)", "수량", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", "대", 2, "101", 30, 5000]]
-    assert _shape(tmp_path, rows)[0] == "PLAIN"
+    assert _shape(tmp_path, rows)[0] == "AMBIGUOUS"
 
 
 @pytest.mark.parametrize("rows", [HEAD + BODY, MAY_HOLD_ITEMS[0], MAY_HOLD_ITEMS[1], [["면적당 부하"], ["101", 30]]])
