@@ -1,4 +1,5 @@
 """A04A 건축 배경과 방 이름. 작은 DXF로 좌표, 선 묶기, 한도, 방 이름을 보고 작업 경로에서 실패가 분석을 막지 않는지 본다."""
+import io
 import json
 import logging
 import math
@@ -7,6 +8,16 @@ import types
 import ezdxf
 import pytest
 from ezdxf.enums import TextEntityAlignment
+from ezdxf.lldxf.const import DXFValueError
+from ezdxf.lldxf.tags import Tags
+from ezdxf.lldxf.types import dxftag
+from ezdxf.math import Vec3
+from ezdxf.xclip import (
+    ACAD_INVERTEDCLIP_ROUNDTRIP,
+    ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE,
+    XClip,
+    new_roundtrip_xrecord,
+)
 
 from worker import cad_background as bg
 from worker import jobs
@@ -30,6 +41,17 @@ def make(doc, scale=1.0, roles=ROLES):
 
 def lines(result):
     return [[tuple(p) for p in line["points"]] for line in result["polylines"]]
+
+
+def roundtrip(doc):
+    stream = io.StringIO()
+    doc.write(stream)
+    stream.seek(0)
+    return ezdxf.read(stream)
+
+
+def set_clip_section(record, name, vertices):
+    record.set_section(name, Tags(dxftag(10, Vec3(p)) for p in vertices))
 
 
 def test_line_scales_to_mm(doc):
@@ -82,6 +104,423 @@ def test_nested_insert_inherits_layer_zero_up_the_chain(doc):
     msp.add_blockref("OUT", (1000, 0), dxfattribs={"layer": "ARCH"})
     msp.add_blockref("OUT", (5000, 0), dxfattribs={"layer": "PIPE"})          # 다른 역할이면 빠진다
     assert lines(make(doc)) == [[(1000.0, 50.0), (1100.0, 50.0)]]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_nested_xclip_limits_background_lines_and_room_labels(doc, enabled):
+    floor = doc.blocks.new("FLOOR")
+    floor.add_line((-5, 5), (15, 5))
+    floor.add_lwpolyline([(2, 2), (12, 2), (12, 8), (2, 8)])
+    floor.add_text("예배실", dxfattribs={"insert": (6, 6)})
+    floor.add_text("복도", dxfattribs={"insert": (3, 3)})
+    floor.add_text("계단", dxfattribs={"insert": (12, 6)})
+
+    wing = doc.blocks.new("WING")
+    inner = XClip(wing.add_blockref("FLOOR", (10, 0)))
+    inner.set_block_clipping_path([(0, 0), (10, 10)])
+    outer = XClip(doc.modelspace().add_blockref("WING", (100, 200), dxfattribs={
+        "layer": "ARCH", "rotation": 90,
+    }))
+    outer.set_block_clipping_path([(15, -5), (30, 15)])
+    if not enabled:
+        inner.disable_clipping()
+        outer.disable_clipping()
+    doc.modelspace().add_line((300, 0), (310, 0), dxfattribs={"layer": "ARCH"})
+
+    result = make(doc, 100.0)
+    assert [(30000, 0), (31000, 0)] in lines(result)
+    if enabled:
+        assert lines(result)[:3] == [
+            [(9500, 21500), (9500, 22000)],
+            [(9800, 21500), (9800, 22000)],
+            [(9200, 22000), (9200, 21500)],
+        ]
+        assert result["rooms"] == [{"text": "예배실", "x": 9400, "y": 21600}]
+    else:
+        assert lines(result)[0] == [(9500, 20500), (9500, 22500)]
+        assert {r["text"] for r in result["rooms"]} == {"예배실", "복도", "계단"}
+
+
+def test_inverted_xclip_hides_inside_of_boundary(doc):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((0, 0), (1000, 0))
+    block.add_text("복도", dxfattribs={"insert": (500, 0)})
+    clip = XClip(doc.modelspace().add_blockref("FLOOR", (100, 0), dxfattribs={"layer": "ARCH"}))
+    clip.set_block_clipping_path([(300, -100), (700, 100)])
+    clip.invert_clipping_path([(-100, -200), (1100, 200)], ignore_acad_compatibility=True)
+
+    result = make(doc)
+    assert lines(result) == [[(100, 0), (400, 0)], [(800, 0), (1100, 0)]]
+    assert result["rooms"] == []
+
+
+@pytest.mark.parametrize(("compare", "swap_boundaries"), [
+    (None, False),
+    ([], False),
+    ([(-100, -200), (1100, 200)], False),
+    ([(-100, -200), (1100, 200)], True),
+])
+def test_inverted_xclip_expands_saved_diagonal_before_rotation(doc, compare, swap_boundaries):
+    block = doc.blocks.new("FLOOR")
+    insert = doc.modelspace().add_blockref("FLOOR", (100, 50), dxfattribs={
+        "layer": "ARCH", "rotation": 45,
+    })
+    inverse = insert.matrix44()
+    inverse.inverse()
+    block.add_line(inverse.transform((0, 0)), inverse.transform((1000, 0)))
+    block.add_text("복도", dxfattribs={"insert": inverse.transform((500, 0))})
+    block.add_text("계단", dxfattribs={"insert": inverse.transform((100, 0))})
+
+    clip = XClip(insert)
+    primary, saved = [(-100, -200), (1100, 200)], [(300, -200), (700, 200)]
+    if swap_boundaries:
+        primary, saved = saved, primary
+    clip.set_block_clipping_path(primary)
+    spatial = clip.get_spatial_filter()
+    spatial.set_inverse_insert_matrix(inverse)
+    record = new_roundtrip_xrecord(spatial)
+    set_clip_section(record, ACAD_INVERTEDCLIP_ROUNDTRIP, saved)
+    if compare is not None:
+        set_clip_section(record, ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE, compare)
+
+    result = make(roundtrip(doc))
+    assert lines(result) == [[(0, 0), (300, 0)], [(700, 0), (1000, 0)]]
+    assert result["rooms"] == [{"text": "계단", "x": 100, "y": 0}]
+
+
+@pytest.mark.parametrize("damage", ["zero", "one", "flat", "empty_inner", "compare_only", "unrelated"])
+def test_xclip_with_incomplete_boundary_keeps_block_under_parent_clip(doc, damage):
+    floor = doc.blocks.new("FLOOR")
+    floor.add_line((-100, 50), (600, 50))
+    floor.add_text("복도", dxfattribs={"insert": (250, 50)})
+    wing = doc.blocks.new("WING")
+    clip = XClip(wing.add_blockref("FLOOR", (0, 0)))
+    clip.set_block_clipping_path([(200, 0), (300, 100)])
+    spatial = clip.get_spatial_filter()
+    if damage in ("zero", "one"):
+        with pytest.raises(DXFValueError):
+            spatial.set_boundary_vertices([] if damage == "zero" else [(0, 0)])
+    elif damage == "flat":
+        spatial.set_boundary_vertices([(200, 0), (200, 100)])
+    else:
+        record = new_roundtrip_xrecord(spatial)
+        if damage == "empty_inner":
+            set_clip_section(record, ACAD_INVERTEDCLIP_ROUNDTRIP, [])
+        if damage != "unrelated":
+            set_clip_section(record, ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE, [(-100, -100), (600, 200)])
+        else:
+            set_clip_section(record, "UNRELATED", [(0, 0)])
+
+    parent = XClip(doc.modelspace().add_blockref("WING", (100, 0), dxfattribs={"layer": "ARCH"}))
+    parent.set_block_clipping_path([(0, 0), (500, 100)])
+    result = make(roundtrip(doc))
+    expected = [[(300, 50), (400, 50)]] if damage == "unrelated" else [[(100, 50), (600, 50)]]
+    assert lines(result) == expected
+    assert result["rooms"] == [{"text": "복도", "x": 350, "y": 50}]
+
+
+def test_rotated_xclip_expands_saved_diagonal_before_nested_transform(doc):
+    floor = doc.blocks.new("FLOOR")
+    wing = doc.blocks.new("WING")
+    child = wing.add_blockref("FLOOR", (100, 50), dxfattribs={"rotation": 45})
+    inverse = child.matrix44()
+    inverse.inverse()
+    floor.add_line(inverse.transform((-100, 250)), inverse.transform((1100, 250)))
+    floor.add_text("복도", dxfattribs={"insert": inverse.transform((500, 500))})
+    floor.add_text("계단", dxfattribs={"insert": inverse.transform((500, -100))})
+    clip = XClip(child)
+    clip.set_block_clipping_path([(0, 0), (1000, 1000)])
+    clip.get_spatial_filter().set_inverse_insert_matrix(inverse)
+    parent = XClip(doc.modelspace().add_blockref("WING", (100, 200), dxfattribs={
+        "layer": "ARCH", "rotation": 90, "xscale": 2, "yscale": 3,
+    }))
+    parent.set_block_clipping_path([(100, -500), (900, 1000)])
+
+    result = make(roundtrip(doc), 10.0)
+    assert lines(result) == [[(-6500, 4000), (-6500, 20000)]]
+    assert result["rooms"] == [{"text": "복도", "x": -14000, "y": 12000}]
+
+
+@pytest.mark.parametrize(("boundary", "origin", "rotation"), [
+    ([(0, 0), (100, 0), (0, 1e-11)], (0, 0), 0),
+    ([(0, 0), (100, 0), (0, 1e-11), (0, 0)], (0, 0), 0),
+    ([(0, 0), (100, 5e-12)], (0, 0), 0),
+    ([(100, 100), (200, 200), (400, 400)], (1000, 1000), 15),
+    ([(100, 100), (200, 200), (400, 400)], (10_000_000, 10_000_000), 15),
+])
+def test_xclip_ignores_degenerate_boundary(doc, boundary, origin, rotation):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((0, 0), (100, 0))
+    block.add_text("복도", dxfattribs={"insert": (50, 0)})
+    insert = doc.modelspace().add_blockref("FLOOR", origin, dxfattribs={
+        "layer": "ARCH", "rotation": rotation,
+    })
+    expected = make(doc)
+    XClip(insert).set_block_clipping_path(boundary)
+
+    assert make(roundtrip(doc)) == expected
+
+
+def test_xclip_applies_to_block_contents_but_only_parent_clips_own_attrib(doc):
+    floor = doc.blocks.new("FLOOR")
+    floor.add_text("복도", dxfattribs={"insert": (50, 50)})
+    floor.add_text("계단", dxfattribs={"insert": (250, 50)})
+    wing = doc.blocks.new("WING")
+    child = wing.add_blockref("FLOOR", (100, 0))
+    child.add_attrib("CHILD_VISIBLE", "101호", (350, 50), dxfattribs={"layer": "ROOM"})
+    child.add_attrib("CHILD_HIDDEN", "102호", (700, 50), dxfattribs={"layer": "ROOM"})
+    XClip(child).set_block_clipping_path([(0, 0), (100, 100)])
+    parent = doc.modelspace().add_blockref("WING", (1000, 0), dxfattribs={"layer": "ARCH"})
+    parent.add_attrib("PARENT_VISIBLE", "201호", (1700, 50), dxfattribs={"layer": "ROOM"})
+    XClip(parent).set_block_clipping_path([(0, 0), (500, 100)])
+
+    result = make(roundtrip(doc))
+    assert result["rooms"] == [
+        {"text": "201호", "x": 1700, "y": 50},
+        {"text": "101호", "x": 1350, "y": 50},
+        {"text": "복도", "x": 1150, "y": 50},
+    ]
+
+
+def test_inverted_xclip_keeps_geometry_beyond_compare_bounds(doc):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((-900, 0), (1900, 0))
+    block.add_lwpolyline([(1900, 50), (1500, 50), (1500, 400)])
+    block.add_line((100, 100), (900, 100))
+    block.add_text("계단", dxfattribs={"insert": (1500, 50)})
+    block.add_text("입구", dxfattribs={"insert": (500, 100)})
+    clip = XClip(doc.modelspace().add_blockref("FLOOR", (0, 0), dxfattribs={"layer": "ARCH"}))
+    clip.set_block_clipping_path([(300, -100), (700, 100)])
+    clip.invert_clipping_path([(-100, -200), (1100, 200)], ignore_acad_compatibility=True)
+
+    result = make(roundtrip(doc))
+    assert lines(result) == [
+        [(-900, 0), (300, 0)],
+        [(700, 0), (1900, 0)],
+        [(1900, 50), (1500, 50), (1500, 400)],
+        [(100, 100), (900, 100)],
+    ]
+    assert result["rooms"] == [{"text": "계단", "x": 1500, "y": 50}, {"text": "입구", "x": 500, "y": 100}]
+
+
+def test_inverted_concave_xclip_preserves_visible_runs_in_original_direction(doc):
+    block = doc.blocks.new("FLOOR")
+    block.add_lwpolyline([(1100, 500), (500, 500), (-100, 500)])
+    clip = XClip(doc.modelspace().add_blockref("FLOOR", (0, 0), dxfattribs={"layer": "ARCH"}))
+    clip.set_block_clipping_path([
+        (0, 0), (1000, 0), (1000, 1000), (700, 1000),
+        (700, 300), (300, 300), (300, 1000), (0, 1000),
+    ])
+    clip.invert_clipping_path([(-10, -10), (1010, 1010)], ignore_acad_compatibility=True)
+
+    assert lines(make(roundtrip(doc))) == [
+        [(1100, 500), (1000, 500)],
+        [(700, 500), (500, 500), (300, 500)],
+        [(0, 500), (-100, 500)],
+    ]
+
+
+def test_inverted_xclip_keeps_saved_polygon_when_bounds_match(doc):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((-500, 500), (1500, 500))
+    block.add_text("중앙", dxfattribs={"insert": (500, 500)})
+    block.add_text("모서리", dxfattribs={"insert": (100, 100)})
+    clip = XClip(doc.modelspace().add_blockref("FLOOR", (0, 0), dxfattribs={"layer": "ARCH"}))
+    clip.set_block_clipping_path([(500, 0), (1000, 500), (500, 1000), (0, 500)])
+    clip.invert_clipping_path([(0, 0), (1000, 1000)], ignore_acad_compatibility=True)
+
+    result = make(roundtrip(doc))
+    assert lines(result) == [[(-500, 500), (0, 500)], [(1000, 500), (1500, 500)]]
+    assert result["rooms"] == [{"text": "모서리", "x": 100, "y": 100}]
+
+
+@pytest.mark.parametrize(("rotation", "origin"), [
+    *((angle, (100, 200)) for angle in range(0, 360, 5)),
+    (5, (10_000_000, 10_000_000)),
+])
+def test_inverted_concave_xclip_hides_segments_touching_inside_corner(doc, rotation, origin):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((-100, 700), (700, -100))
+    block.add_line((200, 400), (400, 200))
+    block.add_line((-100, 300), (1100, 300))
+    room_labels = {"복도": (500, 300), "창고": (300, 500), "계단": (1000, 500), "입구": (250, 0)}
+    for name, position in room_labels.items():
+        block.add_text(name, dxfattribs={"insert": position})
+    block.add_text("중앙", dxfattribs={"insert": (500, 150)})
+    insert = doc.modelspace().add_blockref("FLOOR", origin, dxfattribs={
+        "layer": "ARCH", "rotation": rotation,
+    })
+    clip = XClip(insert)
+    clip.set_block_clipping_path([
+        (0, 0), (1000, 0), (1000, 1000), (700, 1000),
+        (700, 300), (300, 300), (300, 1000), (0, 1000),
+    ])
+    clip.invert_clipping_path([(-10, -10), (1010, 1010)], ignore_acad_compatibility=True)
+
+    expected = [
+        [(-100, 700), (0, 600)],
+        [(600, 0), (700, -100)],
+        [(-100, 300), (0, 300)],
+        [(300, 300), (700, 300)],
+        [(1000, 300), (1100, 300)],
+    ]
+    matrix = insert.matrix44()
+    result = make(roundtrip(doc))
+    assert lines(result) == [
+        [(round(point.x, 1), round(point.y, 1)) for point in matrix.transform_vertices(run)]
+        for run in expected
+    ]
+    assert [room["text"] for room in result["rooms"]] == list(room_labels)
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+@pytest.mark.parametrize("rotation", [5, 15, 20, 25, 35, 50, 65, 130, 180])
+def test_rotated_xclip_keeps_short_lines_and_rooms_on_a_long_edge(doc, rotation, inverted):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((20000, 0), (20100, 0))
+    block.add_text("복도", dxfattribs={"insert": (12345, 0)})
+    insert = doc.modelspace().add_blockref("FLOOR", (100_000, 100_000), dxfattribs={
+        "layer": "ARCH", "rotation": rotation,
+    })
+    clip = XClip(insert)
+    clip.set_block_clipping_path([(0, 0), (50000, 50000)])
+    if inverted:
+        clip.invert_clipping_path([(-100, -100), (50100, 50100)], ignore_acad_compatibility=True)
+
+    result = make(roundtrip(doc))
+    expected = [(round(p.x, 1), round(p.y, 1)) for p in insert.matrix44().transform_vertices([
+        (20000, 0), (20100, 0),
+    ])]
+    assert lines(result) == [expected]
+    assert [room["text"] for room in result["rooms"]] == ["복도"]
+
+
+@pytest.mark.parametrize("rotation", [120, 215, 225, 240, 250, 280])
+def test_rotated_concave_xclip_keeps_segments_inside_and_on_boundary(doc, rotation):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((-100, 300), (1100, 300))
+    block.add_line((200, 200), (500, 500))
+    insert = doc.modelspace().add_blockref("FLOOR", (100, 200), dxfattribs={
+        "layer": "ARCH", "rotation": rotation,
+    })
+    XClip(insert).set_block_clipping_path([
+        (0, 0), (1000, 0), (1000, 1000), (700, 1000),
+        (700, 300), (300, 300), (300, 1000), (0, 1000),
+    ])
+
+    matrix = insert.matrix44()
+    assert lines(make(roundtrip(doc))) == [
+        [(round(point.x, 1), round(point.y, 1)) for point in matrix.transform_vertices(run)]
+        for run in [[(0, 300), (1000, 300)], [(200, 200), (300, 300)]]
+    ]
+
+
+def test_xclip_keeps_boundary_geometry_after_conversion_to_mm(doc):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((0, 10), (10, 10))
+    block.add_text("복도", dxfattribs={"insert": (5, 10)})
+    insert = doc.modelspace().add_blockref("FLOOR", (123.456, 123.456), dxfattribs={"layer": "ARCH"})
+    XClip(insert).set_block_clipping_path([(0, 0), (10, 10)])
+
+    result = make(roundtrip(doc), 1000)
+    assert lines(result) == [[(123456, 133456), (133456, 133456)]]
+    assert result["rooms"] == [{"text": "복도", "x": 128456, "y": 133456}]
+
+
+def test_xclip_keeps_boundary_geometry_after_nested_rotation(doc):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((0, 0), (1000, 0))
+    block.add_text("복도", dxfattribs={"insert": (500, 0)})
+    wing = doc.blocks.new("WING")
+    wing.add_blockref("FLOOR", (1000, 1000), dxfattribs={"rotation": 180})
+    insert = doc.modelspace().add_blockref("WING", (0, 0), dxfattribs={"layer": "ARCH"})
+    XClip(insert).set_block_clipping_path([(0, 0), (1000, 1000)])
+
+    result = make(roundtrip(doc))
+    assert lines(result) == [[(1000, 1000), (0, 1000)]]
+    assert result["rooms"] == [{"text": "복도", "x": 500, "y": 1000}]
+
+
+@pytest.mark.parametrize(("rotation", "half_span"), [(30, 500_000), (359, 300_000)])
+def test_inverted_concave_xclip_cuts_long_line_through_corner(doc, rotation, half_span):
+    block = doc.blocks.new("FLOOR")
+    start, end = (300 - half_span, 300 + half_span), (300 + half_span, 300 - half_span)
+    block.add_line(start, end)
+    insert = doc.modelspace().add_blockref("FLOOR", (100, 200), dxfattribs={
+        "layer": "ARCH", "rotation": rotation,
+    })
+    clip = XClip(insert)
+    clip.set_block_clipping_path([
+        (0, 0), (1000, 0), (1000, 1000), (700, 1000),
+        (700, 300), (300, 300), (300, 1000), (0, 1000),
+    ])
+    clip.invert_clipping_path([(-10, -10), (1010, 1010)], ignore_acad_compatibility=True)
+
+    matrix = insert.matrix44()
+    assert lines(make(roundtrip(doc))) == [
+        [(round(p.x, 1), round(p.y, 1)) for p in matrix.transform_vertices(run)]
+        for run in [[start, (0, 600)], [(600, 0), end]]
+    ]
+
+
+@pytest.mark.parametrize(("boundary", "rotation", "half_span", "y"), [
+    ([(0, 0), (1000, 1000)], 20, 5_000_000, 0),
+    ([(0, 0), (1000, 0), (1000, 1000), (700, 1000),
+      (700, 300), (300, 300), (300, 1000), (0, 1000)], 30, 1_500_000, 300),
+])
+def test_xclip_keeps_long_lines_along_rotated_edges(doc, boundary, rotation, half_span, y):
+    block = doc.blocks.new("FLOOR")
+    block.add_line((-half_span, y), (half_span, y))
+    insert = doc.modelspace().add_blockref("FLOOR", (100, 200), dxfattribs={
+        "layer": "ARCH", "rotation": rotation,
+    })
+    XClip(insert).set_block_clipping_path(boundary)
+
+    matrix = insert.matrix44()
+    assert lines(make(roundtrip(doc))) == [
+        [(round(p.x, 1), round(p.y, 1)) for p in matrix.transform_vertices([(0, y), (1000, y)])],
+    ]
+
+
+@pytest.mark.parametrize("boundary", [[(0, 0), (1000, 1000)], [(0, 0), (1000, 0), (500, 1000)]])
+def test_xclip_keeps_polyline_on_boundary(doc, boundary):
+    block = doc.blocks.new("FLOOR")
+    block.add_lwpolyline([(-100, 0), (300, 0), (1200, 0)])
+    block.add_lwpolyline([(-100, -1), (300, -1), (1200, -1)])
+    clip = XClip(doc.modelspace().add_blockref("FLOOR", (0, 0), dxfattribs={"layer": "ARCH"}))
+    clip.set_block_clipping_path(boundary)
+
+    assert lines(make(doc)) == [[(0, 0), (1000, 0)]]
+
+
+@pytest.mark.parametrize("inverted", [True, False])
+def test_xclip_simplification_does_not_cross_hidden_area(doc, inverted):
+    block = doc.blocks.new("FLOOR")
+    visible = [(100, 505), (295, 499), (705, 499), (900, 505)]
+    block.add_lwpolyline(visible)
+    clip = XClip(doc.modelspace().add_blockref("FLOOR", (0, 0), dxfattribs={"layer": "ARCH"}))
+    if inverted:
+        clip.set_block_clipping_path([(300, 500), (700, 1000)])
+        clip.invert_clipping_path([(0, 0), (1000, 1200)], ignore_acad_compatibility=True)
+    else:
+        clip.set_block_clipping_path([
+            (0, 0), (1000, 0), (1000, 1000), (700, 1000),
+            (700, 500), (300, 500), (300, 1000), (0, 1000),
+        ])
+
+    assert lines(make(doc)) == [visible]
+
+
+def test_xclip_does_not_join_lines_from_different_boundaries(doc):
+    left = doc.blocks.new("LEFT")
+    right = doc.blocks.new("RIGHT")
+    left.add_line((100, 495), (500, 500))
+    right.add_line((500, 500), (900, 509))
+    msp = doc.modelspace()
+    XClip(msp.add_blockref("LEFT", (0, 0), dxfattribs={"layer": "ARCH"})).set_block_clipping_path([(0, 0), (500, 500)])
+    XClip(msp.add_blockref("RIGHT", (0, 0), dxfattribs={"layer": "ARCH"})).set_block_clipping_path([(500, 0), (1000, 1000)])
+
+    assert lines(make(doc)) == [[(100, 495), (500, 500)], [(500, 500), (900, 509)]]
 
 
 def test_consecutive_lines_join_and_junctions_break(doc):
