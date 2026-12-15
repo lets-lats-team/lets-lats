@@ -43,22 +43,27 @@ def _sample_rows(rows: list[int], cells: dict[int, dict[str, str]]) -> tuple[lis
     """면적, 부하, 수량, 내역 머리글을 처음 찾은 행과 그 다음 행을 먼저 담는다. 둘째 값은 내역 머리글이 있는가."""
     first = {}
     separate = set(checks.separate_table_rows(cells))
+    selection = checks.selection_header_rows(cells)
     for i, r in enumerate(rows):
-        texts = [_squash(t) for t in cells[r].values()]
-        if texts and texts[0].startswith("※"):
-            continue      # 비고 행은 보지 않는다 (checks C5와 같다)
+        texts = [t for t in map(_squash, cells[r].values()) if not t.startswith("※")]   # ※ 비고 칸은 보지 않는다 (checks C5와 같다)
         if i < checks.LOAD_SIGNAL_ROWS:
             for hit in checks.load_hits(texts, checks.LOAD_SIGNAL):
                 first.setdefault(hit, i)
         qty = any(checks.is_count_header(t) for t in texts)
         if qty:
             first.setdefault("수량", i)
-        # 내역 머리글 행: 품명 칸이 단위나 수량 칸과 같은 행에 있다 ('공종명:' 제목,'단위' 범례 한 칸은 아니다).
-        # 부하표에도 규격과 수량은 있다. 부하 데이터 아래 따로 시작하는 표는 내역으로 본다.
+        # 내역 머리글 행: 품명 칸이 단위나 수량 칸과 같은 행이나 바로 다음 행(두 줄 머리글)에 있다
+        # ('공종명:' 제목,'단위' 범례 한 칸은 아니다). 부하표에도 규격과 수량은 있다. 부하 데이터 아래 따로 시작하는 표는 내역으로 본다.
+        # 부하표의 장비 선정 칸 아랫줄은 내역 근거로 보지 않는다 (checks.selection_header_rows).
         # shortcut: 장비명 열이 붙은 부하표처럼 내역표와 모양이 같으면 제외하지 못하고 보류한다, 실제 자료에서 나오면 기준을 다시 본다
         unit = any(t.startswith("단위") and checks._TABLE_HEADER.fullmatch(t) for t in texts)
-        item = any(t.startswith(checks.ITEM_HEADERS) for t in texts) and (unit or qty) or (qty and "기기" in texts)
-        if item or r in separate:
+        # 두 줄 머리글의 아랫줄: 빈 행 없이 바로 다음 행. 제목 한 칸, ※ 비고 칸, 부하 머리글 줄은 아니다
+        below = [t for t in map(_squash, cells[r + 1].values()) if not t.startswith("※")] if r + 1 in cells and len(texts) > 1 else []
+        if checks.load_hits(below, checks.LOAD_SIGNAL):
+            below = []
+        two_line = any(t.startswith("단위") and checks._TABLE_HEADER.fullmatch(t) or checks.is_count_header(t) for t in below)
+        item = any(t.startswith(checks.ITEM_HEADERS) for t in texts) and (unit or qty or two_line) or (qty and ("기기" in texts or "장비" in texts))
+        if item and r not in selection or r in separate:
             first.setdefault("내역", i)
         if len(first) == len(checks.LOAD_SIGNAL) + 2:
             break

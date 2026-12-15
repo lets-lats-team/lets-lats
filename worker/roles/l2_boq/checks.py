@@ -12,13 +12,15 @@ G3 값     품명(item), 수량(qty) 열은 꼭 있어야 하고, item, spec, un
 수량 시트 필터 (L2 모듈 내부 상수): 시트 이름에 일위대가, 단가대비, 원가계산, 집계표가 들어 있으면
           prepare에서 작업을 만들지 않고 건너뛴다. 단가 시트의 품목이 장비 대수에 섞이지 않게 한다.
           실별 부하 계산표(load_calculation_sheet)도 건너뛴다. 장비를 고른 근거표라 세면 내역과 겹친다.
-시트 모양 (sheet_shape,설계 밖 제안): 부하 신호가 없거나 내역이 분명하면 PLAIN,알려진 부하표 모양이면 LOAD_KNOWN,
+시트 모양 (sheet_shape,설계 밖 제안): 부하 신호가 없으면 PLAIN,알려진 부하표 모양이면 LOAD_KNOWN,
           부하 신호는 있는데 모양이 안 맞으면 AMBIGUOUS. AMBIGUOUS 시트만 E1이 판단한다.
 """
 from __future__ import annotations
 
 import math
 import re
+
+from openpyxl.utils.cell import column_index_from_string
 
 from .sheets import is_col_letter
 
@@ -38,14 +40,20 @@ ITEM_HEADERS = ("품명", "품목", "명칭", "공종명", "장비명", "기기�
 # 품명 표기가 낯설어도 내역표로 볼 머리글. '단위(대)'는 맞고 부하표 제목 줄의 '단위(kW)', '단위부하'는 아니다
 _TABLE_HEADER = re.compile(r"규격(?:[(（\[].*)?|단위(?:[(（\[].*(?:[대개식조]|EA|SET).*)?", re.I)
 _MODEL_HEADER = re.compile(r"모델(?:명|번호|코드|$|[(/])")
+_TOTAL = re.compile(r"합계|소계|총계|^계(?:$|[(（])")   # 합계 줄의 첫 칸 ('기기 합계 | 총 수량')
+_TOTAL_LABEL = re.compile(r"(?:합계|소계|총계|계)(?:$|[(（])")   # 합계 수량 칸 ('선정 수량 계(대)')
+# 표의 첫 열로 흔한 머리글. 선정 칸 줄의 면적, 부하 열 쪽에 있으면 새 표다 ('기기 | 형식 | ... | 수량')
+_TABLE_START = ("기기", "장비", "형식", "구분", "번호", "순번", "품목", "공종")
+HEAD_EXTRA_ROWS = 2        # 부하표 머리글 첫 행 아래로 머리글 영역에 넣는 줄 수 (세 줄 머리글까지)
 LOAD_HEADERS = (("호실", "실명"), ("면적",), ("부하",))
 LOAD_SIGNAL = LOAD_HEADERS[1:]   # 부하 신호는 면적과 부하만 본다 ('호실 면적' 칸도 면적 칸)
 LOAD_SIGNAL_ROWS = 12      # 부하 신호를 찾는 앞쪽 행 수 (비어 있지 않은 행)
 SELECTION_WORDS = ("선정",)
 KNOWN_SELECTION_WORDS = ("선정", "실내기", "실외기", "장비")   # 알려진 모양 C2: 선정 칸 윗줄 제목
 # 천 단위 쉼표만 숫자로 본다 ('1,200', '-1,234.5', '1234'). '1,2', '1,2,3', '1,', ',100'은 숫자가 아니다
-_LEAD_NUM = re.compile(r"^[+-]?\d[\d,]*(?:\.\d+)?")      # 단위가 붙은 숫자 ('30㎡', '5kW')
 _NUM = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+# 숫자 데이터 칸 (공백 지운 글자): 숫자 하나에 면적, 부하, 수량 단위가 붙을 수 있다. '1층 수량', '1F'는 머리글이다
+_DATA = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:㎡|M2|KW|W|KCAL/H|RT|대|개|EA|SET|식|조)?$", re.I)
 _CELL = re.compile(r"^([A-Z]{1,3})(\d+)$")
 
 
@@ -70,40 +78,96 @@ def load_signal(rows: dict[int, dict[str, str]]) -> bool:
     return set(LOAD_SIGNAL) <= found
 
 
-def separate_table_rows(rows: dict[int, dict[str, str]]) -> list[int]:
-    """부하표 데이터 아래에서 새로 시작하는 표의 머리글 행. 바로 앞 행(비어 있지 않은 행)의 면적이나 부하 열에 숫자가 있고,
-    이 행에는 면적, 부하 낱말이 없이 수량 머리글(대수, 개수 포함, 금액 열 제외)이 있다. 면적, 부하 열은 그 위의 마지막
-    면적과 부하 머리글 행에서 정한다. 층별로 되풀이한 부하표 머리글은 면적, 부하 낱말이 있어 새 표로 보지 않는다."""
-    # shortcut: 바로 앞 행만 본다(숫자 없는 안내 행이 사이에 끼면 놓친다), 실제 내역서에서 그런 표가 나오면 넓힌다
-    out, cols, prev = [], set(), None
+def _squashed(cells: dict[str, str]) -> dict[str, str]:
+    """비어 있지 않은 칸의 공백 지운 글자."""
+    return {c: "".join(t.split()) for c, t in cells.items() if t.strip()}
+
+
+def _load_heads(rows: dict[int, dict[str, str]]) -> dict[int, int]:
+    """부하표 머리글 영역: 행 → 그 영역의 첫 행. 숫자 없는 면적이나 부하 머리글 행(수량 칸이 함께 있으면 면적과 부하가 모두
+    있어야 한다)에서 시작해 빈 행 없이 바로 이어지는 HEAD_EXTRA_ROWS줄까지다(두 줄로 나뉜 면적, 부하 머리글, 단위 줄, 선정 칸
+    제목과 아랫줄). 면적, 부하 열이나 그 왼쪽 칸에 숫자가 든 줄('101호', '30')은 데이터라 영역이 끝난다.
+    shortcut: '면적(m2)'처럼 머리글에 숫자가 있거나 부하 머리글 위에 시트 제목 줄이 있으면 선정 칸을 못 찾아 부하표 답이
+    보류된다(안전한 쪽). 실제 자료에서 자주 나오면 단위 표기를 지우고 보거나 제목 줄을 건너뛴다."""
+    out, start, edge = {}, None, 0
     for r in sorted(rows):
-        texts = {c: "".join(t.split()) for c, t in rows[r].items()}
-        signal = {c for c, t in texts.items() if load_hits([t], LOAD_SIGNAL)}
-        if load_hits(list(texts.values()), LOAD_SIGNAL) == set(LOAD_SIGNAL):
-            cols = signal
-        elif (not signal and cols and prev is not None and any(is_count_header(t) for t in texts.values())
-              and any(_LEAD_NUM.match(rows[prev].get(c, "").strip()) for c in cols)):
+        cells = _squashed(rows[r])
+        if start is not None and r - 1 in out and r - start <= HEAD_EXTRA_ROWS and cells and not any(
+                ch.isdigit() for c, t in cells.items() if column_index_from_string(c) <= edge for ch in t):
+            out[r] = start
+            edge = max([edge] + [column_index_from_string(c) for c, t in cells.items() if load_hits([t], LOAD_SIGNAL)])
+            continue
+        start = None
+        texts = list(cells.values())
+        hits = load_hits(texts, LOAD_SIGNAL)
+        if hits and not any(ch.isdigit() for t in texts for ch in t) and (
+                hits == set(LOAD_SIGNAL) or not any(is_count_header(t) for t in texts)):
+            start, out[r] = r, r
+            edge = max(column_index_from_string(c) for c, t in cells.items() if load_hits([t], LOAD_SIGNAL))
+    return out
+
+
+def selection_header_rows(rows: dict[int, dict[str, str]]) -> set[int]:
+    """부하표의 장비 선정 칸 아랫줄 머리글(장비명, 단위, 수량, 모델명). 이 줄의 품명, 수량 머리글은 내역표 근거로 보지 않는다.
+    부하표 머리글 영역(_load_heads)의 첫 행이 아니고, 영역 첫 행에 품명 칸이 없고, 이 행에 금액 칸이 없으며, 다음 가운데
+    하나다. 영역 첫 행에 호실(실명) 칸이 있고 품명, 수량, 모델명, 규격, 단위 머리글이 모두 영역의 면적, 부하 열보다 오른쪽에
+    있으며, 면적, 부하 열과 그 왼쪽 칸(단위 '(평)', 'kcal/평' 자리)에 표 첫 열 머리글(기기, 장비, 형식, 구분, 번호 등)이 없다. 또는 영역 첫 행이 제목 한 칸이 아니고 선정 칸 제목(선정, 실내기, 실외기, 장비)이 있으며, 이 행에 모델명과 수량 칸만
+    있다(알려진 모양 C2, C3, 표본 C형).
+    선정 칸을 놓치면 E1의 부하표 답이 보류된다(안전한 쪽). 그래서 빈 행이나 데이터 행 뒤의 머리글은 선정 칸으로 보지 않는다."""
+    heads = _load_heads(rows)
+    out = set()
+    for r, start in heads.items():
+        head = _squashed(rows[start])
+        if r == start or any(t.startswith(ITEM_HEADERS) for t in head.values()):
+            continue
+        texts = _squashed(rows[r])
+        if any(_price_label(t) for t in texts.values()):
+            continue
+        load_cols = [column_index_from_string(c) for b in range(start, r + 1) if heads.get(b) == start
+                     for c, t in _squashed(rows[b]).items() if load_hits([t], LOAD_SIGNAL)]
+        marks = [column_index_from_string(c) for c, t in texts.items() if t.startswith(ITEM_HEADERS)
+                 or is_count_header(t) or _MODEL_HEADER.match(t) or _TABLE_HEADER.fullmatch(t)]
+        pure = all(_MODEL_HEADER.match(t) or is_count_header(t) for t in texts.values())
+        titled = len(head) > 1 and any(w in t for t in head.values() for w in KNOWN_SELECTION_WORDS)
+        room = LOAD_HEADERS[0] in load_hits(list(head.values()))      # 호실 칸 ('호실별 냉방부하' 제목 칸은 아니다)
+        edge = max(load_cols)
+        left = not any(t.startswith(_TABLE_START) for c, t in texts.items() if column_index_from_string(c) <= edge)
+        if marks and (room and left and min(marks) > edge or pure and titled):
+            out.add(r)
+    return out
+
+
+def separate_table_rows(rows: dict[int, dict[str, str]]) -> list[int]:
+    """따로 붙은 장비표의 머리글로 볼 행: 수량 머리글(대수, 개수 포함, 금액 열 제외)이 있는 행은 모두 장비표 머리글이다(부하표
+    위든 아래든, 두 줄 머리글이면 수량 칸이 있는 줄). ※로 시작하는 칸과 숫자 데이터 칸('2', '30㎡')은 보지 않는다.
+    다음 줄만 뺀다. 부하표의 선정 칸 아랫줄(selection_header_rows), 호실, 면적, 부하가 함께 있는 부하표 머리글 한 줄,
+    합계 줄(첫 칸이 수량 머리글이 아닌 합계 표기 '기기 합계 | 총 수량', 또는 숫자 칸이 있으면서 첫 칸이나 수량 칸이 합계
+    표기인 줄 '선정 수량 합계 | 1', '기기 | 선정 수량 계(대) | 1').
+    애매한 줄을 새 표로 잘못 보면 시트가 E1으로 가고 부하표 답이 보류된다(안전한 쪽). 놓치면 시트 전체가 빠지므로 넓게 잡는다."""
+    selection = selection_header_rows(rows)
+    out = []
+    for r in sorted(rows):
+        texts = [t for t in _squashed(rows[r]).values() if not t.startswith("※")]
+        labels = [t for t in texts if not _DATA.match(t)]
+        if r in selection or not any(is_count_header(t) for t in labels):
+            continue
+        if len(load_hits(labels)) == len(LOAD_HEADERS):
+            continue      # 부하표 머리글 한 줄 (호실, 면적, 부하 옆의 선정 칸 형식, 수량)
+        first = labels[0]
+        total = _TOTAL.search(first) and not is_count_header(first) or len(labels) < len(texts) and (
+            _TOTAL.search(first) or any(is_count_header(t) and _TOTAL_LABEL.search(t) for t in labels))
+        if not total:
             out.append(r)
-        prev = r
     return out
 
 
 def sheet_shape(rows: dict[int, dict[str, str]], header_rows: list[int]) -> str:
-    """PLAIN 바로 읽음, LOAD_KNOWN 알려진 부하표, AMBIGUOUS 부하 신호가 있어 E1이 판단할 시트."""
+    """PLAIN 부하 신호 없음, LOAD_KNOWN 알려진 부하표 모양, AMBIGUOUS 부하 신호는 있는데 모양이 안 맞음 (E1이 판단).
+    부하 신호가 있으면 내역 머리글이 분명해 보여도 바로 읽지 않는다(장비 선정 칸과 모양으로 가를 수 없다). E1이 부하표라고
+    답하면 내역 머리글 근거로 보류된다(sheet_kind._judge)."""
     if not load_signal(rows):
         return "PLAIN"
-    if load_calculation_sheet(rows, header_rows, known=True):
-        return "LOAD_KNOWN"
-    # shortcut: 앞 5행 밖의 내역 머리글은 바로 읽지 않고 E1에 넘긴다(L2 머리글 후보가 앞 5행), L2가 늦은 머리글을 읽게 되면 함께 넓힌다
-    for r in header_rows:      # 아래쪽 집계표나 ※ 비고 행으로 부하표를 통째로 읽지 않는다
-        texts = ["".join(t.split()) for t in rows[r].values()]
-        if texts and texts[0].startswith("※"):
-            continue
-        if (any(t.startswith(ITEM_HEADERS) for t in texts)
-                and any(t.startswith("단위") and _TABLE_HEADER.fullmatch(t) for t in texts)
-                and any(is_count_header(t) for t in texts)):
-            return "PLAIN"     # 부하 칸이 함께 있어도 품명, 단위, 수량 머리글이 분명한 내역표
-    return "AMBIGUOUS"
+    return "LOAD_KNOWN" if load_calculation_sheet(rows, header_rows, known=True) else "AMBIGUOUS"
 
 
 def load_calculation_sheet(rows: dict[int, dict[str, str]], header_rows: list[int], known: bool = False) -> bool:
