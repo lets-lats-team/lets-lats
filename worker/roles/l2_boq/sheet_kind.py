@@ -1,13 +1,17 @@
 """E1 시트 종류 판단 모듈 (설계 밖 제안: 내역서 부하 계산표 판정과 AI 판단). L2 패키지 안이라 checks를 그대로 쓴다.
 
 prepare     BOQ .xlsx에서 부하 신호는 있는데 알려진 부하표 모양이 아닌 시트(checks.sheet_shape AMBIGUOUS)만 4개씩 묶는다.
-            시트마다 비어 있지 않은 앞 8행(머리글 후보 5행과 그 아래 3행)을 칸 글자 40자,한 행 40칸까지 보낸다.
+            시트마다 부하와 내역 머리글 및 다음 행을 우선해 최대 8행을 칸 글자 40자,한 행 40칸까지 보낸다.
             시트 4개 x 8행 x 40칸 x 40자 안팎이라 max_prompt_tokens를 넘지 않는다. 평범한 내역서는 작업이 없다.
 postprocess 보낸 시트마다 후보 하나. 아래 검사 순서대로 처음 걸린 보류 코드를 단다.
             답에 그 시트가 없음 AI_NO_RESPONSE,UNSURE AI_UNREADABLE,근거가 6칸 넘음,근거 칸이 보낸 칸이 아니거나 글자가 그 칸에 없음 AI_NO_EVIDENCE,
-            LOAD_CALC 근거에 면적 칸과 부하 칸이 없음 AI_NO_EVIDENCE,BOQ 근거에 품목,단위,규격,수량 머리글 칸이 없음 AI_NO_EVIDENCE.
+            LOAD_CALC는 면적과 부하 근거가 없거나 내역 머리글이 있으면,BOQ는 품목,단위,규격,수량 근거가 없으면 AI_NO_EVIDENCE.
             통과하면 LOAD_CALC는 SKIP,BOQ는 READ. 같은 시트를 두 번 답하면 첫 답만 쓰고 보내지 않은 시트의 답은 버린다.
 decide      작업과 결과를 시트별 결정으로 바꾼다. 엔진(doc_pipeline)이 부르는 순수 함수다.
+실패 처리   E1을 돌리지 못하면(E1 키 없음,E1 단계의 코드 오류) 결정이 없어 L2가 시트 모양으로 읽는다.
+            (프로젝트의 AI 사용이 꺼져 있으면 문서 대조 자체를 하지 않는다.)
+            E1을 불렀는데 쓸 답을 못 받으면(호출 오류,시간 초과,응답 잘림,호출 상한) 그 시트는 HOLD다.
+            HOLD 시트는 L2가 읽지 않고 내역서 수량 대조는 비교 불가가 된다(일부 시트만 세어 일치로 보이지 않게).
 """
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ from .sheets import read_xlsx
 
 HERE = Path(__file__).resolve().parent
 PROMPT_VERSION = "e1-sheet-v1"
-SHEETS_PER_TASK = 4        # 시트 하나의 답이 약 100토큰이라 E1 max_tokens 512 안에 든다
+SHEETS_PER_TASK = 4
 MAX_CALLS = 3              # 분석 전체의 E1 호출 상한,G1 재요청 포함 (AI 설계 6.4). doc_pipeline이 센다
 SENT_ROWS = HEADER_ROWS + 3
 CELL_CHARS = 40
@@ -35,7 +39,35 @@ def _squash(text: str) -> str:
     return "".join(normalize_text(text).split())
 
 
-def _judge(answer: dict | None, cells: dict[str, str]) -> tuple[str | None, list[str]]:
+def _sample_rows(rows: list[int], cells: dict[int, dict[str, str]]) -> tuple[list[int], bool]:
+    """면적, 부하, 수량, 내역 머리글을 처음 찾은 행과 그 다음 행을 먼저 담는다. 둘째 값은 내역 머리글이 있는가."""
+    first = {}
+    separate = set(checks.separate_table_rows(cells))
+    for i, r in enumerate(rows):
+        texts = [_squash(t) for t in cells[r].values()]
+        if texts and texts[0].startswith("※"):
+            continue      # 비고 행은 보지 않는다 (checks C5와 같다)
+        if i < checks.LOAD_SIGNAL_ROWS:
+            for hit in checks.load_hits(texts, checks.LOAD_SIGNAL):
+                first.setdefault(hit, i)
+        qty = any(checks.is_count_header(t) for t in texts)
+        if qty:
+            first.setdefault("수량", i)
+        # 내역 머리글 행: 품명 칸이 단위나 수량 칸과 같은 행에 있다 ('공종명:' 제목,'단위' 범례 한 칸은 아니다).
+        # 부하표에도 규격과 수량은 있다. 부하 데이터 아래 따로 시작하는 표는 내역으로 본다.
+        # shortcut: 장비명 열이 붙은 부하표처럼 내역표와 모양이 같으면 제외하지 못하고 보류한다, 실제 자료에서 나오면 기준을 다시 본다
+        unit = any(t.startswith("단위") and checks._TABLE_HEADER.fullmatch(t) for t in texts)
+        item = any(t.startswith(checks.ITEM_HEADERS) for t in texts) and (unit or qty) or (qty and "기기" in texts)
+        if item or r in separate:
+            first.setdefault("내역", i)
+        if len(first) == len(checks.LOAD_SIGNAL) + 2:
+            break
+    picked = [r for i in first.values() for r in rows[i:i + 2]]
+    ordered = dict.fromkeys(picked + rows[:SENT_ROWS])
+    return sorted(list(ordered)[:SENT_ROWS]), "내역" in first
+
+
+def _judge(answer: dict | None, cells: dict[str, str], has_boq: bool) -> tuple[str | None, list[str]]:
     """(보류 코드,근거 칸 목록). 통과하면 보류 코드가 None이다."""
     if answer is None:
         return "AI_NO_RESPONSE", []
@@ -52,10 +84,11 @@ def _judge(answer: dict | None, cells: dict[str, str]) -> tuple[str | None, list
         used.append(cell)
     texts = [_squash(cells[c]) for c in used]
     if answer["kind"] == "LOAD_CALC":
-        ok = set(checks.LOAD_SIGNAL) <= checks.load_hits(texts, checks.LOAD_SIGNAL)
+        ok = not has_boq and set(checks.LOAD_SIGNAL) <= checks.load_hits(texts, checks.LOAD_SIGNAL)
     else:
         # 단위 칸은 '단위','단위(대)'만 ('단위부하'는 부하표 칸). 규격 칸도 내역표 머리글이다
-        ok = any(t.startswith(checks.ITEM_HEADERS) or checks._TABLE_HEADER.fullmatch(t) or checks.is_qty_header(t) for t in texts)
+        ok = any(t.startswith(checks.ITEM_HEADERS) or checks._TABLE_HEADER.fullmatch(t) or checks.is_count_header(t)
+                 for t in texts)
     return (None, used) if ok else ("AI_NO_EVIDENCE", [])
 
 
@@ -84,8 +117,9 @@ class SheetKindModule:
                 continue
             if checks.sheet_shape(sh.rows, rows[:HEADER_ROWS]) != "AMBIGUOUS":
                 continue
-            sent = {r: {c: t[:CELL_CHARS] for c, t in list(sh.rows[r].items())[:ROW_CELLS]} for r in rows[:SENT_ROWS]}
-            sheets.append({"sheet": sh.name, "sheet_index": sh.index, "rows": sent})
+            selected, has_boq = _sample_rows(rows, sh.rows)
+            sent = {r: {c: t[:CELL_CHARS] for c, t in list(sh.rows[r].items())[:ROW_CELLS]} for r in selected}
+            sheets.append({"sheet": sh.name, "sheet_index": sh.index, "rows": sent, "has_boq": has_boq})
         tasks = []
         for k in range(0, len(sheets), SHEETS_PER_TASK):
             group = sheets[k:k + SHEETS_PER_TASK]
@@ -109,7 +143,7 @@ class SheetKindModule:
             key = normalize_text(s["sheet"])      # 정규화하면 같아지는 보낸 시트끼리는 정확한 이름으로만 맞춘다
             a = exact.get(s["sheet"]) if names[key] > 1 else answers.get(key)
             cells = {f"{c}{r}": t for r, row in s["rows"].items() for c, t in row.items()}
-            code, used = _judge(a, cells)
+            code, used = _judge(a, cells, s["has_boq"])
             evidence = [_a1(doc_id, s["sheet"])] + [
                 Evidence(kind="XLSX", document_id=doc_id, location={"sheet": s["sheet"], "cell": c}, quote=cells[c]) for c in used]
             value = {"type": "SHEET_KIND", "sheet": s["sheet"], "kind": a.get("kind") if a else None,

@@ -10,7 +10,7 @@ from uuid import UUID
 from worker import doc_compare
 from worker.gateway.budget import RESERVE, Budget, Metered
 from worker.gateway.run import run_role
-from worker.roles.contract import AIResult, DocumentRef, Evidence, RoleContext, RoleInputError, normalize_text
+from worker.roles.contract import HOLD_PRIORITY, AIResult, DocumentRef, Evidence, RoleContext, RoleInputError, normalize_text
 from worker.roles.l2_boq import sheet_kind
 from worker.roles.l2_boq.module import MODULE as L2
 from worker.roles.l3_spec.module import MODULE as L3
@@ -105,7 +105,7 @@ def _run_docs(docs, modules, ctx_factory, providers, budget, verifiers, checkpoi
                     sheets = _sheet_kinds(ref, paths, ctx_factory, providers["E1"], e1_budget, options)
                 except _CheckpointError:
                     raise
-                except Exception as error:  # noqa: BLE001 - AI 시트 판단이 실패해도 L2는 시트 모양으로 읽는다
+                except Exception as error:  # noqa: BLE001 - E1 단계의 코드 오류는 키가 없을 때처럼 L2가 시트 모양으로 읽는다
                     log.warning("analysis %s document %s E1 시트 판단 실패 %s", base.analysis_id, ref.id, type(error).__name__)
                     sheets = {}
                 decisions = {ref.id: {i: s["decision"] for i, s in sheets.items()}}
@@ -129,7 +129,7 @@ def _run_docs(docs, modules, ctx_factory, providers, budget, verifiers, checkpoi
 
 def _sheet_kinds(ref, paths, ctx_factory, provider, e1_budget, options):
     """E1 시트 판단을 L2보다 먼저 돌려 시트 순번별 결정을 낸다. E1 호출 상한에 걸린 작업의 시트는 AI_BUDGET이다.
-    결정이 없는 시트는 L2가 시트 모양으로 판정한다."""
+    호출 오류와 무응답은 run_role이 AI_NO_RESPONSE로 돌려 그 시트가 HOLD다. 결정이 없는 시트는 L2가 시트 모양으로 판정한다."""
     ctx = _DocumentContext(ctx_factory("E1"), paths)
     tasks = sheet_kind.MODULE.prepare(ctx, ref)
     results = run_role(sheet_kind.MODULE, ctx, ref, provider, e1_budget, tasks=tasks, **options) if tasks else []
@@ -249,10 +249,12 @@ def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None,
     completed, failed = _run_docs(docs, {"BOQ": L2, **_RULE_MODULES}, ctx_factory, providers, budget, verifiers,
                                  checkpoint)
     boqs, rules, values, sheet_items = [], [], [], []
+    held_sheets = []
     boq_read = False
     for role, results in completed:
         if role == "E1":
             sheet_items += [_sheet_kind_item(sheet) for sheet in results if sheet["decision"] != "READ"]
+            held_sheets.extend(sheet for sheet in results if sheet["decision"] == "HOLD")
             continue
         if role == "BOQ":
             boq_read = True
@@ -266,12 +268,27 @@ def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None,
 
     failed_boq = [r for r in boqs if _task_failed(r)]
     boq_lines = doc_compare.compare_boq(units, boqs) if boq_read and not (failed_boq or unknown_equipment) else []
+    sources = [s["evidence"][0] for s in held_sheets]
+    reasons = ["내역서 일부 묶음을 읽지 못해 전체 수량을 비교할 수 없음"] if failed_boq else []
+    hold = next((r.hold_code for r in failed_boq if r.source and r.hold_code), None)
+    if held_sheets:
+        names = ", ".join(f"'{s['sheet']}'" for s in held_sheets)
+        reasons.append(f"내역서 시트 {names} 보류로 전체 수량을 비교할 수 없음")
+        hold = hold or next((c for c in HOLD_PRIORITY if c in {s["hold_code"] for s in held_sheets}), None)
+    reason = ". ".join(reasons)
+    if held_sheets:
+        for line in boq_lines:
+            line["verdict"] = "NOT_COMPARABLE"
+            line["difference"] = None
+            line["reason"] = f"{line['reason']}. {reason}" if line["reason"] else f"{reason}. 읽은 시트의 대수만 표시함"
+            line["holdCode"] = line["holdCode"] or hold
+            line["evidence"] = line["evidence"] + sources
     rule_lines = doc_compare.check_rules(units, rules) if rules else []
     items = _comparison_items(boq_lines, rule_lines) + sheet_items
-    if failed_boq:
-        hold = next((r.hold_code for r in failed_boq if r.source and r.hold_code), None)
-        items.append(held_comparison("doc-hold:boq-incomplete", "내역서 일부 묶음을 읽지 못해 전체 수량을 비교할 수 없음",
-                                     hold_code=hold, source_refs=[_source_ref(r.source) for r in failed_boq if r.source]))
-    elif boq_read and unknown_equipment:
+    if failed_boq or (held_sheets and not boq_lines):
+        refs = [_source_ref(r.source) for r in failed_boq if r.source]
+        refs.extend(_source_ref(e) for e in sources)
+        items.append(held_comparison("doc-hold:boq-incomplete", reason, hold_code=hold, source_refs=refs))
+    if boq_read and unknown_equipment and not failed_boq:      # 시트 보류와 겹쳐도 장비 확인 사유를 남긴다
         items.append(held_comparison("doc-hold:boq-equipment", "도면에 종류를 확인하지 못한 장비가 있어 수량을 비교할 수 없음"))
     return {"items": _storable(items), "documentValues": _storable(values), "optionalDocFailed": failed}
