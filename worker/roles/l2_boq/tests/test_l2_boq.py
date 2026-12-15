@@ -441,7 +441,7 @@ def test_load_calculation_sheet_skipped_by_header(tmp_path, load):
     assert e.value.code == "EMPTY"
 
 
-@pytest.mark.parametrize("rows", [
+MAY_HOLD_ITEMS = [
     [["강의실 호실별 면적과 냉방부하 개선 공사"], *HEAD[1:], *BODY],          # 제목 줄에만 있는 낱말
     [["구분", "호실명", "면적", "수량"], ["1층", "사무실", 30, 2]],          # 부하 열이 없음
     LOAD + [["품 명", "규 격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]],   # 아래에 내역표가 섞임
@@ -455,7 +455,10 @@ def test_load_calculation_sheet_skipped_by_header(tmp_path, load):
     [["기기", "형식", "대수", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", 2, "101", 30, 5000]],
     [["호실", "면적", "냉방부하"], ["101", 30, 5000], ["기기", "모델명", "수량", "단가", "금액"],
      ["실내기", "XQ100AB01", 2, 10000, 20000]],                                  # 부하표 아래 장비 내역이 같은 시트에 있음
-])
+]
+
+
+@pytest.mark.parametrize("rows", MAY_HOLD_ITEMS)
 def test_sheet_that_may_hold_items_is_not_skipped(tmp_path, rows):
     _, _, tasks = _prep(tmp_path, {"시트A": rows})
     assert tasks
@@ -514,16 +517,79 @@ def test_first_data_row_value_is_not_a_header(qty_cell):
 LOAD_TOP = [["호실", "면적", "냉방부하"], ["101", 30, 5000]]
 
 
-@pytest.mark.parametrize("rows", [
+EQUIPMENT_IN_LOAD = [
     [*LOAD_TOP, ["기기", "형식", "수량", "금액"], ["실내기", "XQ100AB01", 2, 20000]],              # 수량과 금액 칸만 (모델명 없음)
     [*LOAD_TOP, ["기기", "모델명", "수량"], ["실내기", "XQ100AB01", 2]],                          # 수량과 모델명 칸만 (금액 없음)
     [*LOAD_TOP, ["기기", "형식", "수량", "금액(수량×단가)"], ["실내기", "XQ100AB01", 2, 20000]],  # 금액 칸 안의 수량 낱말
     [["호실", "면적", "냉방부하"], ["101", 30, 5000], ["102", 31, 5100], ["103", 32, 5200], ["104", 33, 5300],
      ["기기", "모델명", "수량", "단가", "금액"], ["실내기", "XQ100AB01", 2, 10000, 20000]],       # 내역표 머리글이 6번째 행
-])
+]
+
+
+@pytest.mark.parametrize("rows", EQUIPMENT_IN_LOAD)
 def test_equipment_table_in_load_sheet_is_not_skipped(tmp_path, rows):
     _, _, tasks = _prep(tmp_path, {"시트A": rows})
     assert tasks
+
+
+def _shape(tmp_path, rows):
+    from worker.roles.l2_boq import sheets
+    sh = sheets.read_xlsx(_xlsx(tmp_path, {"시트A": rows}))[0]
+    header = sh.nonempty_rows()[:5]
+    return checks.sheet_shape(sh.rows, header), checks.load_calculation_sheet(sh.rows, header)
+
+
+SEL = [None] * 4      # 부하표 앞 네 칸 (구분,호실,면적,부하) 아래의 빈 칸
+DATA = ["1층", "사무실", 30, 5000, "XQ100AB01", 2]
+C4 = [*LOAD[:2], SEL + ["모 델 명", "수량", "개략금액"], DATA + [1000000]]          # C4 선정 칸의 금액 열 (E1에 맡김)
+KNOWN_VARIANTS = [    # 설계 밖 제안 C2,C3,C5,C6: K1(LOAD)에서 한 군데씩 바꾼 가정 모양
+    [LOAD[0], LOAD[1][:4] + ["실 내 기"], *LOAD[2:]],                                         # C2 '선정' 없는 제목
+    [LOAD[0], LOAD[1][:4] + ["장비 선정"], SEL + ["실 내 기"], SEL + ["모 델 명", "수량"], DATA],   # C3 세 줄 머리글
+    LOAD + [["※ 수량 및 금액은 내역서를 따름"]],                                               # C5 비고 행
+    LOAD + [DATA] * 3 + LOAD[1:],                                                            # C6 두 번째 머리글이 6행 뒤
+]
+
+
+@pytest.mark.parametrize("rows", [LOAD, *KNOWN_VARIANTS])
+def test_known_load_shapes(tmp_path, rows):
+    shape, strict = _shape(tmp_path, rows)
+    assert shape == "LOAD_KNOWN"
+    assert strict == (rows is LOAD)      # 결정이 없을 때 쓰던 지금 규칙은 변형을 내역으로 읽는다 (그대로 둔다)
+
+
+@pytest.mark.parametrize("rows", [
+    [["자재명", "모델명", "단위(대)", "수량", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", "대", 2, "101", 30, 5000]],   # 리뷰 반례
+    [["구 분", "실 명", "실면적", "건물선정 부하량 (kcal/h)", None, None, None, "실 내 기", None, None, None, None, "실 외 기"],
+     [None] * 7 + ["형식", "수량", "규 격", "냉방능력"], ["(R/N)", None, "(m²)"] + [None] * 6 + ["모 델 명"],
+     ["1층", "강의실", 30, 5000, None, None, None, "벽걸이", 2, "XQ100AB01", 7.2]],                                 # 표본 B형 머리글
+    [["층", "PART", "면적", None, "건물선정 부하량", "실내기", None, "실외기"], [None] * 5 + ["모델명", "수량", "모델명", "수량"],
+     ["1층", "강의실", 30, None, 5000, "XQ100AB01", 2, "XQ900AB01", 1]],                                          # 표본 C형 머리글 (PART)
+    *EQUIPMENT_IN_LOAD,
+    C4,
+    [["호실", "면적", "부하", "실내기", None, None, "별도 내역"],                                  # 오른쪽에 금액 내역표가 붙은 부하표
+     [None, None, None, "모델명", "수량", None, "모델명", "수량", "금액"], ["시험실", 2, 3, "XQ100AB01", 1, None, "XQ900AB01", 1, 3]],
+])
+def test_ambiguous_load_shapes(tmp_path, rows):
+    assert _shape(tmp_path, rows)[0] == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("rows", [HEAD + BODY, *MAY_HOLD_ITEMS, *EQUIPMENT_IN_LOAD])
+def test_sheet_that_may_hold_items_is_never_known_load(tmp_path, rows):
+    assert _shape(tmp_path, rows)[0] != "LOAD_KNOWN"
+
+
+def test_room_and_area_in_one_cell_is_a_load_signal(tmp_path):
+    assert _shape(tmp_path, [["호실 면적", "냉방부하", "규격"], [30, 5000, "XQ100AB01"]])[0] == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("rows", [HEAD + BODY, MAY_HOLD_ITEMS[0], MAY_HOLD_ITEMS[1], [["면적당 부하"], ["101", 30]]])
+def test_plain_without_load_signal(tmp_path, rows):
+    assert _shape(tmp_path, rows)[0] == "PLAIN"      # 제목 한 칸에 모인 낱말,부하 열 없음은 부하 신호가 아니다
+
+
+def test_load_signal_only_in_front_rows(tmp_path):
+    rows = [["품 명", "규 격", "단위", "수량"]] + [["실내기", "XQ100AB01", "대", 1]] * 12 + [["면적", "냉방부하"]]
+    assert _shape(tmp_path, rows)[0] == "PLAIN"
 
 
 def test_price_header_alone_is_not_a_quantity_label_in_load_sheet(tmp_path):
