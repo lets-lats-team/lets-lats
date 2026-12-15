@@ -21,6 +21,7 @@ test('73구간 작업: 위험한 것부터 확인하고 정상 후보는 샘플�
   await expect(card).toContainText('확인할 곳 10 (필수 3)');
   await card.click();
   await expect(page).toHaveURL(/#review\?p=p_a$/);
+  await expect(page.getByText('분석 ID an_p_a', { exact: true })).toBeVisible();
 
   // 도면의 배관 흐름 표시는 버튼으로 끄고, 끈 상태를 기억한다
   const flowBtn = page.getByRole('button', { name: '배관 흐름 표시 끄기' });

@@ -7,10 +7,26 @@ import math
 import re
 import time
 from collections import defaultdict
-from itertools import islice
+from itertools import islice, pairwise
 
-from ezdxf.math import Matrix44, Vec3
+from ezdxf.math import (
+    BoundingBox2d,
+    Matrix44,
+    Vec2,
+    Vec3,
+    is_axes_aligned_rectangle_2d,
+    is_convex_polygon_2d,
+    is_point_in_polygon_2d,
+)
+from ezdxf.math.clipping import TOLERANCE
 from ezdxf.path import make_path
+from ezdxf.xclip import (
+    ACAD_INVERTEDCLIP_ROUNDTRIP,
+    ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE,
+    XClip,
+    bbox_area,
+    get_roundtrip_xrecord,
+)
 
 from . import cad_geometry as geo
 from .cad_graph import MAX_NEST, role_map
@@ -36,13 +52,100 @@ class BackgroundLimit(Exception):
     """처리 한도(원래 점 수, 시간)를 넘었다. 배경을 만들지 않는다"""
 
 
+def _coordinate_tolerance(a: Vec2, b: Vec2) -> float:
+    magnitude = max(abs(a.x), abs(a.y), abs(b.x), abs(b.y))
+    return max(TOLERANCE, 8 * math.ulp(magnitude))
+
+
+class _PolygonClip:
+    def __init__(self, vertices: list[Vec2], *, inverted: bool = False):
+        self.inverted = inverted
+        self.origin = vertices[0]
+        self.vertices = [vertex - self.origin for vertex in vertices]
+        self.bounds = BoundingBox2d(vertices)
+        self.tolerance = _coordinate_tolerance(self.bounds.extmin, self.bounds.extmax)
+        self.outline = [*vertices, vertices[0]]
+        self.rectangle = None
+        if not inverted and is_axes_aligned_rectangle_2d(vertices) and all(
+            a.x == b.x or a.y == b.y for a, b in pairwise(self.outline)
+        ):
+            self.rectangle = BoundingBox2d((self.bounds.extmin, self.bounds.extmax))
+        self.bounds.grow(self.tolerance)
+        self.edges = []
+        for start, end in pairwise(self.outline):
+            length = start.distance(end)
+            if length:
+                self.edges.append((start, (end - start) / length, length))
+        self.can_simplify = not inverted and is_convex_polygon_2d(self.vertices, epsilon=0)
+
+    def is_completely_inside(self, bounds: BoundingBox2d) -> bool:
+        if self.inverted:
+            return not self.bounds.has_overlap(bounds)
+        return self.rectangle is not None and self.rectangle.contains(bounds)
+
+    def clip_point(self, point: Vec2, *, tolerance: float | None = None) -> Vec2 | None:
+        if tolerance is None:
+            if not self.bounds.inside(point):
+                return point if self.inverted else None
+            tolerance = self.tolerance
+        position = is_point_in_polygon_2d(point - self.origin, self.vertices)
+        if position == 0 or (position > 0) != self.inverted:
+            return point
+        # 회전 오차로 경계 위 점이 안쪽 또는 바깥쪽으로 분류될 수 있다.
+        distance = geo.outline_distance(point, [self.outline], closed=False)
+        return point if distance <= tolerance else None
+
+    def clip_line(self, start: Vec2, end: Vec2) -> list[tuple[Vec2, Vec2]]:
+        bounds = BoundingBox2d((start, end))
+        if self.is_completely_inside(bounds):
+            return [(start, end)]
+        if start == end:
+            return []
+        tolerance = max(self.tolerance, _coordinate_tolerance(start, end))
+        if tolerance > self.tolerance:
+            bounds.grow(tolerance - self.tolerance)
+        if not self.bounds.has_overlap(bounds):
+            return []
+        delta = end - start
+        cuts = {0.0, 1.0}
+        # 경계 변을 기준으로 수직 거리를 재면 짧은 선분도 안정적으로 나눌 수 있다.
+        for origin, direction, length in self.edges:
+            offset = start - origin
+            from_edge = direction.det(offset)
+            to_edge = direction.det(end - origin)
+            along = direction.dot(offset)
+            advance = direction.dot(delta)
+            if max(abs(from_edge), abs(to_edge)) <= tolerance:
+                if advance:
+                    cuts.update((-along / advance, (length - along) / advance))
+            elif (from_edge > 0) != (to_edge > 0):
+                cut = from_edge / (from_edge - to_edge)
+                crossing = along + cut * advance
+                if -tolerance <= crossing <= length + tolerance:
+                    cuts.add(cut)
+
+        visible = []
+        for a, b in pairwise(sorted(cut for cut in cuts if 0 <= cut <= 1)):
+            if self.clip_point(start.lerp(end, (a + b) / 2), tolerance=tolerance) is None:
+                continue
+            if visible and visible[-1][1] == a:
+                visible[-1] = (visible[-1][0], b)
+            else:
+                visible.append((a, b))
+        return [
+            (start if a == 0 else start.lerp(end, a), end if b == 1 else start.lerp(end, b))
+            for a, b in visible
+        ]
+
+
 class _Collector:
     def __init__(self, doc, roles, mm_per_unit):
         self.doc, self.scale = doc, mm_per_unit
         self.role = role_map(doc, roles)
+        self.clipping: tuple[_PolygonClip, ...] = ()
         self.deadline = time.monotonic() + TIME_LIMIT_S
         self.raw_points = 0
-        self.paths: dict = {}          # 방향과 상관없는 같은 선 → [(x, y)] mm
+        self.paths: dict[tuple[_PolygonClip, ...], dict] = {}     # 경계 묶음마다 방향과 상관없이 같은 선을 모은다
         self.room_first: dict = {}
         self.room_other: dict = {}
         self.skipped = 0
@@ -68,18 +171,30 @@ class _Collector:
         layer = inherited if e.dxf.layer == "0" else e.dxf.layer
         role = self.role.get(layer.casefold())
         if kind == "INSERT":
-            for a in e.attribs:
-                own = layer if a.dxf.layer == "0" else a.dxf.layer         # 속성은 자기 레이어로 역할을 정한다
-                if not a.dxf.flags & 1 and self.role.get(own.casefold()) == "ROOM_NAME":     # 1 = 보이지 않는 속성
-                    self._room(a, a.dxf.text, matrix, True)
-            block = self.doc.blocks.get(e.dxf.name) if depth < MAX_NEST else None
-            if block is not None:
-                self._visit(block, e.matrix44() @ matrix, depth + 1, layer)
+            self._insert(e, matrix, depth, layer)
         elif role == "ARCH_BACKGROUND" and kind in LINE_KINDS:
             self._line(e, kind, matrix)
         elif role in ("ROOM_NAME", "ARCH_BACKGROUND") and kind in ("TEXT", "MTEXT"):
             text = e.dxf.text if kind == "TEXT" else " ".join(e.plain_text(split=True))
             self._room(e, text, matrix, role == "ROOM_NAME")
+
+    def _insert(self, e, matrix, depth, layer):
+        for a in e.attribs:     # 속성은 부모 공간에 있어 부모 경계만 적용한다.
+            own = layer if a.dxf.layer == "0" else a.dxf.layer
+            if not a.dxf.flags & 1 and self.role.get(own.casefold()) == "ROOM_NAME":     # 1 = 보이지 않는 속성
+                self._room(a, a.dxf.text, matrix, True)
+        block = self.doc.blocks.get(e.dxf.name) if depth < MAX_NEST else None
+        if block is None:
+            return
+        block_matrix = e.matrix44() @ matrix
+        shape = _clip_shape(XClip(e), block_matrix, self.scale)
+        clipping = self.clipping
+        if shape is not None:
+            self.clipping += (shape,)
+        try:
+            self._visit(block, block_matrix, depth + 1, layer)
+        finally:
+            self.clipping = clipping
 
     def _line(self, e, kind, matrix):
         count = len(e) if kind in ("LWPOLYLINE", "POLYLINE") else len(e.control_points) + len(e.fit_points) if kind == "SPLINE" else 0
@@ -101,9 +216,11 @@ class _Collector:
         self.raw_points += len(pts)
         if self.raw_points > MAX_RAW_POINTS:
             raise BackgroundLimit(f"원래 점이 {MAX_RAW_POINTS}개를 넘음")
-        key = _key(pts)
-        if len(set(key)) > 1:          # 길이 0인 선은 버린다
-            self.paths.setdefault(key, pts)
+        paths = _clip_paths(pts, self.clipping, self.check_time) if self.clipping else (pts,)
+        for path in paths:
+            key = _key(path)
+            if len(set(key)) > 1:          # 길이 0인 선은 버린다
+                self.paths.setdefault(self.clipping, {}).setdefault(key, path)
 
     def _room(self, e, text, matrix, primary):
         text = " ".join(text.split())
@@ -116,9 +233,98 @@ class _Collector:
             _, p1, p2 = e.get_placement()
             at = e.ocs().to_wcs(p1 if p2 is None else (p1 + p2) / 2)
         at = matrix.transform(at)
-        x, y = round(at.x * self.scale, 1), round(at.y * self.scale, 1)
-        if math.isfinite(x) and math.isfinite(y):
-            (self.room_first if primary else self.room_other).setdefault((text, x, y), None)
+        x, y = at.x * self.scale, at.y * self.scale
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return
+        if self.clipping:
+            point = Vec2(x, y)
+            if any(shape.clip_point(point) is None for shape in reversed(self.clipping)):
+                return
+        (self.room_first if primary else self.room_other).setdefault((text, round(x, 1), round(y, 1)), None)
+
+
+def _clip_shape(clip, matrix, scale) -> _PolygonClip | None:
+    spatial = clip.get_spatial_filter()
+    if spatial is None or not clip.is_clipping_enabled:
+        return None
+    inverse = spatial.inverse_insert_matrix
+    scaled = matrix @ Matrix44.scale(scale)
+    vertices = _clip_vertices(spatial.boundary_vertices, inverse, scaled)
+    record = get_roundtrip_xrecord(spatial)
+    if record is not None and record.has_section(ACAD_INVERTEDCLIP_ROUNDTRIP):
+        try:
+            tags = record.get_section(ACAD_INVERTEDCLIP_ROUNDTRIP)
+            saved = Vec3.tuple(tag.value for tag in tags if tag.code == 10)
+        except (IndexError, TypeError, ValueError):
+            return None
+        inner = _clip_vertices(saved, inverse, scaled)
+        if not inner:
+            return None
+        # 경계가 바뀌어 저장된 파일은 더 작은 쪽을 쓴다. 상자가 같으면 저장된 숨김 경계를 유지한다.
+        if vertices and bbox_area(vertices) < bbox_area(inner):
+            inner = vertices
+        return _PolygonClip(inner, inverted=True)
+    if record is not None and record.has_section(ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE):
+        return None
+    return _PolygonClip(vertices) if vertices else None
+
+
+def _clip_vertices(vertices, inverse, scaled) -> list[Vec2]:
+    # 대각점 두 개는 경계를 저장한 좌표계에서 사각형을 이룬다.
+    if len(vertices) == 2:
+        if not all(math.isfinite(p.x) and math.isfinite(p.y) for p in vertices):
+            return []
+        rectangle = BoundingBox2d(vertices).rect_vertices()
+        first = vertices[0]
+        vertices = [Vec3(p.x, p.y, first.z) for p in rectangle] if isinstance(first, Vec3) else rectangle
+    if len(vertices) < 3:
+        return []
+    block = Vec2.tuple(inverse.transform_vertices(vertices))
+    points = Vec2.list(scaled.transform_vertices(block))
+    if points[0].isclose(points[-1], rel_tol=0.0, abs_tol=TOLERANCE):
+        points.pop()
+    if len(points) < 3 or not all(math.isfinite(p.x) and math.isfinite(p.y) for p in points):
+        return []
+    origin = points[0]
+    area = sum((a - origin).det(b - origin) for a, b in pairwise(points))
+    bounds = BoundingBox2d(points)
+    span = max(bounds.size)
+    area_tolerance = _coordinate_tolerance(bounds.extmin, bounds.extmax) * span
+    return points if math.isfinite(area) and abs(area) > area_tolerance else []
+
+
+def _clip_paths(pts, clipping, check):
+    paths = (Vec2.list(pts),)
+    for shape in reversed(clipping):
+        paths = [part for path in paths for part in _clip_polyline(path, shape, check)]
+        if not paths:
+            break
+    return paths
+
+
+def _clip_polyline(pts, shape, check):
+    if len(pts) == 2:
+        yield from shape.clip_line(*pts)
+        return
+    bounds = BoundingBox2d(pts)
+    if shape.is_completely_inside(bounds):
+        yield pts
+        return
+    bounds.grow(_coordinate_tolerance(bounds.extmin, bounds.extmax))
+    if not shape.bounds.has_overlap(bounds):
+        return
+    part = []
+    for start, end in pairwise(pts):
+        check()
+        for a, b in shape.clip_line(start, end):
+            if part and part[-1] == a:
+                part.append(b)
+            else:
+                if part:
+                    yield part
+                part = [a, b]
+    if part:
+        yield part
 
 
 def _curved(e, kind) -> bool:
@@ -205,10 +411,11 @@ def _rdp(pts, tol, check):
 def _simplify(joined, tol, collector):
     """폴리라인마다 줄이고 0.1 mm로 반올림한다. 같은 선은 한 번만 넣는다"""
     out = {}
-    for pts in joined:
+    for pts, can_simplify in joined:
         collector.check_time()
         line = []
-        for x, y in _rdp(pts, tol, collector.check_time):
+        points = _rdp(pts, tol, collector.check_time) if can_simplify else pts
+        for x, y in points:
             p = (round(x, 1), round(y, 1))
             if not line or line[-1] != p:
                 line.append(p)
@@ -254,7 +461,12 @@ def build(doc, roles: dict, mm_per_unit: float) -> dict | None:
     c = _Collector(doc, roles, mm_per_unit)
     if c.skipped:
         log.warning("배경 개체 %d개를 읽지 못해 건너뜀", c.skipped)
-    joined = _join(list(c.paths.values()), c.check_time) if c.paths else []
+    joined = []
+    for clipping, group in c.paths.items():
+        # 오목하거나 반전된 경계에서는 점을 이동하거나 빼면 숨긴 곳을 가로지를 수 있다.
+        can_simplify = all(shape.can_simplify for shape in clipping)
+        paths = _join(list(group.values()), c.check_time) if can_simplify else group.values()
+        joined.extend((path, can_simplify) for path in paths)
     tol = FIRST_TOLERANCE_MM
     lines = _simplify(joined, tol, c)
     while sum(map(len, lines)) > MAX_POINTS and tol < MAX_TOLERANCE_MM:

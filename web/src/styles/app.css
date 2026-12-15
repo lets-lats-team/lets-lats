@@ -412,10 +412,6 @@ button.mcard:active {
     padding: 0 10px;
   }
 
-  .top .ver {
-    display: none;
-  }
-
   .top .badge.s-DEMO {
     display: none;
   }
@@ -429,11 +425,6 @@ button.mcard:active {
 .top .job { flex: 0 1 auto; min-width: 0; }
 .top .job b, .top .job span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top .sp { flex: 1 1 0; min-width: 0; }
-
-@media (max-width: 1280px) {
-  /* 분석 ID는 작업 화면 안에서도 보인다 */
-  .top .ver.hide-s { display: none; }
-}
 
 @media (max-width: 1180px) {
   .top { gap: 10px; }
@@ -449,7 +440,6 @@ button.mcard:active {
 }
 
 @media (max-width: 760px) {
-  .top .ver { display: none; }
   .top .badge.s-DEMO { font-size: 0; gap: 0; padding: 3px 5px; }
 }
 
