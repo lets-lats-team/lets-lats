@@ -77,7 +77,6 @@ export function Landing({ section }: { section: string }) {
             <p className="lead">CAD 도면의 장비와 냉매 배관 정보를 판독하고, 담당자의 검토를 거쳐 LATS 설계 초안으로 연결하는 공조 설계 지원 AI Agent.</p>
             <div className="cta">
               <a className="btn b-light" href="#projects">서비스 시작하기 <Icon name="i-arrow" /></a>
-              <a className="btn b-out" href="#review">샘플 체험</a>
             </div>
             <div className="hero-meta" role="group" aria-label="장면 고르기">
               {([['입력', 'DWG/DXF'], ['판독', '레이어 · 장비 · 배관 · 분기'], ['검토', '원본 근거 대조'], ['출력', 'SHD 시험 · 실물 검증']] as const).map(([k, v], i) => (
@@ -236,7 +235,7 @@ export function Landing({ section }: { section: string }) {
       <footer>
         <div className="wrap fwrap">
           <a className="logo" href="#top"><span className="mk"><i /><i /><i /></span>LET'S <em>LATS</em></a>
-          <div className="fmid"><span>LG AX SCHOOL · TEAM 03 LET'S LATS · 2026 교육 프로젝트</span><span>LG전자 공식 서비스가 아닙니다. 샘플 도면은 교육용이며 실제 설계에는 담당자 검토가 필요합니다.</span></div>
+          <div className="fmid"><span>LG AX SCHOOL · TEAM 03 LET'S LATS · 2026 교육 프로젝트 · v1</span><span>LG전자 공식 서비스가 아닙니다. 샘플 도면은 교육용이며 실제 설계에는 담당자 검토가 필요합니다.</span></div>
           <a href="#top" className="ftop">맨 위로</a>
         </div>
       </footer>

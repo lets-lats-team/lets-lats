@@ -44,7 +44,8 @@ test('판독 전에 올린 내역서 · 시방서 · 공고문이 첫 판독 입
 
   const view = nextView(page);
   await page.getByRole('button', { name: '판독 시작' }).click();
-  const input = (await (await view).json()).input;
+  const { analysisId, input } = await (await view).json();
+  await expect(page.getByText(`분석 ID ${analysisId}`, { exact: true })).toBeVisible();
   expect(starts).toHaveLength(1);
   expect(starts[0].documentIds).toHaveLength(3);
   expect(input.documentIds).toHaveLength(3);
@@ -90,14 +91,34 @@ test('판독이 실패한 뒤 문서를 더 올려 다시 요청하면 새 reque
   await expect(page.getByText('등록된 문서 1개를 함께 판독합니다.')).toBeVisible();
 
   await page.evaluate(() => sessionStorage.setItem('letslats-mock-fail-analysis', '1'));
+  const failedView = nextView(page);
   await page.getByRole('button', { name: '판독 시작' }).click();
+  const failedAnalysisId = (await (await failedView).json()).analysisId;
   await expect(page.getByText('DRAWING_PARSE_FAILED')).toBeVisible();
+  await expect(page.getByText(`분석 ID ${failedAnalysisId}`, { exact: true })).toBeVisible();
 
   await put(page, '시방서', '시방서.pdf');
   await expect(page.getByText('등록된 문서 2개를 함께 판독합니다.')).toBeVisible();
-  const view = nextView(page);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => {
+      if (init?.method === 'POST' && String(input).endsWith('/analyses')) {
+        window.fetch = fetch;
+        return Promise.reject(new TypeError('판독 요청 연결 끊김'));
+      }
+      return fetch(input, init);
+    };
+  });
   await page.getByRole('button', { name: '판독 다시 요청' }).click();
-  const input = (await (await view).json()).input;
+  await expect(page.getByText('네트워크에 연결할 수 없습니다.')).toBeVisible();
+  await expect(page.getByText(`분석 ID ${failedAnalysisId}`, { exact: true })).toBeVisible();
+
+  const view = nextView(page);
+  await page.getByRole('button', { name: '판독 시작' }).click();
+  const { analysisId, input } = await (await view).json();
+  expect(analysisId).not.toBe(failedAnalysisId);
+  await expect(page.getByText(`분석 ID ${analysisId}`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`분석 ID ${failedAnalysisId}`, { exact: true })).toHaveCount(0);
   expect(starts).toHaveLength(2);
   expect(starts[1].requestId).not.toBe(starts[0].requestId);
   expect(starts[1].documentIds).toHaveLength(2);
