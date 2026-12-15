@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/adapter';
 import { ApiError, type Analysis, type ReviewAction, type ReviewItem, type ReviewStatus } from '../../api/contracts';
 import { MockApiAdapter } from '../../api/mock/mockAdapter';
-import { Badge, Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
+import { AnalysisIdLabel, Badge, Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
@@ -52,7 +52,7 @@ export function useReviewReady() {
 }
 
 export function ReviewPage() {
-  const { projectId, a, block } = useReviewReady();
+  const { projectId, analysis, a, block } = useReviewReady();
   const { selectedItemId, select, notify } = useUi();
   const actorName = useSession((s) => s.account?.displayName ?? '담당자');
   const save = useSaveReviews(a?.analysisId ?? null, a ?? undefined);
@@ -73,7 +73,7 @@ export function ReviewPage() {
     }
   }, [a, selectedItemId, select]);
 
-  if (block || !a) return <section className="view"><Guide view="review" />{block}</section>;
+  if (block || !a) return <section className="view"><Guide view="review" />{block}{analysis.data && <AnalysisIdLabel id={analysis.data.analysisId} />}</section>;
 
   const c = counts(a.reviewItems);
   const items = a.reviewItems.filter((it) => (filter === 'ALL' || it.status === filter) && (!q || `${itemName(it)}${nodes[it.from]?.label}${nodes[it.to]?.label}`.toUpperCase().includes(q.toUpperCase())));
@@ -112,6 +112,7 @@ export function ReviewPage() {
           <label className="row mut12">계통
             <SystemSelect a={a} />
           </label>
+          <AnalysisIdLabel id={a.analysisId} />
           <div className="prog">
             <div className="pbar">{(['CONFIRMED', 'PENDING', 'HELD'] as ReviewStatus[]).map((k) => <i key={k} style={{ flex: c[k] || 0.0001, background: DOT[k] }} />)}</div>
             <span className="num">확정 <b>{c.CONFIRMED}</b> · 미확인 {c.PENDING} · 보류 {c.HELD} / {a.reviewItems.length}</span>
