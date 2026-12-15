@@ -8,8 +8,10 @@ from pathlib import Path
 from uuid import UUID
 
 from worker import doc_compare
+from worker.gateway.budget import RESERVE, Budget, Metered
 from worker.gateway.run import run_role
 from worker.roles.contract import AIResult, DocumentRef, Evidence, RoleContext, RoleInputError, normalize_text
+from worker.roles.l2_boq import sheet_kind
 from worker.roles.l2_boq.module import MODULE as L2
 from worker.roles.l3_spec.module import MODULE as L3
 
@@ -30,15 +32,37 @@ def _storable(value):
 
 
 class _DocumentContext:
-    def __init__(self, ctx: RoleContext, paths: dict[UUID, Path]):
+    def __init__(self, ctx: RoleContext, paths: dict[UUID, Path], decisions: dict[UUID, dict[int, str]] | None = None):
         self._ctx = ctx
         self._paths = paths
+        self._decisions = decisions or {}
 
     def document_path(self, document_id: UUID) -> Path:
         return self._paths[document_id]
 
+    def sheet_decisions(self, document_id: UUID) -> dict[int, str]:
+        return self._decisions.get(document_id, {})
+
     def __getattr__(self, name):
         return getattr(self._ctx, name)
+
+
+class _E1Budget(Budget):
+    """분석 예산 안에서 E1 호출만 따로 센다 (G1 재요청 포함 분석당 sheet_kind.MAX_CALLS회,AI 설계 6.4).
+    호출이 하나라도 남으면 작업을 시작한다. 재요청이 상한에 막히면 run_role이 그 작업을 AI_BUDGET으로 둔다."""
+
+    def __init__(self, outer: Budget, calls: int):
+        super().__init__(calls, outer.max_seconds, outer.max_usd, outer.prices, outer.clock)
+        self.outer = outer
+
+    def exhausted(self, reserve: int = RESERVE) -> bool:
+        return self.calls >= self.max_calls or self.outer.exhausted(reserve)
+
+    def over(self) -> bool:
+        return self.calls >= self.max_calls or self.outer.over()
+
+    def wrap(self, provider) -> Metered:
+        return Metered(self.outer.wrap(provider), self)     # 분석 예산에도 함께 센다
 
 
 class _CheckpointError(Exception):
@@ -67,24 +91,49 @@ def _run_docs(docs, modules, ctx_factory, providers, budget, verifiers, checkpoi
             raise _CheckpointError from error
 
     options = {"checkpoint": check_task} if checkpoint is not None else {}
+    e1_budget = _E1Budget(budget, sheet_kind.MAX_CALLS) if "E1" in providers else None
     for ref in refs:
         module = modules[ref.role]
         role = module.role
-        ctx = _DocumentContext(ctx_factory(role), paths)
+        base = ctx_factory(role)
         if checkpoint is not None:
             checkpoint()
         try:
+            decisions = {}
+            if role == "L2" and "E1" in providers:
+                try:
+                    sheets = _sheet_kinds(ref, paths, ctx_factory, providers["E1"], e1_budget, options)
+                except _CheckpointError:
+                    raise
+                except Exception as error:  # noqa: BLE001 - AI 시트 판단이 실패해도 L2는 시트 모양으로 읽는다
+                    log.warning("analysis %s document %s E1 시트 판단 실패 %s", base.analysis_id, ref.id, type(error).__name__)
+                    sheets = {}
+                decisions = {ref.id: {i: s["decision"] for i, s in sheets.items()}}
+                if sheets:
+                    log.info("analysis %s document %s E1 시트 결정 %s", base.analysis_id, ref.id,
+                             {i: (s["decision"], s["hold_code"]) for i, s in sheets.items()})
+                    completed.append(("E1", list(sheets.values())))
+            ctx = _DocumentContext(base, paths, decisions)
             results = run_role(module, ctx, ref, providers[role], budget, verifiers.get(role), **options)
         except _CheckpointError as error:
             raise error.__cause__ from None
         except Exception as error:  # noqa: BLE001 - 한 문서의 처리 오류가 도면 저장을 막지 않게 한다.
-            log.warning("analysis %s document %s %s 판독 실패 %s", ctx.analysis_id, ref.id, ref.role,
+            log.warning("analysis %s document %s %s 판독 실패 %s", base.analysis_id, ref.id, ref.role,
                         error.code if isinstance(error, RoleInputError) else type(error).__name__)
             failed = True
             continue
         failed |= any(_task_failed(result) for result in results)
         completed.append((ref.role, results))
     return completed, failed
+
+
+def _sheet_kinds(ref, paths, ctx_factory, provider, e1_budget, options):
+    """E1 시트 판단을 L2보다 먼저 돌려 시트 순번별 결정을 낸다. E1 호출 상한에 걸린 작업의 시트는 AI_BUDGET이다.
+    결정이 없는 시트는 L2가 시트 모양으로 판정한다."""
+    ctx = _DocumentContext(ctx_factory("E1"), paths)
+    tasks = sheet_kind.MODULE.prepare(ctx, ref)
+    results = run_role(sheet_kind.MODULE, ctx, ref, provider, e1_budget, tasks=tasks, **options) if tasks else []
+    return sheet_kind.decide(tasks, results)
 
 
 def _task_failed(result):
@@ -171,6 +220,16 @@ def held_comparison(key, reason, *, hold_code=None, source_refs=()):
             "sourceRefs": list(source_refs)}
 
 
+def _sheet_kind_item(sheet: dict) -> dict:
+    """E1이 건너뛴 시트는 안내,보류한 시트는 비교 불가 항목 하나로 보인다. 둘 다 사람이 확인한다."""
+    key, name, refs = f"boq:{sheet['sheet']}:sheet_kind", sheet["sheet"], [_source_ref(e) for e in sheet["evidence"]]
+    if sheet["decision"] == "SKIP":
+        quotes = ",".join(f"{e.location['cell']} '{e.quote}'" for e in sheet["evidence"][1:])
+        return held_comparison(key, f"AI가 부하 계산표로 보고 대조에서 뺀 시트 '{name}' (근거 {quotes})", source_refs=refs)
+    return held_comparison(key, f"시트 '{name}'가 부하 계산표인지 AI가 정하지 못해 대조에서 뺌", hold_code=sheet["hold_code"],
+                           source_refs=refs)
+
+
 def suggest_from_docs(docs, ctx_factory, providers, budget, verifiers=None, *, checkpoint=None) -> dict:
     """공고문과 시방서에서 공사 방식과 근거를 구한다."""
     completed, failed = _run_docs(docs, _RULE_MODULES, ctx_factory, providers, budget, verifiers, checkpoint)
@@ -189,9 +248,12 @@ def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None,
     """문서 대조 검토 항목과 문서 값을 구한다."""
     completed, failed = _run_docs(docs, {"BOQ": L2, **_RULE_MODULES}, ctx_factory, providers, budget, verifiers,
                                  checkpoint)
-    boqs, rules, values = [], [], []
+    boqs, rules, values, sheet_items = [], [], [], []
     boq_read = False
     for role, results in completed:
+        if role == "E1":
+            sheet_items += [_sheet_kind_item(sheet) for sheet in results if sheet["decision"] != "READ"]
+            continue
         if role == "BOQ":
             boq_read = True
             boqs.extend(results)
@@ -205,7 +267,7 @@ def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None,
     failed_boq = [r for r in boqs if _task_failed(r)]
     boq_lines = doc_compare.compare_boq(units, boqs) if boq_read and not (failed_boq or unknown_equipment) else []
     rule_lines = doc_compare.check_rules(units, rules) if rules else []
-    items = _comparison_items(boq_lines, rule_lines)
+    items = _comparison_items(boq_lines, rule_lines) + sheet_items
     if failed_boq:
         hold = next((r.hold_code for r in failed_boq if r.source and r.hold_code), None)
         items.append(held_comparison("doc-hold:boq-incomplete", "내역서 일부 묶음을 읽지 못해 전체 수량을 비교할 수 없음",

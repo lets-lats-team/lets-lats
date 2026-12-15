@@ -329,6 +329,118 @@ def test_unread_table_evidence_comes_from_the_table_candidate():
     assert [e.location["cell"] for e in x[-1]["evidence"]] == ["A1"]
 
 
+def _held_indoor(**kw):
+    return _row(214, "", None, item="실내기", status="HELD", hold="AI_OUT_OF_DOMAIN", **kw)
+
+
+KINDS = [("XQ100AB01", "INDOOR_UNIT"), ("XQ200OD01", "OUTDOOR_UNIT")]
+
+
+def _two_kinds(*extra):
+    rows = [_row(5, "XQ100AB01", 2, item="실내기"), _row(6, "XQ200OD01", 3, item="실외기"), *extra]
+    return _by_model(compare_boq(_units("XQ100AB01", 2) + _units("XQ200OD01", 3, "OUTDOOR_UNIT"), rows))
+
+
+def test_held_row_of_known_kind_blocks_only_that_kind():
+    held = _held_indoor()
+    lines = _two_kinds(_cols(held.target_key), held)
+    indoor, outdoor = lines["XQ100AB01"], lines["XQ200OD01"]
+    assert (indoor["verdict"], indoor["documentValue"], indoor["holdCode"]) == ("NOT_COMPARABLE", "2", "AI_OUT_OF_DOMAIN")
+    assert outdoor["verdict"] == "MATCH"
+    assert lines[None]["holdCode"] == "AI_OUT_OF_DOMAIN" and lines[None]["evidence"][0].location["cell"] == "F214"
+
+
+def test_held_code_is_not_shown_on_other_kind():
+    held = _held_indoor()
+    lines = _two_kinds(_cols(held.target_key), held, _row(7, "25HP", 1, item="실외기"))
+    assert lines["XQ200OD01"]["verdict"] == "NOT_COMPARABLE" and lines["XQ200OD01"]["holdCode"] is None
+    assert lines["XQ100AB01"]["holdCode"] == "AI_OUT_OF_DOMAIN"
+
+
+@pytest.mark.parametrize("cols", [
+    [],                                                                     # 열 대응을 모름
+    [{"status": "HELD", "hold": "AI_NO_EVIDENCE"}],                         # 열 대응이 보류됨
+    [{}, {"item": "E"}],                                                    # 같은 시트의 열 대응이 충돌함
+])
+def test_held_row_kind_is_not_trusted_without_good_columns(cols):
+    held = _held_indoor()
+    held.target_key = "c0"
+    lines = _two_kinds(*[_cols(f"c{i}", **kw) for i, kw in enumerate(cols)], held)
+    assert {lines[m]["verdict"] for m, _ in KINDS} == {"NOT_COMPARABLE"}
+
+
+def test_held_row_with_disputed_kind_blocks_every_kind():
+    held = _held_indoor()
+    other = held.candidates["m"].model_copy(update={"value": {**held.candidates["m"].value, "item": "실외기"}})
+    held.candidates = {"m": held.candidates["m"], "v": other}
+    lines = _two_kinds(_cols(held.target_key), held)
+    assert {lines[m]["verdict"] for m, _ in KINDS} == {"NOT_COMPARABLE"}
+
+
+def test_held_row_outside_the_chunk_does_not_tell_the_kind():
+    held = _row(5, "", 2, item="실내기", status="HELD", hold="AI_NO_EVIDENCE")     # 잘못 적은 행 번호의 품명
+    lines = _two_kinds(_cols(held.target_key), held)
+    assert {lines[m]["verdict"] for m, _ in KINDS} == {"NOT_COMPARABLE"}
+
+
+@pytest.mark.parametrize("item", ["실내기", "실내기 및 실 외 기"])
+def test_held_row_of_same_model_blocks_the_other_kind(item):
+    held = _row(9, "XQ200OD01", None, item=item, status="HELD", hold="AI_OUT_OF_DOMAIN")
+    assert _two_kinds(_cols(held.target_key), held)["XQ200OD01"]["verdict"] == "NOT_COMPARABLE"
+
+
+@pytest.mark.parametrize("item, spec", [
+    ("실내기", "XQ100AB01 / XQ200OD01"),                                        # 한 행에 모델이 둘
+    ("실외/실내기", "공통"), ("실내기 (실외 포함)", "공통"),
+])
+def test_held_row_that_may_hold_both_kinds_blocks_outdoor(item, spec):
+    held = _row(9, spec, None, item=item, status="HELD", hold="AI_OUT_OF_DOMAIN")
+    line = _two_kinds(_cols(held.target_key), held)["XQ200OD01"]
+    assert line["verdict"] == "NOT_COMPARABLE"
+
+
+def test_kind_conflict_line_points_to_the_held_row():
+    held = _row(9, "XQ200OD01", None, item="실내기", status="HELD", hold="AI_OUT_OF_DOMAIN")
+    line = _two_kinds(_cols(held.target_key), held)["XQ200OD01"]
+    assert line["holdCode"] == "AI_OUT_OF_DOMAIN"
+    assert all(e in line["evidence"] for c in held.candidates.values() for e in c.evidence)
+
+
+@pytest.mark.parametrize("item", ["실외기(실내 설치형)", "실내기 (실외 포함)", "실내기 및 실 외 기"])
+@pytest.mark.parametrize("qty", [1, 2])
+def test_counted_row_naming_both_kinds_is_not_compared(item, qty):
+    units = _units("XQ100AB01", 1) + _units("", 1, "OUTDOOR_UNIT")
+    line = _by_model(compare_boq(units, [_row(5, "XQ100AB01", qty, item=item)]))["XQ100AB01"]
+    assert line["verdict"] == "NOT_COMPARABLE"
+
+
+def test_room_name_before_outdoor_unit_is_not_indoor():
+    line, = compare_boq(_units("XQ200OD01", 1, "OUTDOOR_UNIT"), [_row(5, "XQ200OD01", 1, item="기계실 내 실외기")])
+    assert line["verdict"] == "MATCH"
+
+
+def test_zero_on_both_sides_gives_no_line():
+    out = compare_boq(_units("XQ100AB01", 2), [_row(5, "XQ100AB01", 0), _row(6, "XQ200AB01", 0),
+                                               _row(7, "XQ300AB01", 0, unit="식")])
+    line, = out                                                             # 도면에 있는 모델만 남는다
+    assert (line["model"], line["verdict"], line["documentValue"], line["difference"]) == ("XQ100AB01", "DIFFERENT", "0", "-2")
+    assert line["evidence"][0].location["cell"] == "F5"
+
+
+def test_same_model_of_different_kind_is_not_a_match():
+    line, = compare_boq(_units("XQ100AB01", 1), [_row(5, "XQ100AB01", 1, item="실외기")])
+    assert (line["verdict"], line["drawingValue"], line["documentValue"]) == ("NOT_COMPARABLE", "1", "1")
+    assert "종류" in line["reason"] and line["difference"] is None
+    won, = compare_boq(_units("XQ100AB01", 1), [_row(5, "XQ100AB01", 30000, item="실외기", unit="원")])
+    assert won["documentValue"] is None and "원" in won["reason"]           # 대수가 아닌 값은 보이지 않는다
+
+
+def test_kind_conflict_is_found_for_units_counted_by_capacity():
+    rows = [_row(5, "XQ200OD01", 1, item="실외기"), _row(6, "냉방 6.0kW", 1, item="실내기")]
+    out = compare_boq(_units("XQ200OD01", 1, kw=6.0), rows)
+    assert _by_model(out)["XQ200OD01"]["verdict"] == "NOT_COMPARABLE"
+
+
 # ---------- check_rules ----------
 
 def test_model_list_condition_unmet_grouped():
@@ -456,6 +568,36 @@ def test_held_rule_and_out_of_scope_rules():
     assert check_rules(_units("XQ080OD01", 1, "OUTDOOR_UNIT"), [missing_capacity])[0]["holdCode"] is None
 
 
+def test_out_of_domain_rule_shows_the_quote_not_the_value():
+    series = _rule("SPEC", "outdoor_unit", "model", "=", "ZX 프라임", status="HELD", hold="AI_OUT_OF_DOMAIN")
+    unread = _rule("SPEC", "outdoor_unit", "model", "=", "XQ999OD01", status="HELD", hold="AI_NO_EVIDENCE")
+    split = _rule("SPEC", "outdoor_unit", "model", "=", "XQ200OD01", status="HELD", hold="AI_OUT_OF_DOMAIN")
+    good = split["result"].candidates["m"]
+    quote = good.evidence[0].model_copy(update={"quote": "실외기는 ZX 프라임"})
+    split["result"].candidates = {"m": good.model_copy(update={"hold_code": None}),
+                                  "v": good.model_copy(update={"evidence": [quote]})}
+    lines = check_rules(_units("XQ080OD01", 1, "OUTDOOR_UNIT"), [series, unread, split])
+    assert {(x["verdict"], x["documentValue"]) for x in lines} == {("NOT_COMPARABLE", None)}
+    assert ["원문" in x["reason"] for x in lines] == [True, False, True]         # 근거 검사를 통과한 것만 보여 준다
+    assert lines[2]["reason"].endswith("원문: 실외기는 ZX 프라임")
+    assert not any("XQ" in x["reason"] for x in lines)
+
+
+@pytest.mark.parametrize("held, verdict", [
+    (("SPEC", "indoor_unit", "="), "NOT_COMPARABLE"),
+    (("SPEC", "indoor_unit", "!="), "CONDITION_UNMET"),
+    (("SPEC", "outdoor_unit", "="), "CONDITION_UNMET"),
+    (("SPEC", "other", "="), "NOT_COMPARABLE"),                             # 종류를 모르면 어느 목록이든 열어 둔다
+    (("NOTICE", "indoor_unit", "="), "CONDITION_UNMET"),                    # 다른 문서의 보류는 상관없다
+])
+def test_held_allowed_model_keeps_the_list_open(held, verdict):
+    role, item, operator = held
+    rules = [_rule("SPEC", "indoor_unit", "model", "=", "XQ200AB01"),
+             _rule(role, item, "model", operator, "XQ100AB01", status="HELD", hold="AI_OUT_OF_DOMAIN")]
+    line, = [x for x in check_rules(_units("XQ100AB01", 1), rules) if x["model"] == "XQ100AB01"]
+    assert line["verdict"] == verdict
+
+
 def test_passing_units_give_no_lines_and_empty_inputs():
     assert check_rules(_units("XQ160OD01", 1, "OUTDOOR_UNIT", kw=46.4),
                        [_rule("SPEC", "outdoor_unit", "capacity_kw", ">=", 25.0, "kW")]) == []
@@ -547,6 +689,8 @@ def test_capacity_from_spec(spec, kw):
     ("GHP 실외기", "OUTDOOR_UNIT"), ("시스템 냉난방기 실내기", "INDOOR_UNIT"), ("멀티 실외기(에너지효율 1등급)", "OUTDOOR_UNIT"),
     ("천장형 냉난방기(4way)", None), ("실내기 및 실외기", None), ("", None),
     ("실외기 제외 냉난방기", None), ("실내기(판넬 별도)", "INDOOR_UNIT"),
+    ("기계실 내 실외기", "OUTDOOR_UNIT"), ("실 외 / 실 내 기", None),
+    ("실 외 기", "OUTDOOR_UNIT"), ("기계실 내 기존 실외기", "OUTDOOR_UNIT"), ("기계실 내 기존 장비", None),
 ])
 def test_kind_from_item(item, kind):
     assert kind_from_item(item) == kind

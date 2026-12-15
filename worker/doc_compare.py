@@ -4,7 +4,8 @@
 모델 코드가 아닌 조건은 비교하지 않는다. '=' 모델 목록은 같은 역할과 문서 안에서만 합친다.
 보류 행이나 모델을 모르는 장비로 대수를 확정할 수 없어도 해당 모델의 내역서 대수는 표시한다.
 내역서의 한 종류(품명의 실외기, 실내기)에 모델 코드 행이 없고 kW 용량만 있으면 그 종류는 용량별 대수로 비교한다(설계 밖).
-종류를 아는 모르는 행과 장비는 같은 종류의 줄만 보류한다.
+종류를 아는 모르는 행과 장비는 같은 종류의 줄만 보류한다. 보류 행은 열 대응이 정상이고 품명으로 종류를 알 때만 그렇다.
+양쪽 모두 0대인 줄은 만들지 않는다. 같은 모델인데 도면과 내역서의 종류가 다르면 비교하지 않는다.
 
 units   도면 장비 1대가 한 건. {"key", "kind": OUTDOOR_UNIT|INDOOR_UNIT, "model": str|None, "capacityKw": float|None}
 rows    L2 AIResult 목록 (열 대응, 장비가 아닌 행, 보류된 행이 섞여 있음)
@@ -134,12 +135,19 @@ def capacity_from_spec(spec: str) -> float | None:
     return None
 
 
+def _names_both_kinds(text: str) -> bool:
+    # '실 외 기'처럼 띄어 쓴 것도 찾되 '기계실 내'를 '실내'로 읽지 않는다
+    return all(re.search(rf"실{c}|(?<![가-힣])실\s+{c}", text) for c in "외내")
+
+
 def kind_from_item(item: str) -> str | None:
     """내역서 품명의 장비 종류. '실외기'와 '실내기' 가운데 하나만 있고 제외, 미포함 같은 말이 없을 때만 정한다."""
     text = item or ""
-    if _NOT_KIND.search(text):
+    if _NOT_KIND.search("".join(text.split())) or _names_both_kinds(text):     # '실외/실내기'는 둘 다일 수 있다
         return None
-    found = {k for word, k in (("실외기", "OUTDOOR_UNIT"), ("실내기", "INDOOR_UNIT")) if word in text}
+    # '실 외 기'처럼 띄어 쓴 품명도 받되 '기계실 내 기존 장비'를 실내기로 읽지 않는다
+    found = {k for c, k in (("외", "OUTDOOR_UNIT"), ("내", "INDOOR_UNIT"))
+             if re.search(rf"실{c}기|(?:실{c}|(?<![가-힣])실\s+{c})\s*기(?![가-힣])", text)}
     return found.pop() if len(found) == 1 else None
 
 
@@ -162,13 +170,23 @@ def _maybe_equipment(r: AIResult) -> bool:
         and c.value.get("kind") not in ("PIPE", "OTHER") for c in r.candidates.values())
 
 
+def _held_row_kind(r: AIResult) -> str | None:
+    """보류된 행의 장비 종류. 품명 칸은 원본 셀 글자라 모든 후보의 종류가 하나로 같을 때만 정한다."""
+    kinds = {kind_from_item(c.value.get("item", "")) if c.value.get("type") == "ROW" else None
+             for c in r.candidates.values()}
+    return kinds.pop() if len(kinds) == 1 else None
+
+
 # ---------- 1. 내역서 대조 ----------
 
 def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
-    """도면과 내역서의 장비 모델별 대수 비교. 어느 쪽이든 모르는 장비가 있으면 그것이 어느 모델의 대수든 바꿀 수 있으므로
-    모델 줄을 모두 NOT_COMPARABLE로 낸다. 해당 모델의 내역서 대수는 표시하고 차이는 비운다."""
+    """도면과 내역서의 장비 모델별 대수 비교. 어느 쪽이든 모르는 장비가 있으면 그것이 같은 종류 어느 모델의 대수든 바꿀 수
+    있으므로 그 종류의 모델 줄을 모두 NOT_COMPARABLE로 낸다 (종류도 모르면 모든 줄). 해당 모델의 내역서 대수는 표시하고 차이는 비운다."""
     doc_unknown, unknown_evidence = Counter(), []  # 종류(모르면 None)별 보류된 결과, 모델과 용량을 모르는 장비 행
-    unknown_hold_codes = set()
+    unknown_hold_codes = defaultdict(set)           # 종류(모르면 None)별 보류 코드
+    seen_kinds = defaultdict(set)                   # 모델 → 세지 못한 행과 도면 장비까지 포함해 나온 종류. 둘이면 어느 쪽도 믿을 수 없다
+    seen_evidence = defaultdict(list)               # 모델 → 세지 못한 행의 근거
+    seen_hold_codes = defaultdict(set)              # 모델 → 세지 못한 행의 보류 코드
     # 키는 모델 코드 또는 (종류, 용량 kW)
     doc: dict = defaultdict(lambda: {"qty": 0.0, "evidence": [], "bad_unit": set(), "fraction": False,
                                      "sheets": set(), "column_holds": set(), "kinds": set()})
@@ -196,9 +214,19 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
             tables = [c for c in r.candidates.values() if r.target_key not in row_tasks
                       and c.value.get("type") == "COLUMNS" and c.value.get("item") and c.value.get("qty")]
             if tables or _maybe_equipment(r):
-                doc_unknown[None] += 1
+                doc_id = r.source.document_id if r.source else None
+                # AI_NO_EVIDENCE는 보낸 적 없는 행 번호라 그 칸의 품명도 다른 행의 것이다
+                trusted = r.target_key in task_columns and r.hold_code != "AI_NO_EVIDENCE" and not any(
+                    (doc_id, c.value.get("sheet")) in conflicted for c in r.candidates.values())
+                codes = [_model_codes(c.value.get("spec", "")) for c in r.candidates.values()]
+                kind = _held_row_kind(r) if trusted and None not in codes else None
+                for model in set().union(*codes) if kind else ():
+                    seen_kinds[model].add(kind)
+                    seen_evidence[model] += _evidence(r)
+                    seen_hold_codes[model].add(r.hold_code)
+                doc_unknown[kind] += 1
                 if r.status == "HELD":
-                    unknown_hold_codes.add(r.hold_code)
+                    unknown_hold_codes[kind].add(r.hold_code)
                 ev = [e for c in tables for e in c.evidence] or _evidence(r)
                 unknown_evidence += ev or ([r.source] if r.source else [])
             continue
@@ -217,6 +245,8 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
         if ((doc_id, v.get("sheet")) in conflicted or (model is None and capacity is None)
                 or not (isinstance(qty, (int, float)) and math.isfinite(qty) and qty >= 0)):
             doc_unknown[kind] += 1
+            seen_kinds[model].add(kind)
+            seen_evidence[model] += _evidence(r)
             unknown_evidence += _evidence(r)
             if (doc_id, v.get("sheet")) in conflicted:
                 conflicted_counted.add((doc_id, v.get("sheet")))
@@ -244,6 +274,8 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
         d["sheets"].add((f["doc_id"], v["sheet"]))
         if kind:
             d["kinds"].add(kind)
+        elif _names_both_kinds(v.get("item", "")):      # 어느 종류인지 모르므로 종류 충돌로 보류한다
+            d["kinds"] |= {"OUTDOOR_UNIT", "INDOOR_UNIT"}
         unit = normalize_unit(v.get("unit") or "")
         # 단위 열이 있는데 칸이 비었거나 열 대응이 보류되어 단위 열이 있는지 모름
         if not unit and (task_columns.get(r.target_key, {}).get("unit") or r.target_key in held_columns):
@@ -263,6 +295,7 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
             doc_capacities[key[0]].append(key[1])
     for u in units:
         kind, cap = u.get("kind"), u.get("capacityKw")
+        seen_kinds[_unit_model(u)].add(kind)
         if kind in by_capacity:
             if isinstance(cap, (int, float)) and not isinstance(cap, bool) and math.isfinite(cap) and cap > 0:
                 near = [c for c in doc_capacities[kind] if _same_capacity(c, cap)]
@@ -290,15 +323,22 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
         """이 종류의 대수를 바꿀 수 있는 모르는 수. 종류를 모르는 줄은 모든 종류가, 종류를 모르는 행은 모든 줄이 막는다."""
         return sum(counter.values()) if kind is None else counter[kind] + counter[None]
 
+    def unknown_hold(kind: str | None) -> str | None:
+        kinds = list(unknown_hold_codes) if kind is None else [kind, None]
+        codes = {code for k in kinds for code in unknown_hold_codes.get(k, ())}
+        return next((code for code in HOLD_PRIORITY if code in codes), None)
+
     out = []
-    unknown_hold = next((code for code in HOLD_PRIORITY if code in unknown_hold_codes), None)
     for key in sorted(set(doc) | set(drawing), key=lambda k: (1, *k) if isinstance(k, tuple) else (0, k, 0)):
         us, d = drawing.get(key, []), doc.get(key)
+        if not us and not d["qty"]:     # 도면에 없고 내역서 수량도 0이면 확인할 것이 없다
+            continue
         dc, cc = len(us), (round(d["qty"], 6) if d else 0)
         if isinstance(key, tuple):
-            model, (kind, capacity), what = None, key, "용량"
+            model, (kind, capacity), what, kinds_known = None, key, "용량", {key[0]}
         else:
             kinds = {u["kind"] for u in us} | (d["kinds"] if d else set())
+            kinds_known = (kinds | seen_kinds[key]) - {None}
             model, kind, capacity, what = key, kinds.pop() if len(kinds) == 1 else None, None, "모델"
         base = {"kind": kind, "model": model, "capacity": capacity, "unit": "대",
                 "unit_keys": [u["key"] for u in us], "evidence": d["evidence"] if d else []}
@@ -312,12 +352,17 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
             reason = f"같은 {what}이 내역서 여러 시트에 있어 겹쳐 센 것인지 알 수 없음"
         elif d and d["fraction"]:
             reason = f"내역서 수량 {_num(cc)}이 정수가 아님"
+        elif len(kinds_known) > 1:
+            reason = "같은 모델의 장비 종류가 실외기와 실내기로 갈려 대수를 비교할 수 없음"
+            base["evidence"] = base["evidence"] + seen_evidence[key]
+            hold_code = next((code for code in HOLD_PRIORITY if code in seen_hold_codes[key]), None)
+            document = _num(cc) if d else None
         elif capacity is None and kind is None and by_capacity:
             reason = "종류를 모르는 도면 장비라 용량으로 센 내역서 행에 들어갈 수 있어 대수를 확정할 수 없음"
             document = _num(cc) if d else None
         elif doc_n:
             reason = f"내역서에 보류되었거나 {what}을 모르는 장비 행이 {doc_n}개 있어 대수를 확정할 수 없음"
-            hold_code = unknown_hold
+            hold_code = unknown_hold(kind)
             document = _num(cc) if d else None
         elif drawing_n:
             label = f"{what}이나 종류를" if capacity is not None and kindless else f"{what}을"
@@ -332,7 +377,7 @@ def compare_boq(units: list[dict], rows: list[AIResult]) -> list[dict]:
     # 모르는 쪽도 화면에 남긴다 (줄이 없으면 비교하지 못한 사실이 사라진다)
     if total := sum(doc_unknown.values()):
         what = "모델명이나 용량" if by_capacity else "모델명"
-        out.append(_line("NOT_COMPARABLE", evidence=unknown_evidence, hold_code=unknown_hold,
+        out.append(_line("NOT_COMPARABLE", evidence=unknown_evidence, hold_code=unknown_hold(None),
                          reason=f"내역서 장비 행 {total}개가 보류되었거나 {what}을 읽지 못함"))
     if unknown_keys:
         out.append(_line("NOT_COMPARABLE", unit_keys=unknown_keys,
@@ -349,19 +394,36 @@ _OPS = {"=": lambda a, b: a == b, "!=": lambda a, b: a != b, ">=": lambda a, b: 
         "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, "<": lambda a, b: a < b}
 
 
+def _document_id(r: AIResult):
+    if r.source:
+        return r.source.document_id
+    evidence = _evidence(r)
+    return evidence[0].document_id if evidence else None
+
+
 def check_rules(units: list[dict], rules: list[dict]) -> list[dict]:
     """도면 장비가 공고문과 시방서의 모델, 용량 조건에 맞는지. 어긴 장비만 CONDITION_UNMET (같은 규칙, 같은 모델은 한 줄)."""
     out, merged = [], {}
+    held_lists = set()      # 보류된 '=' 모델 조건이 있는 (역할, 문서, 종류. 모르면 None). 허용 모델이 더 있을 수 있다
     for entry in rules:
         r = entry["result"]
         v = _value(r)
         if v is None:
             held = next(iter(r.candidates.values())).value if r.candidates else None
             evidence = _evidence(r) or ([r.source] if r.source else [])
+            held_lists |= {(entry["role"], _document_id(r), UNIT_KIND.get(c.value.get("item")))
+                           for c in r.candidates.values()
+                           if c.value.get("attribute") == "model" and c.value.get("operator") == "="}
             if evidence and r.status == "HELD" and (held is None or held.get("attribute") in ("model", "capacity_kw")):
+                reason = f"{entry['role']} 조건을 읽지 못함 ({r.hold_code})"
+                # 뽑은 값은 믿을 수 없으므로 원문에서 확인된 인용문을 보여 준다 (범위 밖 보류는 인용문 검사를 통과한 뒤에 난다)
+                bad = next((c for c in r.candidates.values() if c.hold_code == r.hold_code == "AI_OUT_OF_DOMAIN"), None)
+                if bad and bad.evidence:
+                    held, evidence = bad.value, bad.evidence
+                    reason = (f"{entry['role']} 조건의 값이 모델 코드나 kW 용량이 아니라 비교할 수 없음 ({r.hold_code}). "
+                              f"원문: {evidence[0].quote[:100]}")
                 out.append(_line("NOT_COMPARABLE", kind=UNIT_KIND.get((held or {}).get("item")),
-                                 evidence=evidence, hold_code=r.hold_code,
-                                 reason=f"{entry['role']} 조건을 읽지 못함 ({r.hold_code})"))
+                                 evidence=evidence, hold_code=r.hold_code, reason=reason))
             continue
         kind, attr = UNIT_KIND.get(v.get("item")), v.get("attribute")
         if kind is None or attr not in ("model", "capacity_kw"):
@@ -371,22 +433,19 @@ def check_rules(units: list[dict], rules: list[dict]) -> list[dict]:
             if entry.get("incomplete"):
                 continue  # 실패한 묶음에 허용 모델이 더 있을 수 있다.
             # 한 문서에서 '=' 모델 목록이 여러 조항에 나뉘면 조항마다 대상이 다를 수 있다. 어느 목록에도 없을 때만 어긴 것
-            doc_id = r.source.document_id if r.source else None
-            if doc_id is None and evidence:
-                doc_id = evidence[0].document_id
-            m = merged.setdefault((entry["role"], doc_id, kind), {"models": set(), "evidence": []})
+            m = merged.setdefault((entry["role"], _document_id(r), kind), {"models": set(), "evidence": []})
             m["models"] |= set(str(v["value"]).split(","))
             m["evidence"] += evidence
             continue
         out += _check_rule(kind, attr, v["operator"], v["value"], v.get("unit"), evidence,
                            [u for u in units if u.get("kind") == kind])
-    for (_, _, kind), m in merged.items():
-        out += _check_rule(kind, "model", "=", ",".join(sorted(m["models"])), "", m["evidence"],
-                           [u for u in units if u.get("kind") == kind])
+    for key, m in merged.items():
+        out += _check_rule(key[2], "model", "=", ",".join(sorted(m["models"])), "", m["evidence"],
+                           [u for u in units if u.get("kind") == key[2]], held_list=bool(held_lists & {key, (*key[:2], None)}))
     return out
 
 
-def _check_rule(kind, attr, op, value, unit, evidence, units) -> list[dict]:
+def _check_rule(kind, attr, op, value, unit, evidence, units, held_list=False) -> list[dict]:
     if attr == "model" and op in ("=", "!="):
         allowed = set(str(value).split(","))
         if any(not _is_model_code(normalize_model(model)) for model in allowed):
@@ -448,10 +507,10 @@ def _check_rule(kind, attr, op, value, unit, evidence, units) -> list[dict]:
             drawing_value, difference = show(values[0])
         else:                           # 같은 모델인데 값이 여럿이면 값을 모두 보이고 차이는 비운다
             drawing_value, difference = ", ".join(show(x)[0] for x in values), None
-        if open_list:
+        if open_list or held_list:
+            why = "동등 이상을 허용하는 조항이라" if open_list else "같은 문서에 보류된 모델 조건이 있어"
             out.append(_line("NOT_COMPARABLE", kind=kind, model=model, drawing=drawing_value, document=expected,
-                             unit_keys=keys, evidence=evidence,
-                             reason="동등 이상을 허용하는 조항이라 목록 밖 모델도 맞을 수 있음"))
+                             unit_keys=keys, evidence=evidence, reason=f"{why} 목록 밖 모델도 맞을 수 있음"))
             continue
         out.append(_line("CONDITION_UNMET", kind=kind, model=model, drawing=drawing_value, document=expected,
                          unit=doc_unit, difference=difference, unit_keys=keys, evidence=evidence))

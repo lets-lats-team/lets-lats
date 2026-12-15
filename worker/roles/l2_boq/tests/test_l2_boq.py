@@ -421,6 +421,234 @@ def test_non_qty_sheet_skipped_in_prepare(tmp_path):
     assert e.value.code == "EMPTY"
 
 
+LOAD = [["공사명 : 시험관"], ["구분", "호 실 명", "면적", "냉방적용부하", "실 내 기 선 정"],
+        [None, None, None, None, "모 델 명", "수량"], ["1층", "사무실", 30, 5000, "XQ100AB01", 2]]
+
+
+@pytest.mark.parametrize("load", [
+    LOAD,
+    [LOAD[0], LOAD[1] + ["단위부하", "단위면적당 부하"], *LOAD[2:]],               # '단위'로 시작해도 단위 열이 아니다
+    [["호실", "면적", "설계부하", None, "실내기 선정"], [None, None, "냉방부하", "난방부하", "모델명", "수량"],
+     ["101", 30, 5000, 6000, "XQ100AB01", 2]],                                   # 아랫줄에도 부하가 있다
+    [["단위(m²)", "단위(㎉/h)", "단위(kW)"], ["호실", "세대수", "면적", "냉방부하", "장비선정"], [None, None, None, None, "모델명", "대수"],
+     ["101호실", 1, 50, 7.2, "모델미정", 1]],                                     # 부하 단위, 세대수, 데이터 행의 '모델'
+])
+def test_load_calculation_sheet_skipped_by_header(tmp_path, load):
+    _, _, tasks = _prep(tmp_path, {"시트A": load, "내역서": HEAD + BODY})
+    assert {t.private["sheet"] for t in tasks} == {"내역서"}
+    with pytest.raises(RoleInputError) as e:
+        _prep(tmp_path, {"시트A": load})
+    assert e.value.code == "EMPTY"
+
+
+MAY_HOLD_ITEMS = [
+    [["강의실 호실별 면적과 냉방부하 개선 공사"], *HEAD[1:], *BODY],          # 제목 줄에만 있는 낱말
+    [["구분", "호실명", "면적", "수량"], ["1층", "사무실", 30, 2]],          # 부하 열이 없음
+    LOAD + [["품 명", "규 격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]],   # 아래에 내역표가 섞임
+    LOAD + [["품명/규격", "내역"], [None, "단위", "수량"], ["실내기", "대", 2]],     # 두 줄 머리글 내역표
+    LOAD + [["장비명", "규격", "대수"], ["실내기", "XQ100AB01", 2]],
+    LOAD + [["자재명", "규격", "단위", "수량"], ["실내기", "XQ100AB01", "대", 2]],   # 낯선 품명 표기
+    [["공사명", "호실별 면적 및 냉방부하 개선공사"], ["구분", "모델", "수량"], ["실내기", "XQ100AB01", 2]],   # 두 칸 제목 줄
+    LOAD + [["자재명", "내역"], ["실내기", 2]],
+    LOAD + [["구분", "단위(대)"], ["실내기", 2]],
+    [["기기", "모델명", "수량", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", 2, "101", 30, 5000]],   # 한 행에 모델명, 수량
+    [["기기", "형식", "대수", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", 2, "101", 30, 5000]],
+    [["호실", "면적", "냉방부하"], ["101", 30, 5000], ["기기", "모델명", "수량", "단가", "금액"],
+     ["실내기", "XQ100AB01", 2, 10000, 20000]],                                  # 부하표 아래 장비 내역이 같은 시트에 있음
+]
+
+
+@pytest.mark.parametrize("rows", MAY_HOLD_ITEMS)
+def test_sheet_that_may_hold_items_is_not_skipped(tmp_path, rows):
+    _, _, tasks = _prep(tmp_path, {"시트A": rows})
+    assert tasks
+
+
+def _qty_header_code(top, bottom, item_below=None):
+    """A열 품명, B열 수량의 2줄 머리글(1~2행)과 3행 품목 한 줄로 수량 열 판정을 본다."""
+    cells = {"A1": "품명", "B1": top, "A2": item_below, "B2": bottom, "A3": "실내기", "B3": "1"}
+    cells = {a: t for a, t in cells.items() if t}
+    return checks.check_columns(checks.norm_columns({"item": "A", "qty": "B"}), cells, [1, 2, 3])[0]
+
+
+@pytest.mark.parametrize("top, bottom, item_below, code", [
+    ("합계", "부가세 포함 금액", None, "AI_OUT_OF_DOMAIN"), ("합계", "부가세 별도 단가", None, "AI_OUT_OF_DOMAIN"),
+    ("합계", "부가세 포함 금액 합계", None, "AI_OUT_OF_DOMAIN"), ("합계", "부가세 별도 단가/대", None, "AI_OUT_OF_DOMAIN"),
+    ("합계", "부가세 포함 금액(천원)", None, "AI_OUT_OF_DOMAIN"), ("합계", "부가세 포함 금액(원/대)", None, "AI_OUT_OF_DOMAIN"),
+    ("합계", "부가세 별도 단가/EA", None, "AI_OUT_OF_DOMAIN"), ("합계", "금액", None, "AI_OUT_OF_DOMAIN"),
+    ("합계", "금액", "구분", "AI_OUT_OF_DOMAIN"), ("합계", "금액", "규격", "AI_OUT_OF_DOMAIN"),   # 품명 아래 칸의 글자는 데이터 행의 증거가 아니다
+    ("수량 및 금액", "대수", None, None), ("수량 및 금액", "개수", None, None), ("수량/금액", "대수", None, None),
+    ("수량 및 금액", "수량", None, None), ("합계", "수량(단가 별도)", None, None),
+    ("수량당 단가", "대수", None, "AI_OUT_OF_DOMAIN"), ("수량당 단가", "수량", None, "AI_OUT_OF_DOMAIN"),
+    ("금액(수량×단가)", "수량", None, "AI_OUT_OF_DOMAIN"), ("수량당 단가", None, None, "AI_OUT_OF_DOMAIN"),
+])
+def test_two_line_qty_header_under_total(top, bottom, item_below, code):
+    assert _qty_header_code(top, bottom, item_below) == code
+
+
+@pytest.mark.parametrize("qty_cell", ["별도 견적 금액", "금액"])
+def test_second_row_without_number_in_qty_cell_is_a_header(qty_cell):
+    # 수량 칸이 숫자가 아니면 다른 칸에 숫자가 있어도 머리글 줄로 보고 보류한다 (안전한 쪽)
+    cells = {"A1": "품명", "B1": "합계", "A2": "실내기", "B2": qty_cell, "C2": "10000", "A3": "실외기", "B3": "1"}
+    assert checks.check_columns(checks.norm_columns({"item": "A", "qty": "B"}), cells, [1, 2, 3])[0] == "AI_OUT_OF_DOMAIN"
+
+
+def test_room_numbers_in_second_header_row_do_not_make_it_a_data_row():
+    cells = {"A1": "품명", "B1": "호실별 수량", "D1": "수량", "E1": "합계", "A2": "구분", "B2": "101", "C2": "102", "E2": "금액",
+             "A3": "실내기", "B3": "1", "D3": "1", "E3": "10000"}
+    cols = checks.norm_columns({"item": "A", "qty": "E"})
+    assert checks.check_columns(cols, cells, [1, 2, 3])[0] == "AI_OUT_OF_DOMAIN"
+
+
+def test_sheet_with_quantity_and_amount_header_is_not_skipped(tmp_path):
+    rows = [["호실", "면적", "냉방부하", "기기", "수량 및 금액"], [None, None, None, None, "수량", "공급가액", "부가세"],
+            ["101", 30, 5000, "실내기", 2, 20000, 2000]]
+    _, _, tasks = _prep(tmp_path, {"시트A": rows})
+    assert tasks
+
+
+@pytest.mark.parametrize("qty_cell", ["단가별도", "별도 견적 금액"])
+def test_first_data_row_value_is_not_a_header(qty_cell):
+    cells = {"A1": "품명", "B1": "규격", "C1": "단위", "D1": "대수", "A2": "실내기", "D2": qty_cell}
+    cols = checks.norm_columns({"item": "A", "qty": "D"})
+    assert checks.check_columns(cols, cells, [1, 2])[0] is None
+
+
+LOAD_TOP = [["호실", "면적", "냉방부하"], ["101", 30, 5000]]
+
+
+EQUIPMENT_IN_LOAD = [
+    [*LOAD_TOP, ["기기", "형식", "수량", "금액"], ["실내기", "XQ100AB01", 2, 20000]],              # 수량과 금액 칸만 (모델명 없음)
+    [*LOAD_TOP, ["기기", "모델명", "수량"], ["실내기", "XQ100AB01", 2]],                          # 수량과 모델명 칸만 (금액 없음)
+    [*LOAD_TOP, ["기기", "형식", "수량", "금액(수량×단가)"], ["실내기", "XQ100AB01", 2, 20000]],  # 금액 칸 안의 수량 낱말
+    [["호실", "면적", "냉방부하"], ["101", 30, 5000], ["102", 31, 5100], ["103", 32, 5200], ["104", 33, 5300],
+     ["기기", "모델명", "수량", "단가", "금액"], ["실내기", "XQ100AB01", 2, 10000, 20000]],       # 내역표 머리글이 6번째 행
+]
+
+
+@pytest.mark.parametrize("rows", EQUIPMENT_IN_LOAD)
+def test_equipment_table_in_load_sheet_is_not_skipped(tmp_path, rows):
+    _, _, tasks = _prep(tmp_path, {"시트A": rows})
+    assert tasks
+
+
+def _shape(tmp_path, rows):
+    from worker.roles.l2_boq import sheets
+    sh = sheets.read_xlsx(_xlsx(tmp_path, {"시트A": rows}))[0]
+    header = sh.nonempty_rows()[:5]
+    return checks.sheet_shape(sh.rows, header), checks.load_calculation_sheet(sh.rows, header)
+
+
+SEL = [None] * 4      # 부하표 앞 네 칸 (구분,호실,면적,부하) 아래의 빈 칸
+DATA = ["1층", "사무실", 30, 5000, "XQ100AB01", 2]
+C4 = [*LOAD[:2], SEL + ["모 델 명", "수량", "개략금액"], DATA + [1000000]]          # C4 선정 칸의 금액 열 (E1에 맡김)
+KNOWN_VARIANTS = [    # 설계 밖 제안 C2,C3,C5,C6: K1(LOAD)에서 한 군데씩 바꾼 가정 모양
+    [LOAD[0], LOAD[1][:4] + ["실 내 기"], *LOAD[2:]],                                         # C2 '선정' 없는 제목
+    [LOAD[0], LOAD[1][:4] + ["장비 선정"], SEL + ["실 내 기"], SEL + ["모 델 명", "수량"], DATA],   # C3 세 줄 머리글
+    LOAD + [["※ 수량 및 금액은 내역서를 따름"]],                                               # C5 비고 행
+    LOAD + [DATA] * 3 + LOAD[1:],                                                            # C6 두 번째 머리글이 6행 뒤
+]
+
+
+@pytest.mark.parametrize("rows", [LOAD, *KNOWN_VARIANTS])
+def test_known_load_shapes(tmp_path, rows):
+    shape, strict = _shape(tmp_path, rows)
+    assert shape == "LOAD_KNOWN"
+    assert strict == (rows is LOAD)      # 결정이 없을 때 쓰던 지금 규칙은 변형을 내역으로 읽는다 (그대로 둔다)
+
+
+@pytest.mark.parametrize("rows", [
+    [["자재명", "모델명", "단위(대)", "수량", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", "대", 2, "101", 30, 5000]],   # 리뷰 반례
+    [["구 분", "실 명", "실면적", "건물선정 부하량 (kcal/h)", None, None, None, "실 내 기", None, None, None, None, "실 외 기"],
+     [None] * 7 + ["형식", "수량", "규 격", "냉방능력"], ["(R/N)", None, "(m²)"] + [None] * 6 + ["모 델 명"],
+     ["1층", "강의실", 30, 5000, None, None, None, "벽걸이", 2, "XQ100AB01", 7.2]],                                 # 표본 B형 머리글
+    [["층", "PART", "면적", None, "건물선정 부하량", "실내기", None, "실외기"], [None] * 5 + ["모델명", "수량", "모델명", "수량"],
+     ["1층", "강의실", 30, None, 5000, "XQ100AB01", 2, "XQ900AB01", 1]],                                          # 표본 C형 머리글 (PART)
+    *EQUIPMENT_IN_LOAD,
+    C4,
+    [["호실", "면적", "부하", "실내기", None, None, "별도 내역"],                                  # 오른쪽에 금액 내역표가 붙은 부하표
+     [None, None, None, "모델명", "수량", None, "모델명", "수량", "금액"], ["시험실", 2, 3, "XQ100AB01", 1, None, "XQ900AB01", 1, 3]],
+])
+def test_ambiguous_load_shapes(tmp_path, rows):
+    assert _shape(tmp_path, rows)[0] == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("rows", [HEAD + BODY, *MAY_HOLD_ITEMS, *EQUIPMENT_IN_LOAD])
+def test_sheet_that_may_hold_items_is_never_known_load(tmp_path, rows):
+    assert _shape(tmp_path, rows)[0] != "LOAD_KNOWN"
+
+
+def test_room_and_area_in_one_cell_is_a_load_signal(tmp_path):
+    assert _shape(tmp_path, [["호실 면적", "냉방부하", "규격"], [30, 5000, "XQ100AB01"]])[0] == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("rows", [HEAD + BODY, MAY_HOLD_ITEMS[0], MAY_HOLD_ITEMS[1], [["면적당 부하"], ["101", 30]]])
+def test_plain_without_load_signal(tmp_path, rows):
+    assert _shape(tmp_path, rows)[0] == "PLAIN"      # 제목 한 칸에 모인 낱말,부하 열 없음은 부하 신호가 아니다
+
+
+def test_load_signal_only_in_front_rows(tmp_path):
+    rows = [["품 명", "규 격", "단위", "수량"]] + [["실내기", "XQ100AB01", "대", 1]] * 12 + [["면적", "냉방부하"]]
+    assert _shape(tmp_path, rows)[0] == "PLAIN"
+
+
+def test_price_header_alone_is_not_a_quantity_label_in_load_sheet(tmp_path):
+    rows = [["호실", "면적", "냉방부하", "금액(수량×단가)"], ["101", 30, 5000, 1]]
+    with pytest.raises(RoleInputError) as e:
+        _prep(tmp_path, {"시트A": rows})
+    assert e.value.code == "EMPTY"
+
+
+def test_equipment_header_past_candidate_rows_is_held_not_skipped(tmp_path):
+    rows = [["호실", "면적", "냉방부하"], *(["10%d" % i, 30, 5000] for i in range(4)),
+            ["기기", "모델명", "단가", "금액", "수량"], ["실내기", "XQ100AB01", 10000, 20000, 2]]
+    _, _, (t,) = _prep(tmp_path, {"시트A": rows})
+    cols = checks.norm_columns({"item": "A", "spec": "B", "qty": "E"})
+    assert checks.check_columns(cols, t.private["cells"], t.private["header_rows"])[0] == "AI_NO_EVIDENCE"
+
+
+@pytest.mark.parametrize("label, ok", [("단 가", False), ("금액", False), ("재료비", False), ("노무비", False),
+                                       ("경 비", False), ("경비(원)", False), ("금액(수량×단가)", False), ("수량×단가", False),
+                                       ("경비실", True), ("대수", True), ("수량(단가 별도)", True),
+                                       ("수량당 단가", False), ("수량/단가", False), ("물량 금액(원)", False),
+                                       ("수량(단가)", False), ("대수(단가 별도)", True), ("수량[단가 별도]", True)])
+def test_price_column_is_not_quantity(tmp_path, label, ok):
+    sheet = [["품 명", "규 격", "단위", "수량", label], ["실내기", "XQ100AB01", "대", 1, 10000]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+    out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": "E"},
+                                      rows=[{"row": 2, "class": "ITEM", "kind": "EQUIPMENT"}]))
+    assert {c.hold_code for c in out} == ({None} if ok else {"AI_OUT_OF_DOMAIN"})
+
+
+@pytest.mark.parametrize("below, price", [(None, "금액"), ("품 명", "금액"), ("세부품명", "금액"), (None, "금액 합계"), (None, "단가/대"),
+                                          (None, "금액(부가세 별도)")])
+def test_price_column_under_merged_total_is_not_quantity(tmp_path, below, price):
+    sheet = [["품 명", "규 격", "단위", "수량", "합계"], [below, None, None, None, price], ["실내기", "XQ100AB01", "대", 1, 10000]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+    for qty, code in (("E", "AI_OUT_OF_DOMAIN"), ("D", None)):
+        out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": qty},
+                                          rows=[{"row": 3, "class": "ITEM", "kind": "EQUIPMENT"}]))
+        assert {c.hold_code for c in out} == {code}
+
+
+def test_quantity_under_merged_quantity_and_price_header(tmp_path):
+    sheet = [["품 명", "규 격", "단위", "수량 및 금액", None], [None, None, None, "수량", "금액"], ["실내기", "XQ100AB01", "대", 1, 10000]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+    for qty, code in (("D", None), ("E", "AI_OUT_OF_DOMAIN")):
+        out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": qty},
+                                          rows=[{"row": 3, "class": "ITEM", "kind": "EQUIPMENT"}]))
+        assert code in {c.hold_code for c in out}, qty
+
+
+@pytest.mark.parametrize("label", ["수량", "대수", "개수", "예정수량"])
+def test_price_word_in_first_data_row_keeps_the_quantity_column(tmp_path, label):
+    sheet = [["품 명", "규 격", "단위", label], ["동관", "15.88", "m", "단가별도"], ["실내기", "XQ100AB01", "대", 1]]
+    _, _, (t,) = _prep(tmp_path, {"내역서": sheet})
+    out = MODULE.postprocess(t, reply(cols={"item": "A", "spec": "B", "unit": "C", "qty": "D"},
+                                      rows=[{"row": 3, "class": "ITEM", "kind": "EQUIPMENT"}]))
+    assert {c.hold_code for c in out} == {None}
+
+
 # ---- pair_key, 엔진 흐름 (시연: 교차 확인 끔) ----
 
 def test_pair_key_and_single_model(tmp_path):

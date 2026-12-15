@@ -27,6 +27,7 @@ from .gateway.routing import Routing
 from .gateway.run import run_role
 from .roles import registry
 from .roles.l1_layer.checks import LINE_TYPES
+from .roles.l2_boq import sheet_kind
 from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
@@ -83,12 +84,12 @@ def suggest_inputs(analysis_id, doc) -> dict | None:
     return {"floorCount": floor} if floor else None
 
 
-def ai_plan(ai_enabled: bool, role: str):
+def ai_plan(ai_enabled: bool, role: str, module=None):
     """이 분석에서 role을 돌릴 (모듈, 배정). 동의가 없거나 모듈, 배정, 주 모델 키가 없으면 None이고 모델 호출은 0회다."""
     if not ai_enabled:
         return None
     try:
-        module, routing = registry.discover().get(role), Routing()
+        module, routing = module or registry.discover().get(role), Routing()
         # 재사용 키에 넣을 모델 이름까지 여기서 읽어 설정 오류가 이 try 안에서 나게 한다
         ready = module is not None and routing.ready(role) and bool(routing.model(routing.primary(role)))
     except Exception:  # noqa: BLE001 - 선택 기능인 AI의 설정 오류로 분석을 실패시키지 않는다
@@ -316,6 +317,8 @@ def handle_analysis(db, storage, job: dict) -> None:
         selected, documents = analysis_docs.select_documents(db, job, roles is None)
         doc_plans = {role: prepared for role in sorted({analysis_docs.ROLE_BY_DOCUMENT[row["role"]] for row in selected})
                      if (prepared := ai_plan(True, role)) is not None}
+        if "L2" in doc_plans and (e1 := ai_plan(True, "E1", sheet_kind.MODULE)) is not None:
+            doc_plans["E1"] = e1      # E1 모듈은 L2 패키지 안이라 registry가 찾지 않는다
         ai_config = {"aiEnabled": job["ai_enabled"]}
         plans = ({ai_role: plan} if plan else {}) | doc_plans
         for role, (module, routing) in plans.items():

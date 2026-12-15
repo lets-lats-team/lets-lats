@@ -9,7 +9,9 @@ postprocess 후보 = 열 대응 1개 + 분류한 행마다 1개. 검사는 check
             행 근거 셀은 ITEM이면 수량 열 원본 셀(수량 칸이 비면 품명 열 셀), SECTION이나 SUBTOTAL이면 품명 열 셀과 그 원문.
             근거 주소는 늘 올바른 A1 모양이다 (열 문자나 행 번호가 잘못되면 A열과 첫 머리글 행으로 대신).
             item과 spec은 normalize_text로, unit은 normalize_unit으로 정규화해 저장한다.
-prepare     일위대가, 단가대비, 원가계산, 집계표 시트는 작업을 만들지 않고 건너뛴다.
+prepare     일위대가, 단가대비, 원가계산, 집계표 시트와 실별 부하 계산표는 작업을 만들지 않고 건너뛴다.
+            E1 시트 결정(ctx.sheet_decisions)이 SKIP,HOLD면 건너뛰고 READ면 읽는다. 결정이 없으면 checks.sheet_shape대로
+            알려진 부하표 모양만 건너뛴다.
             시스템 프롬프트 + 사용자 글이 max_prompt_tokens를 넘으면 행 묶음을 줄인다 (머리글 + 1행도 넘으면 PARSE_FAILED).
 pair_key    열 대응 '<시트>|COLUMNS', 행 '<시트>|ROW|<행>'. 한 응답에 같은 행이 두 번 나오면 엔진이 둘 다 보류한다.
 S5-R, S5-C   같은 시트의 묶음들이 서로 다른 열 대응을 내면 그 시트 전체를 AI_UNREADABLE (columns_conflict),
@@ -78,6 +80,7 @@ class L2BoqModule:
             raise RoleInputError("PARSE_FAILED", doc.id, f"{type(e).__name__}: {str(e)[:200]}") from e
         lim = ctx.limits()
         system = ctx.count_tokens(self.system_prompt)
+        decisions = ctx.sheet_decisions(doc.id)
         tasks = []
         for sh in sheets:
             if not sh.name.strip():
@@ -88,6 +91,10 @@ class L2BoqModule:
             if not rows:
                 continue
             header = rows[:HEADER_ROWS]
+            decision = decisions.get(sh.index)
+            # E1이 판단하지 않은 시트는 모양으로 정한다 (알려진 부하표 모양은 건너뜀,애매한 시트는 읽음)
+            if decision in ("SKIP", "HOLD") or decision is None and checks.sheet_shape(sh.rows, header) == "LOAD_KNOWN":
+                continue
             head_lines = [_line(r, sh.rows[r]) for r in header]
             chunks = self._chunks(ctx, doc, sh.name, head_lines, rows, sh.rows, system, lim.max_prompt_tokens)
             for k, body in enumerate(chunks):
@@ -101,7 +108,7 @@ class L2BoqModule:
                     private={"sheet": sh.name, "sheet_index": sh.index, "chunk": k, "header_rows": header,
                              "rows": body, "cells": cells, "raw": raw}))
         if not tasks:
-            raise RoleInputError("EMPTY", doc.id, "수량 시트가 없음 (글자가 있는 시트가 없거나 모두 단가, 집계표 시트)")
+            raise RoleInputError("EMPTY", doc.id, "수량 시트가 없음 (글자가 있는 시트가 없거나 모두 단가, 집계표, 부하 계산표 시트)")
         return tasks
 
     @staticmethod

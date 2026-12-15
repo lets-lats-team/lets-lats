@@ -28,8 +28,9 @@ def _check_layers(layers: list[dict]) -> list[dict]:
 
 class FakeContext:
     def __init__(self, paths: dict[UUID, Path] | None = None, role_limits: RoleLimits | None = None,
-                 layers: list[dict] | None = None):
+                 layers: list[dict] | None = None, decisions: dict[UUID, dict[int, str]] | None = None):
         self.analysis_id = uuid4()
+        self.decisions = decisions or {}
         self.paths = paths or {}
         self.role_limits = role_limits or RoleLimits()
         self.layers = _check_layers(layers or [])
@@ -52,6 +53,9 @@ class FakeContext:
 
     def layer_summary(self) -> list[dict]:
         return self.layers
+
+    def sheet_decisions(self, document_id: UUID) -> dict[int, str]:
+        return self.decisions.get(document_id, {})
 
 
 class _CallProvider:

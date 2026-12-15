@@ -6,11 +6,14 @@ G2 근거   머리글 행 (find_header_row): 수량 열 글자가 수량 머리�
           그 행(2줄 머리글일 때만 바로 아래 행까지)에 원문이 있어야 한다 (없으면 AI_NO_EVIDENCE).
           rows의 행 번호는 이 묶음이 보낸 행이어야 한다.
 G3 값     품명(item), 수량(qty) 열은 꼭 있어야 하고, item, spec, unit, qty 가운데 비어 있지 않은 열 문자는
-          서로 겹치면 안 된다 (AI_OUT_OF_DOMAIN).
+          서로 겹치면 안 된다 (AI_OUT_OF_DOMAIN). 수량 열 머리글이 단가, 금액, 재료비, 노무비, 경비여도 같다.
           ITEM 행은 kind가 있어야 하고 품명 칸이 비면 안 된다. EQUIPMENT 품목은 수량 칸이 숫자여야 한다
           (장비 대수는 class ITEM ∧ kind EQUIPMENT 행의 수량만 더한다).
 수량 시트 필터 (L2 모듈 내부 상수): 시트 이름에 일위대가, 단가대비, 원가계산, 집계표가 들어 있으면
           prepare에서 작업을 만들지 않고 건너뛴다. 단가 시트의 품목이 장비 대수에 섞이지 않게 한다.
+          실별 부하 계산표(load_calculation_sheet)도 건너뛴다. 장비를 고른 근거표라 세면 내역과 겹친다.
+시트 모양 (sheet_shape,설계 밖 제안): 부하 신호가 없으면 PLAIN,알려진 부하표 모양이면 LOAD_KNOWN,
+          부하 신호는 있는데 모양이 안 맞으면 AMBIGUOUS. AMBIGUOUS 시트만 E1이 판단한다.
 """
 from __future__ import annotations
 
@@ -25,6 +28,21 @@ ROW_KINDS = ("EQUIPMENT", "PIPE", "OTHER")
 NO_KIND = "NONE"      # 스키마에서 null 대신 쓰는 글자 (허용 type에 null이 없음). 저장 값에서는 None
 NON_QTY_NAME_WORDS = ("일위대가", "단가대비", "원가계산", "집계표")
 QTY_HEADER_WORDS = ("수량", "물량", "QTY", "Q'TY", "QUANTITY")   # is_qty_header: 공백 지운 대문자 글자에서 찾음
+_PRICE_HEADER = re.compile(r"단가|금액|재료비|노무비|경비(?!실)")
+_NOTE = re.compile(r"별도|포함|제외|미정|협의")      # 품목의 수량 칸에 적는 말 ('단가별도')
+_PRICE_END = re.compile(r"(?:단가|금액|재료비|노무비|경비)$")
+# 금액 낱말 뒤에 오는 꼬리: 합계, 계, '/대' '/EA' 같은 단위, 괄호로 감싼 단위 '(원)' '(천원)' '(원/대)'
+_PRICE_TAIL = re.compile(r"(?:단가|금액|재료비|노무비|경비)(?:합계|계|/[^()（）\[\]/]*|[(（\[][^)）\]]*[)）\]])*$")
+_QTY_AND_PRICE = re.compile(r"(?:수량|물량|QTY|Q'TY|QUANTITY)(?:및|/|,|&)금액", re.I)     # 수량과 금액을 묶은 머리글
+ITEM_HEADERS = ("품명", "품목", "명칭", "공종명", "장비명", "기기명", "자재명")   # 공백 지운 머리글의 앞부분
+# 품명 표기가 낯설어도 내역표로 볼 머리글. '단위(대)'는 맞고 부하표 제목 줄의 '단위(kW)', '단위부하'는 아니다
+_TABLE_HEADER = re.compile(r"규격(?:[(（\[].*)?|단위(?:[(（\[].*(?:[대개식조]|EA|SET).*)?", re.I)
+_MODEL_HEADER = re.compile(r"모델(?:명|번호|코드|$|[(/])")
+LOAD_HEADERS = (("호실", "실명"), ("면적",), ("부하",))
+LOAD_SIGNAL = LOAD_HEADERS[1:]   # 부하 신호는 면적과 부하만 본다 ('호실 면적' 칸도 면적 칸)
+LOAD_SIGNAL_ROWS = 12      # 부하 신호를 찾는 앞쪽 행 수 (비어 있지 않은 행)
+SELECTION_WORDS = ("선정",)
+KNOWN_SELECTION_WORDS = ("선정", "실내기", "실외기", "장비")   # 알려진 모양 C2: 선정 칸 윗줄 제목
 # 천 단위 쉼표만 숫자로 본다 ('1,200', '-1,234.5', '1234'). '1,2', '1,2,3', '1,', ',100'은 숫자가 아니다
 _NUM = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
 _CELL = re.compile(r"^([A-Z]{1,3})(\d+)$")
@@ -37,6 +55,75 @@ def non_qty_sheet(name: str) -> str | None:
     return f"시트 이름 '{name}'에 '{hit}' — 수량 시트가 아님 (단가, 금액 시트는 장비 대수에 넣지 않음)" if hit else None
 
 
+def load_hits(texts: list[str], groups=LOAD_HEADERS) -> set[tuple[str, ...]]:
+    """낱말 묶음(기본 LOAD_HEADERS) 가운데 이 칸들에 있는 것. 한 칸에 두 묶음 이상이 모이면(제목 칸) 세지 않는다."""
+    hits = [[words for words in groups if any(w in t for w in words)] for t in texts]
+    return {hit[0] for hit in hits if len(hit) == 1}
+
+
+def load_signal(rows: dict[int, dict[str, str]]) -> bool:
+    """부하 신호: 비어 있지 않은 앞 12행 안에 면적이 든 칸과 부하가 든 칸이 서로 다른 칸으로 있다. 호실 칸은 보지 않는다."""
+    found = set()
+    for r in sorted(rows)[:LOAD_SIGNAL_ROWS]:
+        found |= load_hits(["".join(t.split()) for t in rows[r].values()], LOAD_SIGNAL)
+    return set(LOAD_SIGNAL) <= found
+
+
+def sheet_shape(rows: dict[int, dict[str, str]], header_rows: list[int]) -> str:
+    """PLAIN 부하 신호 없음,LOAD_KNOWN 알려진 부하표 모양(K1,C2,C3,C5,C6),AMBIGUOUS 부하 신호는 있는데 모양이 안 맞음 (E1이 판단)."""
+    if not load_signal(rows):
+        return "PLAIN"
+    return "LOAD_KNOWN" if load_calculation_sheet(rows, header_rows, known=True) else "AMBIGUOUS"
+
+
+def load_calculation_sheet(rows: dict[int, dict[str, str]], header_rows: list[int], known: bool = False) -> bool:
+    """실별 부하 계산표인가: 머리글 후보 행에 호실(실명), 면적, 부하가 서로 다른 칸으로 모두 있고(제목 한 칸에 모인 낱말은
+    세지 않는다), 시트 어디에도 품명이나 규격, 단위('단위(대)' 포함) 머리글 칸이 없다. 모델명이나 수량(대수, 개수)이 호실과
+    같은 행에 있으면 내역표일 수 있다(부하 계산표는 장비 선정 칸 아랫줄에 둔다). 호실 행이 아니어도 시트 어느 행이든 수량 칸이
+    금액 칸과 같은 행에 있거나, 모델명 칸과 같은 행이면서 그 행이 장비 선정 칸 바로 아랫줄이 아니면 내역표다(수량 칸은 금액 칸이
+    아닌 '수량', '대수', '개수' 칸이다. '금액(수량×단가)'는 금액 칸). 내역표가 섞였을 수 있는 시트는 건너뛰지 않는다.
+    머리글 후보 밖(6행 이후)의 내역표 머리글은 열 검사가 보지 않는다. 그 열의 머리글이 후보 행에 없으면 check_columns가
+    AI_NO_EVIDENCE로 보류하지만 앞쪽 부하표 머리글과 열이 겹치면 그 글자를 머리글로 본다(분석 전에도 같았다).
+
+    known=True는 알려진 부하표 변형도 받는다 (sheet_shape 전용,설계 밖 제안).
+    C2 선정 칸 윗줄 제목이 실내기,실외기,장비여도 된다. C3 그 제목이 두 줄 위에 있어도 된다.
+    C5 ※로 시작하는 비고 칸은 보지 않는다. 선정 칸의 금액 열(C4)은 받지 않는다 (옆의 금액 내역표와 가를 수 없어 E1에 맡긴다).
+    C6 호실,면적,부하가 모두 있는 행은 앞 5행 밖이어도 머리글로 본다 (층별로 되풀이한 표)."""
+    found = set()
+    info = {}
+    for r, cells in rows.items():
+        texts = ["".join(t.split()) for t in cells.values()]
+        if known:
+            texts = [t for t in texts if not t.startswith("※")]
+        if any(t.startswith(ITEM_HEADERS) or _TABLE_HEADER.fullmatch(t) for t in texts) or any(_QTY_AND_PRICE.search(t) for t in texts):
+            return False      # 품명 머리글이나 '수량 및 금액' 머리글이 있으면 내역표가 섞인 시트다
+        here = set()
+        hits = load_hits(texts)
+        if r in header_rows or known and len(hits) == len(LOAD_HEADERS):   # 부하표 낱말은 머리글 후보 행에서만 찾는다 (known은 C6 되풀이 머리글도)
+            here = hits
+            found |= here
+        info[r] = (texts, here)
+    words = KNOWN_SELECTION_WORDS if known else SELECTION_WORDS
+
+    def selection_above(r: int, k: int) -> bool:
+        above = info.get(r - k)
+        return bool(above) and LOAD_HEADERS[0] in above[1] and any(w in t for t in above[0] for w in words)
+
+    for r, (texts, here) in info.items():      # 내역표 머리글은 시트 전체 행에서 찾는다
+        counts = [_count_label(t) and not _price_label(t) for t in texts]
+        model = any(_MODEL_HEADER.match(t) for t in texts)
+        if LOAD_HEADERS[0] in here and (any(counts) or model):
+            return False
+        if not any(counts):
+            continue
+        if any(_price_label(t) for t in texts):
+            return False      # 수량 칸에 금액 칸이 붙어 있으면 부하표가 아니라 내역표다
+        selection = selection_above(r, 1) or known and selection_above(r, 2)
+        if model and not selection:
+            return False      # 모델명, 수량이 장비 선정 칸 바로 아랫줄이 아니면 부하표의 선정 칸이 아니다
+    return len(found) == len(LOAD_HEADERS)
+
+
 def norm_columns(cols: dict) -> dict[str, str]:
     return {k: "".join(str(cols.get(k, "") or "").split()).upper() for k in COLUMN_ROLES}
 
@@ -45,6 +132,27 @@ def is_qty_header(text: str) -> bool:
     """수량 머리글 단어인가: 공백을 지우고 대소문자 무시, 수량, 물량, QTY, Q'TY, QUANTITY 가운데 하나를 포함."""
     squashed = "".join((text or "").split()).upper()
     return any(w in squashed for w in QTY_HEADER_WORDS)
+
+
+def _outside(text: str) -> str:
+    return re.sub(r"[(（\[].*?[)）\]]", "", text)
+
+
+def _count_label(text: str) -> bool:
+    """대수를 적는 열의 머리글인가 (공백 지운 글자). 수량 낱말이나 대수, 개수. 세대수는 아니다."""
+    return is_qty_header(text) or re.search(r"(?:(?<!세)대수|개수)$", _outside(text)) is not None
+
+
+def _ends_with_price(text: str) -> bool:
+    """괄호 안팎 어느 쪽이든 금액 낱말로 끝나는가. '금액(원)', '수량(단가)'는 맞고 '단가별도'는 아니다."""
+    return any(_PRICE_END.search(part) for part in re.split(r"[()（）\[\]]", text))
+
+
+def _price_label(text: str) -> bool:
+    """금액 열의 머리글인가 (공백 지운 글자). '수량당 단가', '수량×단가'는 맞고 '수량(단가 별도)'는 아니다."""
+    outside = _outside(text)
+    return (_PRICE_HEADER.search(outside) is not None or _ends_with_price(text)
+            or (_PRICE_HEADER.search(text) is not None and not _count_label(outside)))
 
 
 def _row_texts(cells: dict[str, str], r: int) -> list[str]:
@@ -135,6 +243,19 @@ def check_columns(cols: dict[str, str], cells: dict[str, str], header_rows: list
     if hr is None:
         return "AI_NO_EVIDENCE", (f"머리글 후보 행에 품명 열 {cols['item']}과 수량 열 {cols['qty']}의 머리글이 함께 있는 행이 없음"
                                   " (2줄 머리글이면 바로 아래 행까지 봄)"), None
+    # 윗줄이 '합계'이고 아랫줄이 '금액'인 병합 머리글도 있어 수량 낱말이 없으면 바로 아래 행까지 본다.
+    # 아래 행의 수량 칸만 본다: 숫자이면 품목 행이라 금액 머리글이 아니고 숫자가 아니면 머리글 줄이다 (다른 칸의 호실 번호는 보지 않는다).
+    # 머리글 줄에서는 '부가세 포함 금액(천원)', '부가세 별도 단가/EA'처럼 금액 낱말로 끝나는 말만 '별도', '포함'이 있어도 금액으로 본다.
+    # 윗줄이 금액 머리글이면 '수량 및 금액' 아래 수량, 대수, 개수만 수량 열이다 ('수량당 단가' 아래 '수량'은 금액 열)
+    head, below = ("".join(cells.get(f"{cols['qty']}{r}", "").split()) if r in header_rows else "" for r in (hr, hr + 1))
+    if not _price_label(head):
+        note = _NOTE.search(_outside(below) or below)
+        below_price = _price_label(below) and (not note or _PRICE_TAIL.search(below))
+        head = below if not _count_label(head) and below_price else ""
+    elif _count_label(head) and _QTY_AND_PRICE.search(head) and _count_label(below) and not _price_label(below):
+        head = ""
+    if head:
+        return "AI_OUT_OF_DOMAIN", f"수량 열 {cols['qty']}의 머리글 '{head}'은 금액 열임", hr
     missing = [f"{role}={v}" for role, v in cols.items() if v and not header_text(cells, hr, v, header_rows, two)]
     if missing:
         where = f"머리글 행 {hr}~{hr + 1}(2줄 머리글)" if two else f"머리글 행 {hr}(한 줄 머리글)"
