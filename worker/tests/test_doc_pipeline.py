@@ -489,6 +489,59 @@ def test_e1_skips_load_sheet_before_l2(tmp_path):
     assert item["original"]["reason"] == "AI가 부하 계산표로 보고 대조에서 뺀 시트 '부하' (근거 C1 '실면적',D1 '건물선정 부하량')"
     assert [ref["location"]["cell"] for ref in item["sourceRefs"]] == ["A1", "C1", "D1"]
     assert not result["optionalDocFailed"]
+    assert any(i["targetKey"] == "compare:boq:XQ100AB01" and i["verdict"] == "MATCH" for i in result["items"])
+
+
+@pytest.mark.parametrize("code", [None, "AI_UNREADABLE", "AI_BUDGET", "AI_NO_RESPONSE"])
+def test_추가_시트가_보류되면_모델별_수량은_비교_불가다(tmp_path, code):
+    sheets = {"내역": BOQ_ROWS[:2]}
+    replies = []
+    if code == "AI_BUDGET":
+        for i in range(3):
+            names = [f"부하{i}{j}" for j in range(4)]
+            sheets.update(dict.fromkeys(names, LOAD_SHEET))
+            replies.append(_sheet_reply(*names))
+    elif code == "AI_UNREADABLE":
+        replies.append(_sheet_reply("추가", kind="UNSURE"))
+    sheets["추가"] = [["기기", "형식", "대수", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", 2, "101", 30, 5000]]
+    if code is None:
+        sheets["추가"] = LOAD_SHEET
+        replies.append(_sheet_reply("추가"))
+    doc = _workbook(tmp_path, sheets)
+    reply = {**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}
+    providers = {"L2": FakeProvider([reply]), "E1": FakeProvider(replies, name="check")}
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    assert result["documentValues"] and _sheet_items(result)["boq:추가:sheet_kind"]["holdCode"] == code
+    item, = [i for i in result["items"] if i["targetKey"] == "compare:boq:XQ100AB01"]
+    assert (item["original"]["drawingValue"], item["original"]["documentValue"]) == ("1", "1")
+    if code is None:
+        assert item["verdict"] == "MATCH"
+    else:
+        assert (item["verdict"], item["holdCode"]) == ("NOT_COMPARABLE", code)
+        assert "추가" in item["original"]["reason"] and item["original"]["difference"] is None
+        assert [ref["location"]["sheet"] for ref in item["sourceRefs"]] == ["내역", "추가"]
+
+
+def test_보류된_시트가_있으면_다른_모델도_차이를_표시하지_않는다(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "추가": LOAD_SHEET})
+    providers = {"L2": FakeProvider([BOQ_REPLY]), "E1": FakeProvider([_sheet_reply("추가", kind="UNSURE")], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    lines = [i for i in result["items"] if i["targetKey"].startswith("compare:boq:")]
+    assert len(lines) == 4
+    assert all(i["verdict"] == "NOT_COMPARABLE" and i["original"]["difference"] is None for i in lines)
+    assert all("추가" in i["original"]["reason"] for i in lines)
+
+
+def test_명확한_내역에는_부하표_응답을_쓰지_않는다(tmp_path):
+    rows = [BOQ_ROWS[0] + ["호실", "면적", "냉방부하"], BOQ_ROWS[1] + ["101", 30, 5000]]
+    doc = _workbook(tmp_path, {"내역": rows})
+    reply = _sheet_reply("내역")
+    reply["sheets"][0]["evidence"] = [{"cell": "F1", "text": "면적"}, {"cell": "G1", "text": "냉방부하"}]
+    providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}]), "E1": FakeProvider([reply])}
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    assert providers["E1"].requests == []
+    item, = result["items"]
+    assert item["targetKey"] == "compare:boq:XQ100AB01" and item["verdict"] == "MATCH"
 
 
 def test_without_e1_l2_reads_ambiguous_sheet_as_before(tmp_path):
@@ -505,6 +558,21 @@ def test_e1_format_errors_hold_the_sheet(tmp_path):
     assert len(providers["E1"].requests) == 2 and len(providers["L2"].requests) == 1
     item = _sheet_items(result)["boq:부하:sheet_kind"]
     assert (item["holdCode"], item["verdict"]) == ("AI_NO_RESPONSE", "NOT_COMPARABLE")
+    lines = [i for i in result["items"] if i["targetKey"].startswith("compare:boq:")]
+    assert lines and all(i["verdict"] == "NOT_COMPARABLE" for i in lines)            # 응답이 잘려도 일부 시트로 일치를 내지 않는다
+
+
+def test_여러_시트가_보류되면_우선순위가_높은_보류_코드를_쓴다(tmp_path):
+    from worker.roles.contract import HOLD_PRIORITY
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하1": LOAD_SHEET, "부하2": LOAD_SHEET})
+    reply = _sheet_reply("부하1", kind="UNSURE")                                           # 부하2는 답이 없다
+    providers = {"L2": FakeProvider([BOQ_REPLY]), "E1": FakeProvider([reply], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    codes = {_sheet_items(result)[f"boq:{s}:sheet_kind"]["holdCode"] for s in ("부하1", "부하2")}
+    assert codes == {"AI_UNREADABLE", "AI_NO_RESPONSE"}
+    expected = next(c for c in HOLD_PRIORITY if c in codes)
+    lines = [i for i in result["items"] if i["targetKey"].startswith("compare:boq:")]
+    assert lines and all(i["holdCode"] == expected for i in lines if i["verdict"] == "NOT_COMPARABLE" and not i["original"]["difference"])
 
 
 def test_e1_calls_stop_at_three_tasks(tmp_path):
@@ -546,8 +614,57 @@ def test_e1_failure_keeps_l2_reading(tmp_path, monkeypatch):
     doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
     providers = {"L2": FakeProvider([BOQ_REPLY, BOQ_REPLY]), "E1": FakeProvider([], name="check")}
     result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
-    assert len(providers["L2"].requests) == 2 and _sheet_items(result) == {}         # 결정 없이 지금처럼 읽는다
+    assert len(providers["L2"].requests) == 2 and _sheet_items(result) == {}         # 준비 단계 고장은 결정 없이 지금처럼 읽는다
     assert not result["optionalDocFailed"]
+
+
+def test_e1_호출이_실패하면_시트를_보류하고_수량을_비교하지_않는다(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([BOQ_REPLY]), "E1": FakeProvider([TimeoutError("시간 초과")], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 1 and len(providers["L2"].requests) == 1   # 보류 시트는 L2가 읽지 않는다
+    assert _sheet_items(result)["boq:부하:sheet_kind"]["holdCode"] == "AI_NO_RESPONSE"
+    lines = [i for i in result["items"] if i["targetKey"].startswith("compare:boq:")]
+    assert lines and all(i["verdict"] == "NOT_COMPARABLE" and "부하" in i["original"]["reason"] for i in lines)
+
+
+PRICE_BELOW = ([["구분", "실명", "실면적", "건물선정 부하량", "형식", "수량", "규격"]]
+               + [["1층", f"{i}호", 30, 5000, "벽걸이", 1, "XQ100AB01"] for i in range(7)]
+               + [["구분", "규격", "수량", "금액"], ["실내기", "XQ100AB01", 2, 200000]])
+
+
+@pytest.mark.parametrize("rows, cells", [
+    (PRICE_BELOW, (("C1", "실면적"), ("D1", "건물선정 부하량"))),                                       # 뒤쪽 금액 내역표
+    ([["호실", "면적", "냉방부하", "장비 내역"], ["101호", 30, 5000], ["기기", "형식", "대수"], ["실내기", "XQ100AB01", 2]],
+     (("B1", "면적"), ("C1", "냉방부하"))),                                                            # 모델명 대신 형식
+    ([["호실", "면적", "냉방부하", "장비 내역"], ["101호", "30㎡", "5kW"], ["기기", "모델명", "수량"], ["실내기", "XQ100AB01", 2]],
+     (("B1", "면적"), ("C1", "냉방부하"))),                                                            # 단위가 붙은 부하 데이터
+])
+def test_부하_데이터_아래_장비표는_부하_근거만으로_빼지_않는다(tmp_path, rows, cells):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS[:2], "추가": rows})
+    reply = _sheet_reply("추가")
+    reply["sheets"][0]["evidence"] = [{"cell": c, "text": t} for c, t in cells]
+    providers = {"L2": FakeProvider([{**BOQ_REPLY, "rows": BOQ_REPLY["rows"][:1]}]), "E1": FakeProvider([reply], name="check")}
+    result = run_doc_compare(UNITS[:1], [doc], _ctx, providers, _budget())
+    assert len(providers["E1"].requests) == 1 and _sheet_items(result)["boq:추가:sheet_kind"]["holdCode"] == "AI_NO_EVIDENCE"
+    item, = [i for i in result["items"] if i["targetKey"] == "compare:boq:XQ100AB01"]
+    assert item["verdict"] == "NOT_COMPARABLE"                                              # 추가 2대를 빼고 일치로 보지 않는다
+
+
+def test_시트_보류와_장비_미확인_사유를_함께_남긴다(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([BOQ_REPLY]), "E1": FakeProvider([TimeoutError("시간 초과")], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget(), unknown_equipment=True)
+    keys = {i["targetKey"] for i in result["items"]}
+    assert {"doc-hold:boq-incomplete", "doc-hold:boq-equipment", "boq:부하:sheet_kind"} <= keys
+
+
+def test_내역_묶음_실패와_시트_보류_사유를_함께_남긴다(tmp_path):
+    doc = _workbook(tmp_path, {"내역": BOQ_ROWS, "부하": LOAD_SHEET})
+    providers = {"L2": FakeProvider([TimeoutError("시간 초과")]), "E1": FakeProvider([TimeoutError("시간 초과")], name="check")}
+    result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
+    held, = [i for i in result["items"] if i["targetKey"] == "doc-hold:boq-incomplete"]
+    assert "일부 묶음을 읽지 못해" in held["original"]["reason"] and "'부하' 보류" in held["original"]["reason"]
 
 
 def test_spent_budget_holds_e1_sheets(tmp_path):
@@ -555,6 +672,9 @@ def test_spent_budget_holds_e1_sheets(tmp_path):
     providers = {"L2": FakeProvider([]), "E1": FakeProvider([], name="check")}
     result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget(calls=0))
     assert providers["E1"].requests == [] and _sheet_items(result)["boq:부하:sheet_kind"]["holdCode"] == "AI_BUDGET"
+    held, = [i for i in result["items"] if i["targetKey"] == "doc-hold:boq-incomplete"]
+    assert held["holdCode"] == "AI_BUDGET" and "부하" in held["original"]["reason"]
+    assert held["sourceRefs"][0]["location"]["sheet"] == "부하"
 
 
 def test_held_sheets_stay_when_no_sheet_is_left_for_l2(tmp_path):
@@ -563,6 +683,8 @@ def test_held_sheets_stay_when_no_sheet_is_left_for_l2(tmp_path):
     result = run_doc_compare(UNITS, [doc], _ctx, providers, _budget())
     assert result["optionalDocFailed"] and providers["L2"].requests == []          # L2는 EMPTY
     assert _sheet_items(result)["boq:부하:sheet_kind"]["holdCode"] == "AI_UNREADABLE"
+    held, = [i for i in result["items"] if i["targetKey"] == "doc-hold:boq-incomplete"]
+    assert held["verdict"] == "NOT_COMPARABLE" and held["sourceRefs"][0]["location"]["sheet"] == "부하"
 
 
 def test_read_decision_adds_no_item(tmp_path):
@@ -582,7 +704,7 @@ def test_e1_plan_needs_l2_and_key(monkeypatch):
     assert jobs.ai_plan(True, "E1", sheet_kind.MODULE) is None                     # 키가 없으면 E1 호출 0번
     monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
     module, routing = jobs.ai_plan(True, "E1", sheet_kind.MODULE)
-    assert module is sheet_kind.MODULE and routing.limits("E1").max_tokens == 512
+    assert module is sheet_kind.MODULE and routing.limits("E1").max_tokens == 1024
 
     seen = {}
 

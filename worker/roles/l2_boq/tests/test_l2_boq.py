@@ -558,7 +558,15 @@ def test_known_load_shapes(tmp_path, rows):
 
 
 @pytest.mark.parametrize("rows", [
-    [["자재명", "모델명", "단위(대)", "수량", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", "대", 2, "101", 30, 5000]],   # 리뷰 반례
+    [["호실", "면적", "냉방부하", "장비 내역"], ["101호", 30, 5000], ["기기", "모델명", "수량"], ["실내기", "XQ100AB01", 2]],
+    [["호실", "면적", "부하", "실내기"], ["101호", 30, 5000, "벽걸이"], ["모델명", "수량"], ["XQ100AB01", 2]],
+])
+def test_부하_데이터_아래_장비표는_선정표가_아니다(tmp_path, rows):
+    assert _shape(tmp_path, rows)[0] == "AMBIGUOUS"
+    assert _prep(tmp_path, {"혼합": rows})[2]
+
+
+@pytest.mark.parametrize("rows", [
     [["구 분", "실 명", "실면적", "건물선정 부하량 (kcal/h)", None, None, None, "실 내 기", None, None, None, None, "실 외 기"],
      [None] * 7 + ["형식", "수량", "규 격", "냉방능력"], ["(R/N)", None, "(m²)"] + [None] * 6 + ["모 델 명"],
      ["1층", "강의실", 30, 5000, None, None, None, "벽걸이", 2, "XQ100AB01", 7.2]],                                 # 표본 B형 머리글
@@ -580,6 +588,21 @@ def test_sheet_that_may_hold_items_is_never_known_load(tmp_path, rows):
 
 def test_room_and_area_in_one_cell_is_a_load_signal(tmp_path):
     assert _shape(tmp_path, [["호실 면적", "냉방부하", "규격"], [30, 5000, "XQ100AB01"]])[0] == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("rows", [
+    [["호실", "면적", "냉방부하", "장비 선정"], [None, None, None, 1, 2], [None, None, None, "모델명", "대수"],
+     ["101호", 30, 5000, "XQ100AB01", 1]],                                                   # 선정 칸의 그룹 번호는 부하 데이터가 아니다
+    [["호실", "면적", "부하", "실내기"], ["모델명", "수량"], ["101호", 30, 5000, "XQ100AB01", 2],
+     ["호실", "면적", "부하", "실내기"], ["모델명", "수량"], ["102호", 30, 5000, "XQ100AB01", 1]],   # 층별로 되풀이한 머리글
+])
+def test_부하_데이터가_아닌_숫자_아래_선정_칸은_그대로_제외한다(tmp_path, rows):
+    assert _shape(tmp_path, rows)[0] == "LOAD_KNOWN"
+
+
+def test_자재명과_단위와_수량이_있으면_바로_읽는다(tmp_path):
+    rows = [["자재명", "모델명", "단위(대)", "수량", "호실", "면적", "냉방부하"], ["실내기", "XQ100AB01", "대", 2, "101", 30, 5000]]
+    assert _shape(tmp_path, rows)[0] == "PLAIN"
 
 
 @pytest.mark.parametrize("rows", [HEAD + BODY, MAY_HOLD_ITEMS[0], MAY_HOLD_ITEMS[1], [["면적당 부하"], ["101", 30]]])
