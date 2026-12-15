@@ -22,6 +22,10 @@ export function Badge({ s, text }: { s: string; text?: string }) {
   );
 }
 
+export function AnalysisIdLabel({ id }: { id: string }) {
+  return <p className="mut12" style={{ overflowWrap: 'anywhere' }}>분석 ID <span className="num">{id}</span></p>;
+}
+
 export function Info({ kind, children, style }: { kind?: 'warn' | 'err' | 'demo' | 'ok'; children: ReactNode; style?: CSSProperties }) {
   const ico = kind === 'warn' || kind === 'err' ? 'i-alert' : kind === 'ok' ? 'i-ok' : 'i-info';
   return (
