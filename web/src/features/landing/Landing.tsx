@@ -73,7 +73,7 @@ export function Landing({ section }: { section: string }) {
           <span className="cv-tag">개념 시각화 · 실제 현장 아님</span>
           <div className="wrap">
             <span className="pill"><i />LG AX SCHOOL · TEAM 03 &nbsp;LET'S LATS</span>
-            <h1><span className="ln"><span>도면에서 LATS까지,</span></span><span className="ln"><span>설계의 흐름을 연결하다.</span></span></h1>
+            <h1><span className="ln"><span>도면에서 LATS까지</span></span><span className="ln"><span>설계의 흐름을 연결하다.</span></span></h1>
             <p className="lead">CAD 도면의 장비와 냉매 배관 정보를 판독하고, 담당자의 검토를 거쳐 LATS 설계 초안으로 연결하는 공조 설계 지원 AI Agent.</p>
             <div className="cta">
               <a className="btn b-light" href="#projects">서비스 시작하기 <Icon name="i-arrow" /></a>
