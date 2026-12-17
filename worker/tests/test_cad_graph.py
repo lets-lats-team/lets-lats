@@ -391,9 +391,22 @@ def test_drawing_a_matches_expected():
     expected = json.loads(Path(os.environ["LATSER_TEST_EXPECTED"]).read_text(encoding="utf-8"))
     roles = json.loads(Path(os.environ["LATSER_TEST_ROLES"]).read_text(encoding="utf-8"))
     out = cg.build(read_dxf(Path(os.environ["LATSER_TEST_DXF"])), roles, {"floorHeightM": 4.0, "pipingMode": "NEW_ROUTE"})
-    ids = [s["graph"]["dvmSystemId"] for s in out["systems"]]
-    assert sorted(ids) == sorted(expected["systems_by_dvm_system_id"])
-    got = {s["graph"]["dvmSystemId"]: s for s in out["systems"]}
+    systems = out["systems"]
+    keys = [s["key"] for s in systems]
+    assert all(isinstance(key, str) and key.strip() for key in keys)
+    assert len(set(keys)) == len(keys)
+
+    # 도면에 번호가 없는 미연결 묶음도 배관 잇기 화면에 남아야 한다.
+    unnamed = [s["graph"] for s in systems if s["graph"]["dvmSystemId"] is None]
+    assert len(unnamed) == 28
+    for graph in unnamed:
+        assert graph["holdReason"] == "DISCONNECTED"
+        assert "root" not in graph and graph["segments"] == []
+
+    named = [s for s in systems if s["graph"]["dvmSystemId"] is not None]
+    got = {s["graph"]["dvmSystemId"]: s for s in named}
+    assert len(got) == len(named)
+    assert got.keys() == expected["systems_by_dvm_system_id"].keys()
     for sid, want in expected["systems_by_dvm_system_id"].items():
         graph = got[sid]["graph"]
         if "indoor" in want:
