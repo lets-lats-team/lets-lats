@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/adapter';
 import type { ExportJob } from '../../api/contracts';
-import { compareShdx, type ComparisonRow } from '../../lib/shdx';
+import type { compareShdx, ComparisonRow } from '../../lib/shdx';
+import { close } from '../../lib/shdxValues';
 import './shdx.css';
 
 const sources: Record<string, string> = {
@@ -10,6 +11,7 @@ const sources: Record<string, string> = {
 
 function verdict(value: ComparisonRow['drawing'], checked: ComparisonRow['checked']) {
   if (value == null || checked == null) return '확인 불가';
+  if (typeof value === 'number' && typeof checked === 'number') return close(value, checked) ? '일치' : '차이';
   return value === checked ? '일치' : '차이';
 }
 
@@ -18,17 +20,29 @@ function Value({ value, checked }: { value: ComparisonRow['drawing']; checked: C
   return <span className={status === '차이' ? 'shdx-diff' : undefined}>{status}</span>;
 }
 
-function Result({ rows, warnings }: ReturnType<typeof compareShdx>) {
+function Result({ rows, warnings, checks }: ReturnType<typeof compareShdx>) {
   const [all, setAll] = useState(false);
   const differences = rows.filter(r => verdict(r.drawing, r.checked) === '차이' || verdict(r.confirmed, r.checked) === '차이');
   const missing = rows.filter(r => r.drawing == null || r.checked == null).length;
   const visible = all || !differences.length ? rows : differences;
+  const attention = checks.filter(c => c.status === '확인 필요').map(c => c.label);
   return <>
     {warnings.length ? <aside className="shdx-warning">
       <b>실내기 전기 사양 확인</b>
-      <ul>{warnings.map(w => <li key={w}>{w}</li>)}</ul>
-      LATS에서 해당 실내기의 속성을 열고 값 변경 없이 확인을 누르세요. 시스템체크 후 SHDX를 다시 내보내 대조하세요. 이 과정에서 관경이 바뀔 수 있습니다.
-    </aside> : <p>개별 전력과 전류에 누락이나 0이 없습니다. 정격 일치 여부는 별도 확인이 필요합니다.</p>}
+      <ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+      값이 없거나 0이면 LATS에서 해당 실내기의 속성을 열고 값 변경 없이 확인을 누르세요. 정격과 다르면 모델과 전원을 확인하세요. 시스템체크 후 다시 내보내면 관경이 바뀔 수 있습니다.
+    </aside> : null}
+    <section className="shdx-checks" aria-label="카탈로그 기준 대조">
+      <b>카탈로그 기준 대조</b>
+      {attention.length > 0 && <p className="shdx-diff">확인 필요 항목은 {attention.join(', ')}입니다.</p>}
+      <p>관경은 액관/가스관 순서입니다. 분지관은 입구와 두 출구의 직접 접속 규격만 비교합니다. 현장 적합성과 추가 부속은 별도 확인이 필요합니다.</p>
+      <dl tabIndex={0}>{checks.map(({ label, value, status, detail }) => <div key={label}>
+        <dt>{label}</dt>
+        <dd><strong>{value}</strong> <span className={status === '확인 필요' || status === '미확인' ? 'shdx-diff' : undefined}>{status}</span>
+          {detail && <small>{detail}</small>}
+        </dd>
+      </div>)}</dl>
+    </section>
     <div role="status">총 {rows.length}항목 중 <b>차이 {differences.length}건</b> / 도면 대조 불가 {missing}건</div>
     {differences.length > 0 && differences.length < rows.length &&
       <button className="btn b-ghost sm" onClick={() => setAll(!all)}>{all ? '차이만 보기' : '전체 항목 보기'}</button>}
@@ -75,8 +89,9 @@ export function ShdxComparison({ job }: { job: ExportJob }) {
         setMessage('선택한 출력과 대조 기준이 다릅니다. 출력을 다시 여세요.');
         return;
       }
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      const [{ compareShdx }, buffer] = await Promise.all([import('../../lib/shdx'), file.arrayBuffer()]);
       if (signal.aborted) return;
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
       try {
         setResult(compareShdx(text, ref));
         setMessage('');
