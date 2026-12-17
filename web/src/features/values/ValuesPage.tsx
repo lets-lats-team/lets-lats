@@ -232,6 +232,18 @@ interface Pick { model: string; kw?: number | null }
 
 const modelKey = (kind?: string | null, name?: string | null) => kind + ':' + (name ?? '').replace(/[\s-]+/g, '').toUpperCase();
 
+function supplyDifferences(v: ValueItem, model?: CatalogModel) {
+  const req = v.requirements;
+  const differences: string[] = [];
+  if (req?.powerSupply && req.powerSupply !== model?.powerSupply) {
+    differences.push(`전원 요구 ${req.powerSupply} / 제품 ${model?.powerSupply || '미확인'}`);
+  }
+  if (req?.refrigerant && req.refrigerant !== model?.refrigerant) {
+    differences.push(`냉매 요구 ${req.refrigerant} / 제품 ${model?.refrigerant || '미확인'}`);
+  }
+  return differences;
+}
+
 function equipmentWarnings(v: ValueItem, model: CatalogModel, indoor: (CatalogModel | undefined)[]) {
   const req = v.requirements;
   const warnings: string[] = [];
@@ -242,8 +254,7 @@ function equipmentWarnings(v: ValueItem, model: CatalogModel, indoor: (CatalogMo
     warnings.push('냉방 용량 확인 필요');
   }
   if (req?.heatingKw && (model.heatingKw ?? 0) < req.heatingKw) warnings.push('난방 용량 확인 필요');
-  if (req?.powerSupply && req.powerSupply !== model.powerSupply) warnings.push('전원 확인 필요');
-  if (req?.refrigerant && req.refrigerant !== model.refrigerant) warnings.push('냉매 확인 필요');
+  warnings.push(...supplyDifferences(v, model));
   const way = /([124])\s*-?\s*(?:WAY|방향)/i;
   const required = v.typeText?.match(way)?.[1];
   if (required && ![model.name, model.typeName].some(t => t?.match(way)?.[1] === required)) {
@@ -280,11 +291,12 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
     const name = orig.model || v.requirements?.documentModel;
     if (!name) return;
     const key = modelKey(orig.elementKind, name);
+    const match = byModel.get(key);
+    if (supplyDifferences(v, match).length) return;
     const exact = v.modelCandidates.filter(c => c.reason === 'EXACT_MODEL' && modelKey(orig.elementKind, c.model) === key);
     if (exact.length === 1) return { model: exact[0].model, kw: exact[0].coolingKw };
     // 이전 분석은 문서 대조를 보류할 때 도면 지정 후보도 비웠다.
     if (orig.model && !v.modelCandidates.length && v.requirements?.documentNotes?.length && v.requirements.modelConflict == null) {
-      const match = byModel.get(key);
       if (!match || ['EEV KIT', '시스템 보일러'].includes(match.typeName?.trim().toUpperCase() ?? '')) return;
       if (orig.capacityKw && (!match.coolingKw || Math.abs(match.coolingKw - orig.capacityKw) > orig.capacityKw * 0.05)) return;
       return { model: match.model, kw: match.coolingKw };
@@ -313,9 +325,11 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
   };
   const sameUnits = (v: ValueItem) => {
     const src = v.original as Of<'EQUIPMENT'>;
-    return src.model && canGroup(v) && !v.requirements?.documentNotes?.length ? all.filter(x => {
+    const canCopy = (x: ValueItem) => canGroup(x) && !x.requirements?.documentNotes?.length
+      && !x.requirements?.ambiguous && !x.requirements?.powerSupply && !x.requirements?.refrigerant;
+    return src.model && canCopy(v) ? all.filter(x => {
       const unit = x.original as Of<'EQUIPMENT'>;
-      return canGroup(x) && !x.requirements?.documentNotes?.length && unit.elementKind === src.elementKind && unit.model === src.model;
+      return canCopy(x) && unit.elementKind === src.elementKind && unit.model === src.model;
     }) : [];
   };
   const pickSame = (v: ValueItem, model: string) => {
@@ -334,6 +348,17 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
       {items.map((v) => {
         const orig = v.original as Of<'EQUIPMENT'>;
         const chosen = choice(v)?.model;
+        const candidates = [...v.modelCandidates];
+        // 문서 대조가 보류돼 후보가 비어도 지정된 제품을 직접 검토할 수 있다.
+        for (const name of [orig.model, v.requirements?.documentModel]) {
+          if (!name) continue;
+          const key = modelKey(orig.elementKind, name);
+          const entry = byModel.get(key);
+          if (!entry || ['EEV KIT', '시스템 보일러'].includes(entry.typeName?.trim().toUpperCase() ?? '')) continue;
+          if (!candidates.some(c => modelKey(orig.elementKind, c.model) === key)) {
+            candidates.push({ model: entry.model, coolingKw: entry.coolingKw, reason: 'EXACT_MODEL' });
+          }
+        }
         const same = sameUnits(v).length;
         const model = selected(v);
         const indoor = orig.elementKind === 'OUTDOOR_UNIT' ? all.filter(x => x.systemKey === v.systemKey
@@ -348,20 +373,25 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
                 ? `도면 지정 모델 ${orig.model}` : v.requirements?.documentModel ? `문서 지정 모델 ${v.requirements.documentModel}` : '모델 미지정'}</span>
               {orig.capacityKw != null && <span className="mut12">요구 냉방 {orig.capacityKw} kW{v.requirements?.heatingKw ? ` / 난방 ${v.requirements.heatingKw} kW` : ''}</span>}
               {v.requirements?.ambiguous && <span>일람표 규격 확인 필요</span>}
+              {conflict(v) && <span>자료마다 지정 모델이 다릅니다. 사용할 모델을 직접 선택해 주세요.</span>}
               {v.requirements?.documentNotes?.map(note => <span key={note}>{note}</span>)}
               {warning && <span>{warning}</span>}
             </span>
             <State v={v} />
             <span className="vals-cands" role="group" aria-label={`${orig.tag ?? elementName(v.elementId)} 모델 후보`}>
-              {v.modelCandidates.map((c) => (
-                <button key={c.model} type="button" className="chip" aria-pressed={chosen === c.model} onClick={() => pick(v, c.model)}
+              {candidates.map((c) => (
+                <button key={c.model} type="button" className="chip" aria-pressed={chosen === c.model} onClick={() => pick(v, c.model, c.coolingKw)}
                   title={[c.name, c.coolingKw != null ? `${c.coolingKw} kW` : '', c.reason === 'SAME_CAPACITY' ? '같은 용량' : c.reason ?? ''].filter(Boolean).join(' · ')}>
-                  {c.reason === 'EXACT_MODEL' ? '지정 모델' : '추천 후보'} {c.model}
+                  {c.reason === 'EXACT_MODEL'
+                    ? (conflict(v) && orig.model && modelKey(orig.elementKind, orig.model) === modelKey(orig.elementKind, c.model)
+                      ? '도면 지정 모델' : conflict(v) ? '문서 지정 모델' : '지정 모델')
+                    : '추천 후보'} {c.model}
                   {(c.name || c.coolingKw != null) && <br />}
-                  <small>{c.name} {c.coolingKw != null ? `냉방 ${c.coolingKw} kW` : ''}{c.reason === 'NEXT_LARGER' ? ' (요구 용량 초과)' : ''}</small>
+                  <small>{c.name} {c.coolingKw != null ? `냉방 ${c.coolingKw} kW` : ''}{c.reason === 'NEXT_LARGER' ? ' (요구 용량 초과)' : ''}
+                    {byModel.get(modelKey(orig.elementKind, c.model))?.shdDraft && ' (SHD 초안)'}</small>
                 </button>
               ))}
-              {chosen && !v.modelCandidates.some((c) => c.model === chosen) && <span className="chip" aria-pressed="true">{chosen}</span>}
+              {chosen && !candidates.some((c) => c.model === chosen) && <span className="chip" aria-pressed="true">{chosen}</span>}
               <button type="button" className="btn b-ghost sm" onClick={() => setCatalogFor(v)}>전체 목록</button>
             </span>
             <span className="vals-act">

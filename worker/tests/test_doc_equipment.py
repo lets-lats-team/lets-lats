@@ -127,6 +127,7 @@ def test_conflict_and_foreign_model(monkeypatch):
     assert v["model"] == MODEL and not v["modelCandidates"]
     assert v["requirements"]["modelConflict"]
     assert foreign in str(v["requirements"]["documentNotes"])
+    assert v["requirements"]["documentModel"] == foreign
     v, _ = run_pdf(monkeypatch, [ROW.replace(MODEL, foreign)])
     assert v["requirements"]["documentModel"] == foreign and not v["modelCandidates"]
 

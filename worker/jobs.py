@@ -309,6 +309,14 @@ def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
                 req["modelConflict"] = bool(info.get("modelConflict"))
                 if req["modelConflict"]:
                     fit["candidates"] = []
+                    alternatives = list(info.get("conflictModels", {}).values())
+                    if not v["model"] and info.get("model"):
+                        alternatives.insert(0, info["model"])
+                    if len(alternatives) == 1:
+                        req["documentModel"] = alternatives[0]
+                    else:
+                        for name in alternatives:
+                            fit["candidates"].extend(model_match.candidates(v["elementKind"], None, None, model=name))
                 elif info.get("hold"):
                     fit["candidates"] = [c for c in fit["candidates"] if v["model"] and c["reason"] == "EXACT_MODEL"]
                 elif specified := info.get("model"):

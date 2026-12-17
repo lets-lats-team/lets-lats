@@ -31,7 +31,7 @@ test('규격 추천은 미확정이며 빈 모델명끼리 일괄 적용하지 �
           v.requirements = { ambiguous: false, documentModel: 'RNW072QT2S', documentNotes: ['내역서 3쪽 / 지정 모델 RNW072QT2S'] };
           v.modelCandidates[0].reason = 'EXACT_MODEL';
         } else if (indoorIndex === 3) {
-          v.requirements = { ambiguous: false, documentNotes: ['내역서 3쪽 / 모델 충돌 RNW072QT2S / MMU-UP0241H-K'] };
+          v.requirements = { ambiguous: false, modelConflict: true, documentModel: 'RNW052QT2S', documentNotes: ['내역서 3쪽 / 모델 충돌 RNW072QT2S / RNW052QT2S'] };
           v.original.model = 'RNW072QT2S';
           v.modelCandidates = [];
         }
@@ -70,8 +70,12 @@ test('규격 추천은 미확정이며 빈 모델명끼리 일괄 적용하지 �
   await expect(outdoor.locator('[aria-pressed="true"]')).toContainText('RPUW200X9E');
   const conflict = page.locator('.vals-eq').filter({ hasText: '모델 충돌' }).first();
   await expect(conflict.getByRole('button', { name: '확정', exact: true })).toBeDisabled();
-  await expect(conflict).toContainText('MMU-UP0241H-K');
+  await expect(conflict.getByRole('button', { name: /지정 모델 RNW052QT2S/, pressed: false })).toBeEnabled();
   await expect(conflict).not.toContainText('추천 후보');
+  await expect(conflict).toContainText('사용할 모델을 직접 선택');
+  await conflict.getByRole('button', { name: /지정 모델 RNW072QT2S/, pressed: false }).click();
+  await expect(conflict.getByRole('button', { name: '확정', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '고른 1개 확정' })).toBeEnabled();
   await row.getByRole('button', { name: '전체 목록' }).click();
   await page.getByRole('dialog').getByRole('button', { name: /RNW052QT2S/ }).click();
   await expect(row).toContainText('RNW052QT2S');
@@ -100,7 +104,7 @@ test.describe('이전 분석의 도면 지정값', () => {
         return route.fulfill({ json: { reviewVersion: 1 } });
       }
       if (path.endsWith('/catalog/models')) return route.fulfill({ json: [
-        { model, kind, coolingKw: 11, shdVerified: false },
+        { model, kind, coolingKw: 11, shdVerified: false, powerSupply: '1/2/220/60', refrigerant: 'R410A' },
         { model: 'OTHER', kind: 'OUTDOOR_UNIT', coolingKw: 11, shdVerified: false },
       ] });
       if (path.endsWith('/projects/p')) return route.fulfill({ json: {
@@ -110,25 +114,38 @@ test.describe('이전 분석의 도면 지정값', () => {
       if (path.endsWith('/analyses/a')) return route.fulfill({ json: {
         analysisId: 'a', projectId: 'p', state: 'REVIEW', reviewVersion: 0, compareVersion: 0,
         input: { drawingId: 'd', documentIds: ['b'] }, systems: [{ systemKey: 'S', indoorUnitCount: 2, segmentCount: 3 }],
-        reviewItems: [model, 'OTHER', model].map((name, i) => ({
+        reviewItems: [model, 'OTHER', model, model].map((name, i) => ({
           itemId: 'v' + i, elementId: 'idu-' + i, systemKey: 'S', status: 'PENDING', shdRequired: true,
           original: { valueType: 'EQUIPMENT', elementKind: kind, model: name, capacityKw: i === 2 ? 7 : 11 },
-          requirements: { ambiguous: false, documentNotes: ['내역서 E25 / 장비 규격과 수량 또는 지정 대상 확인 필요'] },
-          modelCandidates: [],
+          requirements: { ambiguous: false, documentNotes: ['내역서 E25 / 장비 규격과 수량 또는 지정 대상 확인 필요'],
+            ...(i === 3 ? { powerSupply: '3/4/380/60', refrigerant: 'R32' } : {}) },
+          modelCandidates: i === 3 ? [{ model, coolingKw: 11, reason: 'EXACT_MODEL' }] : [],
         })),
       } });
       return route.fulfill({ status: 404, json: {} });
     });
     await page.goto('/#values?p=p');
     const first = page.locator('.vals-eq').first();
-    await expect(first.locator('[aria-pressed="true"]')).toHaveText(model);
+    await expect(first.getByRole('button', { name: new RegExp(model), pressed: true })).toBeVisible();
     await expect(first).toContainText('LATSER에서 SHD 출력 보류');
     await expect(page.locator('.vals-eq').nth(1).getByRole('button', { name: '확정', exact: true })).toBeDisabled();
-    await expect(page.locator('.vals-eq').last().getByRole('button', { name: '확정', exact: true })).toBeDisabled();
+    const capacity = page.locator('.vals-eq').nth(2);
+    await expect(capacity.getByRole('button', { name: '확정', exact: true })).toBeDisabled();
+    await expect(capacity.getByRole('button', { name: new RegExp(model), pressed: false })).toBeEnabled();
+    const mismatch = page.locator('.vals-eq').last();
+    await expect(mismatch).toContainText('전원 요구 3/4/380/60 / 제품 1/2/220/60');
+    await expect(mismatch).toContainText('냉매 요구 R32 / 제품 R410A');
+    const confirm = mismatch.getByRole('button', { name: '확정', exact: true });
+    await expect(confirm).toBeDisabled();
     await expect(page.getByRole('button', { name: '고른 0개 확정' })).toBeDisabled();
+    await mismatch.getByRole('button', { name: new RegExp(model), pressed: false }).click();
+    await expect(confirm).toBeEnabled();
     expect(saved).toHaveLength(0);
     await first.getByRole('button', { name: '확정', exact: true }).click();
     await expect.poll(() => saved.length).toBe(1);
     expect(saved[0]).toMatchObject({ items: [{ itemId: 'v0', action: 'CONFIRM', value: { model, capacityKw: 11 } }] });
+    await confirm.click();
+    await expect.poll(() => saved.length).toBe(2);
+    expect(saved[1]).toMatchObject({ items: [{ itemId: 'v3', action: 'CONFIRM', value: { model, capacityKw: 11 } }] });
   });
 });
