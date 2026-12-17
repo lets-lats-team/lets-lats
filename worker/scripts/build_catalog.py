@@ -2,13 +2,14 @@
 
 사용: python worker/scripts/build_catalog.py <시리즈 폴더> <LATS_outdoor_units.json> <출력 경로>
         --verified-type-codes 147,150 [--domestic <LATS_products_MultiV.json>]
+실외기 목록 대신 LATS_MultiV.json이나 해당 폴더를 주면 실내기와 실외기를 함께 읽는다.
 원본 자료는 저장소에 넣지 않는다. 입력이 규칙에 어긋나면 파일을 쓰지 않고 한국어 메시지와 함께 1로 끝난다.
 
 규칙
 - 실내기는 시리즈 파일마다 같아야 하며 한 번만 넣는다(series 키 없음). 모델명이 "-"인 줄은 뺀다.
 - kind가 OUTDOOR_UNIT_FLEXIBLE_COMBINATION인 항목(비표준 조합)은 넣지 않는다.
 - 실외기에는 series, shdUnitId(LATS DB에서 모델명과 typeCode가 같은 행의 specs.ID), shdVerified를 더한다.
-- 모든 항목에 suggest(모델 후보 제안에 쓰는지)를 쓴다. 정리본 항목은 true, --domestic으로 더한 항목은 false다.
+- 정리본과 초안 출력 조건을 통과한 모델만 추천 후보로 쓴다.
   실내기에는 shdVerified도 쓴다. 정리본 실내기는 true, 더한 실내기는 false다.
 - --domestic을 주면 LATS DB 전체 추출본의 국내 민수 모델을 더한다. 범위는 visible 1, 60Hz(HZ 1), R410A(REFRIGERANT 2)다.
   실외기는 종류 이름에 한글이 있는 종류, 실내기는 location_codes에 1이 있는 행이다. 카탈로그에 이미 있는 이름은 건너뛴다.
@@ -235,6 +236,7 @@ def _add_shd_specs(model, rows, report):
             report.append(f"{where} (실외기 조합 불일치)")
             return
         model["shdDraft"] = True
+        model["suggest"] = True
     model["shdSpecs"] = values
 
 
@@ -363,6 +365,74 @@ def build(series_dir: Path, outdoor_json: dict, verified: set[int], domestic: di
     return {"latsVersion": LATS_VERSION, "models": entries}
 
 
+def _table_products(tables: dict) -> dict:
+    """전체 추출본의 종류 코드와 장비 행을 기존 제품 목록 형식으로 맞춘다."""
+    def rows(name):
+        table = tables.get("LATS_MULTIV_" + name)
+        data = table.get("rows") if isinstance(table, dict) else None
+        if not isinstance(data, list) or not data or any(not isinstance(r, dict) for r in data):
+            raise CatalogError(f"{name} 표에 장비 또는 코드 행이 없음")
+        for key in ("row_count", "mdb_count"):
+            if key in table and str(table[key]) != str(len(data)):
+                raise CatalogError(f"{name} 표의 행 수가 {key}와 다름")
+        return data
+
+    def field(row, key):
+        value = row.get(key, "")
+        if not isinstance(value, str):
+            raise CatalogError(f"{key} 값이 문자열이 아님")
+        return value.strip()
+
+    def number(row, key):
+        value = field(row, key)
+        if not value or (key == "HEATING_CAPACITY" and value.lower() == "nan"):
+            return None
+        if not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value) or not math.isfinite(float(value)):
+            raise CatalogError(f"{field(row, 'MODEL')}의 {key} 값이 올바르지 않음")
+        return int(value) if re.fullmatch(r"-?[0-9]+", value) else float(value)
+
+    codes = {}
+    for row in rows("CODE"):
+        group = field(row, "ID_NAME")
+        if group not in ("cODUType", "cIDUModelType"):
+            continue
+        key = group, number(row, "CODE")
+        if type(key[1]) is not int or key in codes:
+            raise CatalogError(f"{group} 종류 코드가 잘못되거나 중복됨")
+        codes[key] = row
+
+    products = []
+    for name, group, category in (("ODU", "cODUType", "outdoor_unit"), ("IDU", "cIDUModelType", "indoor_unit")):
+        for row in rows(name):
+            model, visible = field(row, "MODEL"), number(row, "VISIBLE")
+            code = number(row, "TYPE_" + name)
+            if name == "IDU" and visible == 0 and code is None:
+                continue
+            if not model or type(visible) is not int or type(code) is not int or (group, code) not in codes:
+                raise CatalogError(f"{name} 모델명, 표시 여부 또는 종류 코드가 잘못됨 ({model})")
+            t = codes[group, code]
+            location = field(row, "LOCATION")
+            if name == "IDU" and not re.fullmatch(r"/[0-9]+(?:/[0-9]+)*/?", location):
+                raise CatalogError(f"{model}의 지역 코드가 올바르지 않음")
+            specs = {k: number(row, k) for k in (
+                "HZ", "REFRIGERANT", "TYPE_RUNNING", "NUM_IDU", "MODEL_HP", "NOMINAL_CAPACITY",
+                "MIN_COMBI_POWERRATE", "MAX_COMBI_POWERRATE", "HEATING_CAPACITY", "RATED_POWER",
+                "FLA", "AIRFLOW_RATED_HIGH")}
+            if visible == 1 and any(type(specs[k]) is not int for k in ("HZ", "REFRIGERANT", "TYPE_RUNNING")):
+                raise CatalogError(f"{model}의 주파수, 냉매 또는 운전 코드가 잘못됨")
+            nominal = specs["NOMINAL_CAPACITY"]
+            # 추출 과정에서 소수 한 자리의 공칭 용량이 한 표현 단위만큼 달라질 수 있다.
+            if isinstance(nominal, float) and abs(nominal - round(nominal, 1)) <= math.ulp(nominal):
+                specs["NOMINAL_CAPACITY"] = round(nominal, 1)
+            specs.update(ID=field(row, "ID"), POWER_SUPPLY=field(row, "POWER_SUPPLY"))
+            products.append(dict(model=model, product_name=field(row, "DESCRIPTION"), category=category,
+                                 visible=visible, specs=specs, location_codes=[int(c) for c in location.split("/") if c],
+                                 type=dict(code=code, name=field(t, "CODE_NAME"), name_kor=field(t, "CODE_NAME_KOR"),
+                                           region=number(t, "REGION")),
+                                 parts={"modules": [s.strip() for s in field(row, "COMBINATION").split(",")]}))
+    return {"products": products}
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("series_dir", type=Path)
@@ -378,20 +448,38 @@ def main(argv: list[str] | None = None) -> int:
         print("카탈로그를 만들지 못함: --verified-type-codes는 숫자여야 함", file=sys.stderr)
         return 1
     try:
-        outdoor_json = json.loads(args.outdoor_json.read_text(encoding="utf-8"))
-        domestic = json.loads(args.domestic.read_text(encoding="utf-8")) if args.domestic is not None else None
+        source = args.outdoor_json
+        if source.is_dir():
+            source = source / "LATS_MultiV.json"
+        inputs = [source, *args.series_dir.glob("lats-1.9.14.0-models-*.json")]
+        if args.domestic:
+            inputs.append(args.domestic)
+        if args.output.exists() and any(args.output.samefile(p) for p in inputs):
+            raise CatalogError("원본과 출력 경로가 같음")
+        outdoor_json = json.loads(source.read_text(encoding="utf-8-sig"))
+        if not isinstance(outdoor_json, dict):
+            raise CatalogError("실외기 목록이 객체가 아님")
+        if "tables" in outdoor_json:
+            if args.domestic or "products" in outdoor_json or not isinstance(outdoor_json["tables"], dict):
+                raise CatalogError("전체 추출본은 제품 목록과 함께 사용할 수 없음")
+            domestic = _table_products(outdoor_json["tables"])
+            outdoor_json = {"products": [r for r in domestic["products"] if r["category"] == "outdoor_unit"]}
+        else:
+            domestic = json.loads(args.domestic.read_text(encoding="utf-8")) if args.domestic is not None else None
+            if isinstance(domestic, dict) and "tables" in domestic:
+                raise CatalogError("전체 추출본은 --domestic 대신 실외기 목록 자리에 지정해야 함")
         if args.domestic is not None and domestic is None:        # 파일 내용이 null이어도 옵션을 준 것이다
             raise CatalogError("국내 모델 파일(--domestic) 최상위가 객체가 아님(null)")
         report: list[str] = []
         catalog = build(args.series_dir, outdoor_json, verified, domestic, report)
-    except CatalogError as e:
+    except (CatalogError, OSError, ValueError) as e:
         print(f"카탈로그를 만들지 못함: {e}", file=sys.stderr)
         return 1
     args.output.write_text(json.dumps(catalog, ensure_ascii=False, indent=1), encoding="utf-8")
     for line in report:
         print(line)
     models = catalog["models"]
-    added = sum(not m["suggest"] for m in models)
+    added = sum(not m["suggest"] or m.get("shdDraft", False) for m in models)
     print(f"실외기 {sum(m['kind'] == 'OUTDOOR_UNIT' for m in models)}개, "
           f"실내기 {sum(m['kind'] == 'INDOOR_UNIT' for m in models)}개를 {args.output}에 씀 (새로 더한 항목 {added}개)")
     return 0

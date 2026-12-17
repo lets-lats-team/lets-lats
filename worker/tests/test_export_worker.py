@@ -342,10 +342,10 @@ def test_unverified_indoor_raises_shd_model_unsupported(tmp_path):
     assert "LATS에서 확인하지 않아" in str(exc.value)
 
 
-def test_real_catalog_blocks_every_non_suggest_model_but_keeps_existing_ones():
+def test_real_catalog_blocks_every_unverified_model_without_consent():
     raw = json.loads(export_catalog.CATALOG_PATH.read_text(encoding="utf-8"))
     cat = export_catalog.load_export_catalog()
-    added = [m for m in raw["models"] if not m["suggest"]]
+    added = [m for m in raw["models"] if not m["shdVerified"]]
     assert len(added) == 648
     for m in added:
         assert m["shdVerified"] is False, m["model"]

@@ -6,6 +6,7 @@ import logging
 import math
 import re
 from collections import Counter, defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 from .cad_text import ScheduleRow
@@ -278,11 +279,14 @@ def _series_scope(*texts: str | None) -> set[str]:
         scope |= {"GHP", "GHP HYBRID"}
     if "geo" in text or "지열" in text:
         scope |= {"SUPER IV GEO", "SUPER II GEO"}
-    return scope or {"MULTI V i (프리미엄)", "SUPER 5", "MULTI V S"}
+    return scope or {"MULTI V i (프리미엄)", "MULTI V i", "SUPER 5", "MULTI V S"}
 
 
 def _series_rank(m: dict) -> int:
-    return _SERIES_ORDER.index(m["series"]) if m.get("series") in _SERIES_ORDER else len(_SERIES_ORDER)
+    series = m.get("series")
+    if series == "MULTI V i":
+        return 0
+    return _SERIES_ORDER.index(series) if series in _SERIES_ORDER else len(_SERIES_ORDER)
 
 
 def _compatible(m: dict, row: ScheduleRow | None) -> bool:
@@ -343,7 +347,7 @@ def candidates(
             for m in outdoors:
                 reason = _capacity_reason(float(m["coolingKw"]), float(cooling_kw))
                 if reason is not None:
-                    ranked.append((0 if reason == "SAME_CAPACITY" else 1, _series_rank(m), float(m["coolingKw"]), m["typeCode"], m["model"], m, reason))
+                    ranked.append((0 if reason == "SAME_CAPACITY" else 1, (bool(m.get("shdDraft")), _series_rank(m)), float(m["coolingKw"]), m["typeCode"], m["model"], m, reason))
             ranked.sort(key=lambda x: x[:5])
             return [_candidate_dict(m, r) for _, _, _, _, _, m, r in ranked[:limit]]
         # kW가 없고 마력(HP)만 있을 때 카탈로그 hp로 고른다
@@ -357,7 +361,7 @@ def candidates(
                 continue
             reason = _capacity_reason(float(m_hp), float(target_hp))
             if reason is not None:
-                ranked.append((0 if reason == "SAME_CAPACITY" else 1, _series_rank(m), float(m_hp), m["typeCode"], m["model"], m, reason))
+                ranked.append((0 if reason == "SAME_CAPACITY" else 1, (bool(m.get("shdDraft")), _series_rank(m)), float(m_hp), m["typeCode"], m["model"], m, reason))
         ranked.sort(key=lambda x: x[:5])
         return [_candidate_dict(m, r) for _, _, _, _, _, m, r in ranked[:limit]]
 
@@ -374,7 +378,7 @@ def candidates(
                 continue
             reason = _capacity_reason(float(m["coolingKw"]), float(cooling_kw))
             if reason is not None:
-                nrank = _name_rank(m, type_text)
+                nrank = (bool(m.get("shdDraft")), _name_rank(m, type_text))
                 ranked.append((0 if reason == "SAME_CAPACITY" else 1, float(m["coolingKw"]), nrank, m["model"], m, reason))
         ranked.sort(key=lambda x: x[:4])
         return [_candidate_dict(m, r) for _, _, _, _, m, r in ranked[:limit]]
@@ -389,7 +393,7 @@ def candidates(
             reason = _capacity_reason(float(m["coolingKw"]), float(cooling_kw))
             if reason is None:
                 continue
-            nrank = _name_rank(m, None)
+            nrank = (bool(m.get("shdDraft")), _name_rank(m, None))
             key = (0 if reason == "SAME_CAPACITY" else 1, float(m["coolingKw"]), nrank, m["model"])
             if best is None or key < best[0]:
                 best = (key, m)
@@ -463,7 +467,15 @@ def for_unit(
             return {"capacityKw": None, "typeText": None, "candidates": []}
     eff_cap = sched_cap if sched_cap is not None else capacity_kw
 
-    cands = candidates(norm_kind or "", type_text, eff_cap, model=model, requirements=plan_row)
+    row = plan_row or (matched_rows[0] if matched_rows else None)
+    if row and len(matched_rows) > 1:
+        # 같은 모델의 일람표에서 전원과 냉매가 다른 행에 적힌 경우가 있다.
+        row = replace(row, cooling_kw=sched_cap, type_text=type_text,
+                      power_supply=next((r.power_supply for r in matched_rows if r.power_supply), None),
+                      refrigerant=next((r.refrigerant for r in matched_rows if r.refrigerant), None),
+                      heating_kw=next((r.heating_kw for r in matched_rows if r.heating_kw is not None), None),
+                      ambiguous=any(r.ambiguous for r in matched_rows))
+    cands = candidates(norm_kind or "", type_text, eff_cap, model=model, requirements=row)
     # 지정 모델의 용량 차이가 크면 일람표 규격을 남겨 담당자가 대조할 수 있게 한다.
     if eff_cap and cands and cands[0]["reason"] == "EXACT_MODEL" and abs(cands[0]["coolingKw"] - eff_cap) > 0.05 * eff_cap:
         cands = []
@@ -471,5 +483,5 @@ def for_unit(
         "capacityKw": eff_cap,
         "typeText": type_text,
         "candidates": cands,
-        "row": plan_row or (matched_rows[0] if matched_rows else None),
+        "row": row,
     }
