@@ -92,7 +92,7 @@ class L2BoqModule:
                 continue
             header = rows[:HEADER_ROWS]
             decision = decisions.get(sh.index)
-            # E1이 판단하지 않은 시트는 모양으로 정한다 (알려진 부하표 모양은 건너뜀,애매한 시트는 읽음)
+            # E1 결정이 없는 시트는 모양으로 정한다 (알려진 부하표 모양은 건너뜀,애매한 시트는 읽음). E1이 보류한 시트는 읽지 않는다
             if decision in ("SKIP", "HOLD") or decision is None and checks.sheet_shape(sh.rows, header) == "LOAD_KNOWN":
                 continue
             head_lines = [_line(r, sh.rows[r]) for r in header]
