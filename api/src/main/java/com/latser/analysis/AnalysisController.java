@@ -105,9 +105,6 @@ class AnalysisController {
             return replayed(existing.get(), requestHash);
         }
         List<UUID> documentIds = request.documentIds() == null ? List.of() : request.documentIds();
-        if (!analyses.drawingExists(projectId, request.drawingId()) || !analyses.documentsExist(projectId, documentIds)) {
-            throw new NotFoundException();
-        }
         // 저장 입력은 A04가 그대로 돌려주므로 계약의 필수 값을 기본값으로 채운다
         TopologyHints topologyHints = request.topologyHints() == null ? null : request.topologyHints().normalizedOrNull();
         AnalysisInput input = new AnalysisInput(request.drawingId(), documentIds,
@@ -115,7 +112,8 @@ class AnalysisController {
                 request.unit(), request.scale(),
                 request.pipingMode() == null ? PipingMode.NEW_ROUTE : request.pipingMode(),
                 request.floorCount(), request.floorHeightM(), request.layerRoles(), topologyHints);
-        analyses.insertIfAbsent(projectId, request.drawingId(), json.writeValueAsString(input), request.requestId(), requestHash);
+        analyses.insertIfAbsent(projectId, request.drawingId(), documentIds, json.writeValueAsString(input),
+                request.requestId(), requestHash);
         // 같은 requestId가 동시에 들어와 INSERT가 밀렸어도 해시를 다시 비교한다. 행이 없으면 그 사이 프로젝트가 지워졌다
         return replayed(analyses.findByRequest(projectId, request.requestId()).orElseThrow(NotFoundException::new), requestHash);
     }

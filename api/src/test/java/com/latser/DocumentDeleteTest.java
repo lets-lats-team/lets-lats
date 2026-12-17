@@ -1,8 +1,11 @@
 package com.latser;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -10,11 +13,15 @@ import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.anonymous;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,8 +32,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 
 import com.latser.auth.LoginUser;
 import com.latser.auth.Role;
@@ -48,6 +57,9 @@ class DocumentDeleteTest {
 
     @MockitoSpyBean
     ObjectStorage storage;
+
+    @MockitoSpyBean
+    JdbcClient client;
 
     UUID project;
     UUID drawing;
@@ -71,6 +83,63 @@ class DocumentDeleteTest {
 
         mvc.perform(delete(path(drawing))).andExpect(status().isNoContent());
         assertThat(documents()).isEmpty();
+    }
+
+    @Test
+    void analysisWaitsForOptionalDocumentDeletion() throws Exception {
+        var deleting = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var analysis = pool.submit(() -> {
+                assertThat(deleting.await(10, TimeUnit.SECONDS)).isTrue();
+                return startAnalysis();
+            });
+            doAnswer(call -> {
+                waitForBlockedRequest(deleting);
+                return null;
+            }).when(storage).deletePrefixes(anyCollection());
+
+            mvc.perform(delete(path(boq))).andExpect(status().isNoContent());
+            analysis.get(10, TimeUnit.SECONDS).andExpect(status().isNotFound());
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM analysis WHERE project_id = ?", Integer.class, project)).isZero();
+        }
+    }
+
+    @Test
+    void deletionWaitsForAnalysisAndKeepsItsDocument() throws Exception {
+        var registering = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var deletion = pool.submit(() -> {
+                assertThat(registering.await(10, TimeUnit.SECONDS)).isTrue();
+                return mvc.perform(delete(path(boq)));
+            });
+            // 문서 확인을 마친 뒤 분석 행의 외래 키 잠금이 생기기 전에 삭제를 요청한다.
+            doAnswer(call -> {
+                waitForBlockedRequest(registering);
+                return call.callRealMethod();
+            }).when(client).sql(startsWith("INSERT INTO analysis "));
+
+            startAnalysis().andExpect(status().isAccepted());
+            deletion.get(10, TimeUnit.SECONDS).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("DOCUMENT_IN_USE"));
+            assertThat(documents()).containsExactlyInAnyOrder(drawing, boq);
+            verify(storage, never()).deletePrefixes(any());
+        }
+    }
+
+    private ResultActions startAnalysis() throws Exception {
+        return mvc.perform(post("/api/projects/{id}/analyses", project).contentType("application/json")
+                .content("""
+                        {"drawingId":"%s","documentIds":["%s"],"requestId":"%s"}
+                        """.formatted(drawing, boq, UUID.randomUUID())));
+    }
+
+    // 상대 요청이 이 트랜잭션의 잠금을 기다리는 것을 확인한 뒤 커밋한다.
+    private void waitForBlockedRequest(CountDownLatch ready) {
+        int pid = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+        ready.countDown();
+        await().atMost(10, TimeUnit.SECONDS).until(() -> jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))
+                """, Boolean.class, pid));
     }
 
     @ParameterizedTest

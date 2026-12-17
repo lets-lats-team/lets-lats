@@ -42,7 +42,7 @@ class AnalysisRepository {
         this.jdbc = jdbc;
     }
 
-    boolean drawingExists(UUID projectId, UUID drawingId) {
+    private boolean drawingExists(UUID projectId, UUID drawingId) {
         return jdbc.sql("SELECT count(*) FROM document WHERE project_id = ? AND id = ? AND role = 'DRAWING'")
                 .params(projectId, drawingId).query(Long.class).single() > 0;
     }
@@ -59,7 +59,7 @@ class AnalysisRepository {
     }
 
     /** 선택 문서가 모두 이 프로젝트의 문서인지. input_json 안의 ID에는 FK가 없다 */
-    boolean documentsExist(UUID projectId, List<UUID> documentIds) {
+    private boolean documentsExist(UUID projectId, List<UUID> documentIds) {
         Set<UUID> ids = Set.copyOf(documentIds);
         if (ids.isEmpty()) {
             return true;
@@ -70,7 +70,15 @@ class AnalysisRepository {
     }
 
     /** 같은 requestId의 동시 요청은 UNIQUE 충돌이라 넣지 않는다. 호출한 쪽이 requestId로 다시 찾는다 */
-    void insertIfAbsent(UUID projectId, UUID drawingId, String inputJson, UUID requestId, String requestHash) {
+    @Transactional
+    void insertIfAbsent(UUID projectId, UUID drawingId, List<UUID> documentIds, String inputJson,
+                        UUID requestId, String requestHash) {
+        // 선택 문서에는 외래 키가 없어 문서 확인부터 분석 등록까지 같은 작업의 삭제를 막는다.
+        boolean exists = jdbc.sql("SELECT 1 FROM project WHERE id = ? FOR SHARE")
+                .param(projectId).query(Integer.class).optional().isPresent();
+        if (!exists || !drawingExists(projectId, drawingId) || !documentsExist(projectId, documentIds)) {
+            throw new NotFoundException();
+        }
         jdbc.sql("""
                 INSERT INTO analysis (id, project_id, drawing_id, input_json, request_id, request_hash, state)
                 VALUES (?, ?, ?, ?::jsonb, ?, ?, 'QUEUED')
