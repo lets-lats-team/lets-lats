@@ -696,6 +696,68 @@ def reach_answer(**roles):
 UNREACHED = "AI 후보는 냉매 배관이지만 이 레이어의 선은 실내기와 하나도 이어지지 않습니다"
 
 
+@pytest.mark.parametrize("name", [
+    "도시가스", "의료용 가스", "연료가스관", "LNG_RG", "LPG_RL", "REFRIGERANT-MEDICAL_GAS",
+    "gas", "GAS-PIPE", "가스관", "ＧＡＳ", "CITY_GASLINE_RG", "의료용 GASPIPE_RG",
+])
+def test_gas_pipe_is_held_even_when_it_reaches_equipment(name):
+    row = {"name": name, "entityCounts": {"LINE": 1}, "textSamples": []}
+    candidate = {"role": "REFRIGERANT_PIPE", "status": "SURE", "holdCode": None}
+    jobs.hold_gas_pipe(row, candidate)
+    assert (candidate["role"], candidate["status"]) == ("UNKNOWN", "HELD")
+    assert "가스" in candidate["reason"]
+
+
+@pytest.mark.parametrize("name", [
+    "RG", "RG-GAS", "냉매 가스관", "가스관_R410A", "REFRIGERANT GAS", "GASKET", "VEGAS", "의료용 GASKET",
+])
+def test_refrigerant_gas_and_unrelated_names_keep_their_role(name):
+    row = {"name": name, "entityCounts": {"LINE": 1}, "textSamples": []}
+    candidate = {"role": "REFRIGERANT_PIPE", "status": "SURE"}
+    jobs.hold_gas_pipe(row, candidate)
+    assert candidate == {"role": "REFRIGERANT_PIPE", "status": "SURE"}
+
+
+def test_gas_line_with_no_identified_role_needs_confirmation():
+    row = {"name": "GAS", "entityCounts": {"LINE": 1}, "textSamples": []}
+    candidate = {"role": "UNKNOWN", "status": "SURE"}
+    jobs.hold_gas_pipe(row, candidate)
+    assert candidate["role"] == "UNKNOWN" and candidate["status"] == "HELD"
+
+
+def test_gas_disagreement_keeps_the_other_choice():
+    row = {"name": "PIPE", "entityCounts": {"LINE": 1}, "textSamples": ["도시가스 배관"]}
+    candidate = {"role": "DRAIN_PIPE", "status": "HELD", "holdCode": "AI_DISAGREE",
+                 "disagreedRoles": ["REFRIGERANT_PIPE", "DRAIN_PIPE"]}
+    jobs.hold_gas_pipe(row, candidate)
+    assert candidate["disagreedRoles"] == ["DRAIN_PIPE"]
+    assert candidate["role"] == "DRAIN_PIPE" and candidate["status"] == "HELD"
+
+
+@pytest.mark.parametrize("equipment", [False, True])
+def test_gas_text_blocks_a_reached_pipe_candidate(tmp_path, fake_model, equipment):
+    path = reach_dxf(tmp_path, second_pipe_reaches=True)
+    doc = ezdxf.readfile(path)
+    if equipment:
+        for name in ("실내기_원본", "EHP-20HP"):
+            doc.blocks.new(name).add_circle((0, 0), 1)
+            doc.modelspace().add_blockref(name, (0, 0), dxfattribs={"layer": "PIPE_B"})
+        for i in range(8):
+            doc.modelspace().add_text(str(i), dxfattribs={"layer": "PIPE_B"})
+    doc.modelspace().add_text("도시가스", dxfattribs={"layer": "PIPE_B"})
+    if equipment:
+        doc.modelspace().add_text("3.0HP", dxfattribs={"layer": "PIPE_B"})
+        layer = by_name(layer_summary(doc, equipment=True))["PIPE_B"]
+        assert "도시가스" in layer["_original"]["textSamples"] and "도시가스" not in layer["textSamples"]
+    doc.saveas(path)
+    fake_model.responses = [reach_answer()]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(path))
+    assert db.candidates["PIPE_A"]["status"] == "SURE"
+    held = db.candidates["PIPE_B"]
+    assert (held["role"], held["status"]) == ("UNKNOWN", "HELD")
+
+
 def test_refrigerant_layer_not_reaching_indoor_unit_is_held(tmp_path, fake_model):
     fake_model.responses = [reach_answer()]
     db = FakeDb(analysis=AI_JOB)

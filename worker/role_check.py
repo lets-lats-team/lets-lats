@@ -5,12 +5,32 @@ import re
 from ezdxf.math import Matrix44
 
 from . import cad_geometry, cad_graph, cad_plan_links, cad_sheets, cad_terminals
+from .roles.contract import normalize_text
 from .roles.l1_layer.checks import LINE_TYPES
 from .roles.l1_layer.module import diagram_copies
 
 log = logging.getLogger(__name__)
 _BRANCH = re.compile("분지관|분기관|BRANCH|REFNET|JOINT", re.I)
 _EXCLUDED = re.compile("기존|철거|주석|상세|범례|기호|일람표|EXIST|DRAIN|ANNO|DEMO|LEGEND|TEXT|MARK|TABLE|SCHEDULE")
+_OTHER_GAS = re.compile(
+    r"(?:(?:도시|의료용?|연료용?|천연|액화석유|공업용?|산업용?)"
+    r"|(?<![A-Z])(?:CITY|MED(?:ICAL)?|FUEL|NATURAL|TOWN))[\s._-]*(?:가스(?!켓)|GAS(?:PIPE|LINE)?(?![A-Z]))"
+    r"|(?<![A-Z])(?:LNG|LPG)(?:PIPE|LINE)?(?![A-Z])"
+)
+_GAS = re.compile(r"가스(?!켓)|(?<![A-Z])GAS(?:PIPE|LINE)?(?![A-Z])")
+_REFRIGERANT = re.compile(r"냉매|(?<![A-Z])(?:REFRIGERANT|RG|RL|RHG|RLRG|RGRL|R-?(?:22|32|410A|407C|134A))(?![A-Z0-9])")
+
+
+def gas_pipe_warning(layer):
+    """가스관에 다른 용도가 명시돼 있으면 냉매 기호가 함께 있어도 추천을 보류한다."""
+    # 장비 용량을 예시에 넣을 때 빠진 글자에도 배관 용도가 적혀 있을 수 있다.
+    original = layer.get("_original", {}).get("textSamples", [])
+    labels = [normalize_text(text).upper() for text in (layer["name"], *layer.get("textSamples", []), *original)]
+    if any(_OTHER_GAS.search(text) for text in labels):
+        return "다른 용도의 가스 배관 표기가 있어 냉매배관 추천에서 제외했습니다. 도면에서 용도를 확인하세요."
+    if any(_GAS.search(text) for text in labels) and not any(_REFRIGERANT.search(text) for text in labels):
+        return "가스 배관 표기만으로는 냉매배관인지 알 수 없습니다. 도면의 범례와 장비 연결을 확인하세요."
+    return None
 
 
 def eligible(inp):
@@ -73,6 +93,8 @@ def _choices(doc, layers, roles, frames=()):
                 r"냉매|REFRIGERANT|DVM[_ -]?PIPE|(?<![A-Z])(?:RLRG|RGRL)(?![A-Z])", label):
             rank, role = (2 if label in ("RGRL", "RLRG") else 1), "REFRIGERANT_PIPE"
         else:
+            continue
+        if role == "REFRIGERANT_PIPE" and gas_pipe_warning(row):
             continue
         if role != old:
             yield rank, name, old, role
