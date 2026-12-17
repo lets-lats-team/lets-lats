@@ -65,8 +65,11 @@ test('규격 추천은 미확정이며 빈 모델명끼리 일괄 적용하지 �
   const specified = page.locator('.vals-eq').filter({ hasText: '문서 지정 모델' }).first();
   await expect(specified).toContainText('내역서 3쪽');
   await expect(specified).not.toContainText('추천 후보');
-  await expect(specified.getByRole('button', { name: '확정', exact: true })).toBeDisabled();
+  await expect(specified.getByRole('button', { name: '확정', exact: true })).toBeEnabled();
+  await expect(specified.locator('[aria-pressed="true"]')).toContainText('RNW072QT2S');
+  await expect(outdoor.locator('[aria-pressed="true"]')).toContainText('RPUW200X9E');
   const conflict = page.locator('.vals-eq').filter({ hasText: '모델 충돌' }).first();
+  await expect(conflict.getByRole('button', { name: '확정', exact: true })).toBeDisabled();
   await expect(conflict).toContainText('MMU-UP0241H-K');
   await expect(conflict).not.toContainText('추천 후보');
   await row.getByRole('button', { name: '전체 목록' }).click();
@@ -79,4 +82,53 @@ test('규격 추천은 미확정이며 빈 모델명끼리 일괄 적용하지 �
   await expect(row).toContainText('토출 방향 확인 필요');
   await page.reload();
   await expect(confirm).toBeDisabled();
+});
+
+test.describe('이전 분석의 도면 지정값', () => {
+  test.use({ baseURL: 'http://localhost:5175' });
+  test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 시험');
+
+  test('문서 수량 보류로 후보가 비어도 같은 종류의 지정값만 선택하고 직접 확정할 때 저장한다', async ({ page }) => {
+    const saved: unknown[] = [];
+    const model = 'RNW1101A2S';
+    const kind = 'INDOOR_UNIT';
+    await page.route(url => url.pathname.startsWith('/api/'), route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (request.method() === 'PATCH') {
+        saved.push(request.postDataJSON());
+        return route.fulfill({ json: { reviewVersion: 1 } });
+      }
+      if (path.endsWith('/catalog/models')) return route.fulfill({ json: [
+        { model, kind, coolingKw: 11, shdVerified: false },
+        { model: 'OTHER', kind: 'OUTDOOR_UNIT', coolingKw: 11, shdVerified: false },
+      ] });
+      if (path.endsWith('/projects/p')) return route.fulfill({ json: {
+        projectId: 'p', name: '지정값 검토', documents: [{ documentId: 'd', role: 'DRAWING', fileName: 'a.dxf' }],
+        analyses: [{ analysisId: 'a', drawingId: 'd', state: 'REVIEW', exports: [] }],
+      } });
+      if (path.endsWith('/analyses/a')) return route.fulfill({ json: {
+        analysisId: 'a', projectId: 'p', state: 'REVIEW', reviewVersion: 0, compareVersion: 0,
+        input: { drawingId: 'd', documentIds: ['b'] }, systems: [{ systemKey: 'S', indoorUnitCount: 2, segmentCount: 3 }],
+        reviewItems: [model, 'OTHER', model].map((name, i) => ({
+          itemId: 'v' + i, elementId: 'idu-' + i, systemKey: 'S', status: 'PENDING', shdRequired: true,
+          original: { valueType: 'EQUIPMENT', elementKind: kind, model: name, capacityKw: i === 2 ? 7 : 11 },
+          requirements: { ambiguous: false, documentNotes: ['내역서 E25 / 장비 규격과 수량 또는 지정 대상 확인 필요'] },
+          modelCandidates: [],
+        })),
+      } });
+      return route.fulfill({ status: 404, json: {} });
+    });
+    await page.goto('/#values?p=p');
+    const first = page.locator('.vals-eq').first();
+    await expect(first.locator('[aria-pressed="true"]')).toHaveText(model);
+    await expect(first).toContainText('LATSER에서 SHD 출력 보류');
+    await expect(page.locator('.vals-eq').nth(1).getByRole('button', { name: '확정', exact: true })).toBeDisabled();
+    await expect(page.locator('.vals-eq').last().getByRole('button', { name: '확정', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '고른 0개 확정' })).toBeDisabled();
+    expect(saved).toHaveLength(0);
+    await first.getByRole('button', { name: '확정', exact: true }).click();
+    await expect.poll(() => saved.length).toBe(1);
+    expect(saved[0]).toMatchObject({ items: [{ itemId: 'v0', action: 'CONFIRM', value: { model, capacityKw: 11 } }] });
+  });
 });
