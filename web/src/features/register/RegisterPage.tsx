@@ -13,7 +13,7 @@ import { go } from '../../lib/router';
 import { newRequestId } from '../../lib/util';
 import { acceptFor } from '../../api/uploadRules';
 import { DocumentUploadCard, Drop, FileRow, SavedRow, useDocumentUpload } from './DocumentUpload';
-import { AiConsent } from './AiConsent';
+import { AiNotice } from './AiNotice';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { useUi } from '../../store/uiStore';
 
@@ -24,7 +24,7 @@ export function RegisterPage() {
   const qc = useQueryClient();
   const { setDirty, dirty, notify } = useUi();
   const p = project.data;
-  const [form, setForm] = useState<Pick<Project, 'name' | 'siteKey' | 'revision' | 'floor' | 'scope' | 'unit' | 'aiEnabled'> | null>(null);
+  const [form, setForm] = useState<Pick<Project, 'name' | 'siteKey' | 'revision' | 'floor' | 'scope' | 'unit'> | null>(null);
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [err, setErr] = useState<unknown>(null);
@@ -34,7 +34,7 @@ export function RegisterPage() {
   useEffect(() => {
     if (p && formFor.current !== p.projectId) {
       formFor.current = p.projectId;
-      setForm({ name: p.name, siteKey: p.siteKey, revision: p.revision, floor: p.floor, scope: p.scope, unit: p.unit, aiEnabled: p.aiEnabled });
+      setForm({ name: p.name, siteKey: p.siteKey, revision: p.revision, floor: p.floor, scope: p.scope, unit: p.unit });
       uploader.clear();
       setDirty(false);
     }
@@ -177,8 +177,7 @@ export function RegisterPage() {
             </select>
             <small>근거가 없으면 길이 항목은 보류 상태로 유지됩니다.</small>
           </label>
-          <AiConsent checked={form.aiEnabled} onChange={(v) => set('aiEnabled', v)}
-            hint="기본은 꺼짐입니다. Mock 체험이라 저장하면 바꿀 수 있습니다(실제 서버는 작업을 만들 때만 정합니다). 다음 판독부터 반영됩니다." />
+          <AiNotice off={p?.aiEnabled === false} />
           <div className="row-end">{saveBar}</div>
         </div>
 
@@ -189,9 +188,9 @@ export function RegisterPage() {
               onFiles={(fs) => fs[0] && uploader.upload(fs[0], 'DRAWING', { revisionLabel: form.revision })} />
             <div className="files">
               {drawingRows.length
-                ? drawingRows.map((u) => <FileRow key={u.key} u={u} mock={mock} onRetry={() => uploader.retry(u.key, { revisionLabel: form.revision })} />)
+                ? drawingRows.map((u) => <FileRow key={u.key} u={u} mock={mock} onRemove={() => uploader.remove(u)} onRetry={() => uploader.retry(u.key, { revisionLabel: form.revision })} />)
                 : p?.drawing
-                  ? <SavedRow doc={p.drawing} mock={mock} />
+                  ? <SavedRow doc={p.drawing} mock={mock} onRemove={() => uploader.removeDocument(p.drawing!.documentId)} />
                   : <Info kind="warn" style={{ margin: 0 }}>설비 도면(DWG/DXF)을 추가해야 판독할 수 있습니다.</Info>}
             </div>
           </div>

@@ -102,6 +102,9 @@ export class RealApiAdapter implements ApiAdapter {
   registerDocument(projectId: string, body: RegisterDocumentBody) {
     return drawingApi.registerDocument(projectId, body);
   }
+  deleteDocument(projectId: string, documentId: string) {
+    return drawingApi.deleteDocument(projectId, documentId);
+  }
   startAnalysis(projectId: string, body: StartAnalysisBody) {
     return http<{ analysisId: string }>('POST', `/api/projects/${projectId}/analyses`, a03Body(body));
   }

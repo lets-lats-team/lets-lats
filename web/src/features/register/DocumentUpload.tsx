@@ -1,16 +1,18 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ApiError, type DocumentCreated, type DocumentMeta, type DocumentRole, type RegisterDocumentBody, type UploadRequestBody, type UploadTicket } from '../../api/contracts';
 import { acceptFor, ROLE_EXTENSIONS, ROLE_LABEL, uploadProblem } from '../../api/uploadRules';
 import { Badge } from '../../components/ui';
 import { LoaderGrid } from '../../components/Loading';
 import { Icon } from '../../components/Sprite';
+import { useUi } from '../../store/uiStore';
 import { fmtMB, newRequestId } from '../../lib/util';
 
-/** A02A → 서명 PUT → A02. Mock 어댑터, 실제 어댑터, drawingApi가 모두 이 모양이다(생성 타입) */
+/** A02A → 서명 PUT → A02, 지우기는 A02B. Mock 어댑터, 실제 어댑터, drawingApi가 모두 이 모양이다(생성 타입) */
 export interface UploadClient {
   requestUpload(projectId: string, body: UploadRequestBody): Promise<UploadTicket>;
   putFile(ticket: UploadTicket, file: File, onProgress?: (pct: number) => void, signal?: AbortSignal): Promise<void>;
   registerDocument(projectId: string, body: RegisterDocumentBody): Promise<DocumentCreated>;
+  deleteDocument(projectId: string, documentId: string): Promise<void>;
 }
 
 export interface UploadRow {
@@ -50,26 +52,45 @@ const transient = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.
  */
 export function useDocumentUpload(client: UploadClient, projectId: string | null, onUploaded?: () => void | Promise<void>) {
   const [rows, setRows] = useState<UploadRow[]>([]);
+  const [removing, setRemoving] = useState(0);
+  /** 올리는 중인 줄의 취소 신호 */
+  const aborts = useRef(new Map<string, AbortController>());
 
   const run = useCallback(async (row: UploadRow, extra?: Pick<RegisterDocumentBody, 'revisionLabel'>) => {
     const patch = (r: Partial<UploadRow>) => setRows((all) => all.map((x) => (x.key === row.key ? { ...x, ...r } : x)));
     if (!projectId) return;
+    const abort = new AbortController();
+    aborts.current.set(row.key, abort);
     let body = row.resend;
     try {
       if (!body) {
         const { file, role } = row;
         const ticket = await client.requestUpload(projectId, { fileName: file.name, fileSize: file.size, contentType: file.type || 'application/octet-stream', role });
-        await client.putFile(ticket, file, (pct) => patch({ pct: Math.min(pct, 99) }));
+        if (abort.signal.aborted) return;
+        await client.putFile(ticket, file, (pct) => patch({ pct: Math.min(pct, 99) }), abort.signal);
+        if (abort.signal.aborted) return;
         body = { objectKey: ticket.objectKey, fileName: file.name, role, requestId: newRequestId() };
         if (extra?.revisionLabel?.trim()) body.revisionLabel = extra.revisionLabel.trim();
       }
       const { documentId } = await client.registerDocument(projectId, body);
+      if (abort.signal.aborted) {
+        // 등록 요청이 나간 뒤 취소했다. 등록된 문서를 지우고, 못 지웠으면 목록에 다시 보인다
+        await client.deleteDocument(projectId, documentId).catch(() => undefined);
+        await onUploaded?.();
+        return;
+      }
       patch({ pct: 100, state: 'done', documentId, error: undefined, resend: undefined });
       await onUploaded?.();
     } catch (e) {
+      if (abort.signal.aborted) {
+        if (body) await onUploaded?.();
+        return;
+      }
       // A02 응답을 못 받은 경우(0 · 429 · 5xx)는 서버에 이미 등록됐을 수 있으니, 다시 올릴 때 같은 본문으로 A02만 보낸다.
       // 400 objectKey와 서명 PUT 실패는 A02A부터 새로 한다
       patch({ state: 'failed', ...describe(e), resend: body && transient(e) ? body : undefined });
+    } finally {
+      aborts.current.delete(row.key);
     }
   }, [client, projectId, onUploaded]);
 
@@ -88,9 +109,33 @@ export function useDocumentUpload(client: UploadClient, projectId: string | null
     void run(row, extra);
   }, [rows, run]);
 
+  /** A02B. 이미 지워진 문서(404)는 지운 것으로 본다. 목록을 다시 읽을 때까지 removing이라 지운 문서로 판독을 요청하지 않는다 */
+  const removeDocument = useCallback(async (documentId: string) => {
+    if (!projectId) return;
+    setRemoving((n) => n + 1);
+    try {
+      await client.deleteDocument(projectId, documentId).catch((e) => {
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      });
+      await onUploaded?.();
+      setRows((all) => all.filter((x) => x.documentId !== documentId));
+    } finally {
+      setRemoving((n) => n - 1);
+    }
+  }, [client, projectId, onUploaded]);
+
+  /** 올린 줄 하나 빼기: 올리는 중이면 멈추고, 실패한 줄은 치우고, 등록된 파일은 서버에서 지운다 */
+  const remove = useCallback(async (row: UploadRow) => {
+    if (row.state === 'done' && row.documentId) return removeDocument(row.documentId);
+    aborts.current.get(row.key)?.abort();
+    setRows((all) => all.filter((x) => x.key !== row.key));
+    // 등록 응답만 잃은 줄은 서버에 이미 있을 수 있어 목록을 다시 읽는다
+    if (row.resend) await onUploaded?.();
+  }, [removeDocument, onUploaded]);
+
   const busy = rows.some((x) => x.state === 'uploading');
   const clear = useCallback(() => setRows([]), []);
-  return { rows, upload, retry, busy, clear };
+  return { rows, upload, retry, remove, removeDocument, busy, removing: removing > 0, clear };
 }
 
 export type DocumentUploader = ReturnType<typeof useDocumentUpload>;
@@ -124,8 +169,8 @@ export function DocumentUploadCard({ uploader, existing, mock, revisionLabel, di
         accept={acceptFor(role)} multiple disabled={disabled} label={`${ROLE_LABEL[role]} 파일`}
         onFiles={(fs) => fs.forEach((f) => uploader.upload(f, role, { revisionLabel }))} />
       <div className="files">
-        {saved.map((d) => <SavedRow key={d.documentId} doc={d} mock={mock} />)}
-        {rows.map((u) => <FileRow key={u.key} u={u} mock={mock} onRetry={() => uploader.retry(u.key, { revisionLabel })} />)}
+        {saved.map((d) => <SavedRow key={d.documentId} doc={d} mock={mock} disabled={disabled} onRemove={() => uploader.removeDocument(d.documentId)} />)}
+        {rows.map((u) => <FileRow key={u.key} u={u} mock={mock} disabled={disabled} onRemove={() => uploader.remove(u)} onRetry={() => uploader.retry(u.key, { revisionLabel })} />)}
         {!saved.length && !rows.length && <div className="mut12" style={{ marginTop: 8 }}>아직 올린 문서가 없습니다.</div>}
       </div>
     </div>
@@ -152,16 +197,49 @@ export function Drop({ icon, title, hint, accept, multiple, disabled, label, onF
   );
 }
 
-export function SavedRow({ doc, mock }: { doc: DocumentMeta; mock?: boolean }) {
+const REMOVE_FAIL: Record<string, string> = {
+  DOCUMENT_IN_USE: '이미 판독에 쓴 파일이라 지울 수 없습니다. 도면을 바꾸려면 새 도면을 올려 주세요.',
+  STORAGE_DELETE_FAILED: '파일을 지우지 못했습니다. 잠시 뒤 다시 시도하세요.',
+};
+
+/** 파일 줄 끝의 X. 지우지 못하면 이유를 알리고 줄은 그대로 둔다 */
+export function RemoveFile({ name, label = '파일 지우기', disabled, onRemove }: {
+  name: string; label?: string; disabled?: boolean; onRemove: () => void | Promise<void>;
+}) {
+  const notify = useUi((s) => s.notify);
+  const [busy, setBusy] = useState(false);
+  async function run() {
+    setBusy(true);
+    try {
+      await onRemove();
+    } catch (e) {
+      notify(e instanceof ApiError ? REMOVE_FAIL[e.code] ?? e.message : '지우지 못했습니다. 다시 시도해 주세요.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <button type="button" className="file-x" aria-label={`${label}: ${name}`} title={label} disabled={disabled || busy} onClick={() => void run()}>
+      {busy ? <LoaderGrid /> : <Icon name="i-x" />}
+    </button>
+  );
+}
+
+export function SavedRow({ doc, mock, disabled, onRemove }: { doc: DocumentMeta; mock?: boolean; disabled?: boolean; onRemove?: () => void | Promise<void> }) {
   return (
     <div className="file">
       <span><b>{doc.fileName}</b> <span className="mut12">· {doc.sizeBytes ? fmtMB(doc.sizeBytes) + ' · ' : ''}{ROLE_LABEL[doc.role] ?? doc.role}</span></span>
-      <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>{mock ? '등록됨 · 서버 미전송(Mock)' : '등록됨'}</span>
+      <span className="row" style={{ gap: 6 }}>
+        <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>{mock ? '등록됨 · 서버 미전송(Mock)' : '등록됨'}</span>
+        {onRemove && <RemoveFile name={doc.fileName} disabled={disabled} onRemove={onRemove} />}
+      </span>
     </div>
   );
 }
 
-export function FileRow({ u, mock, onRetry }: { u: UploadRow; mock?: boolean; onRetry?: () => void }) {
+export function FileRow({ u, mock, disabled, onRetry, onRemove }: {
+  u: UploadRow; mock?: boolean; disabled?: boolean; onRetry?: () => void; onRemove?: () => void | Promise<void>;
+}) {
   const failed = u.state === 'failed';
   return (
     <div className="file">
@@ -176,6 +254,8 @@ export function FileRow({ u, mock, onRetry }: { u: UploadRow; mock?: boolean; on
         </> : u.state === 'uploading'
           ? <span className="row num mut12" style={{ gap: 6 }}><LoaderGrid />올리는 중 {u.pct}%</span>
           : <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>{mock ? '등록됨 · 서버 미전송(Mock)' : '등록됨'}</span>}
+        {onRemove && <RemoveFile name={u.file.name} label={u.state === 'uploading' ? '올리기 취소' : failed ? '목록에서 빼기' : '파일 지우기'}
+          disabled={disabled} onRemove={onRemove} />}
       </span>
       {!failed && <span className="pb"><i style={{ width: `${u.pct}%` }} /></span>}
     </div>

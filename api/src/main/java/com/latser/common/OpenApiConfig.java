@@ -159,7 +159,8 @@ public class OpenApiConfig {
     private static void setProblemInstances(String path, PathItem item) {
         String instance = path.replace("{projectId}", Examples.PROJECT_ID)
                 .replace("{analysisId}", Examples.ANALYSIS_ID)
-                .replace("{exportId}", Examples.EXPORT_ID);
+                .replace("{exportId}", Examples.EXPORT_ID)
+                .replace("{documentId}", Examples.DOCUMENT_ID);
         item.readOperations().forEach(op -> op.getResponses().values().forEach(r -> {
             MediaType media = r.getContent() == null ? null : r.getContent().get(PROBLEM_JSON);
             if (media == null || media.getExamples() == null) {

@@ -30,6 +30,8 @@ export interface ApiAdapter {
   putFile(ticket: UploadTicket, file: File, onProgress: (pct: number) => void, signal?: AbortSignal): Promise<void>;
   /** A02. 올리지 않은 파일은 400(objectKey), 같은 requestId에 다른 본문은 409 IDEMPOTENCY_CONFLICT. 목록은 A11로 다시 읽는다 */
   registerDocument(projectId: string, body: RegisterDocumentBody): Promise<DocumentCreated>;
+  /** A02B. 잘못 올린 파일 하나를 지운다. 이미 판독에 썼으면 409 DOCUMENT_IN_USE */
+  deleteDocument(projectId: string, documentId: string): Promise<void>;
   /** A03 */
   startAnalysis(projectId: string, body: StartAnalysisBody): Promise<{ analysisId: string }>;
   /** A04 */

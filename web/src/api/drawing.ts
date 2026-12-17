@@ -32,6 +32,10 @@ export const drawingApi = {
   registerDocument(projectId: string, body: Schema['CreateDocumentRequest']) {
     return http<Schema['DocumentCreated']>('POST', `/api/projects/${projectId}/documents`, body);
   },
+  /** A02B */
+  deleteDocument(projectId: string, documentId: string) {
+    return http<void>('DELETE', `/api/projects/${projectId}/documents/${documentId}`);
+  },
   startAnalysis(projectId: string, body: Schema['CreateAnalysisRequest']) {
     return http<Schema['AnalysisAccepted']>('POST', `/api/projects/${projectId}/analyses`, body);
   },

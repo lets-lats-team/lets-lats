@@ -15,6 +15,7 @@ import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -27,9 +28,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import static com.latser.common.ErrorCode.DOCUMENT_IN_USE;
 import static com.latser.common.ErrorCode.FORBIDDEN;
 import static com.latser.common.ErrorCode.IDEMPOTENCY_CONFLICT;
 import static com.latser.common.ErrorCode.NOT_FOUND;
+import static com.latser.common.ErrorCode.STORAGE_DELETE_FAILED;
 import static com.latser.common.ErrorCode.UNAUTHENTICATED;
 import static com.latser.common.ErrorCode.UNSUPPORTED_MEDIA_TYPE;
 import static com.latser.common.ErrorCode.VALIDATION_FAILED;
@@ -42,13 +45,15 @@ class DocumentController {
     private static final Pattern UPLOAD_NAME = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.[a-z0-9]+");
 
     private final DocumentRepository documents;
+    private final DocumentDeletion deletion;
     private final ObjectStorage storage;
     private final JsonMapper json;
     private final Access access;
 
-    DocumentController(DocumentRepository documents, ObjectStorage storage, JsonMapper json, Access access) {
+    DocumentController(DocumentRepository documents, DocumentDeletion deletion, ObjectStorage storage, JsonMapper json, Access access) {
         this.access = access;
         this.documents = documents;
+        this.deletion = deletion;
         this.storage = storage;
         this.json = json;
     }
@@ -113,6 +118,18 @@ class DocumentController {
             throw new InvalidRequestException("objectKey", "이미 다른 문서로 등록한 업로드 키입니다.");
         }
         return replayed(raced.get(), requestHash);
+    }
+
+    @Operation(summary = "A02B 문서 삭제", description = """
+            소유자만 지운다. 잘못 올린 도면이나 문서를 DB와 S3에서 함께 지운다.
+            분석에 쓴 도면과, 실패하지 않은 분석에 넣은 문서는 409다. 파일 삭제가 실패하면 503이고 문서는 그대로 남는다.""")
+    @DeleteMapping("/documents/{documentId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @ErrorResponses({UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, DOCUMENT_IN_USE, STORAGE_DELETE_FAILED})
+    void deleteDocument(@Parameter(example = Examples.PROJECT_ID) @PathVariable UUID projectId,
+                        @Parameter(example = Examples.DOCUMENT_ID) @PathVariable UUID documentId,
+                        @AuthenticationPrincipal LoginUser user) {
+        deletion.delete(projectId, documentId, user);
     }
 
     private void requireProjectStillExists(UUID projectId) {

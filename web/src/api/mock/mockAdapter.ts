@@ -107,7 +107,7 @@ function seedDb(): DB {
     const docId = `doc_${id}`;
     const anId = `an_${id}`;
     db.projects[id] = {
-      projectId: id, name, siteKey: site, revision: rev, floor, scope, unit: 'mm · 1:100', aiEnabled: false,
+      projectId: id, name, siteKey: site, revision: rev, floor, scope, unit: 'mm · 1:100', aiEnabled: true,
       drawing: { documentId: docId, fileName: drawing, sizeBytes: size, role: 'DRAWING', objectKey: `mock/${id}/${drawing}` },
       documents: [], latestAnalysisId: anId, state: 'REVIEW', stageLabel: '', updatedAt: iso(ago), isDemo: true,
     };
@@ -394,6 +394,22 @@ export class MockApiAdapter implements ApiAdapter {
     requests[body.requestId] = { body: sent, documentId: doc.documentId };
     save(db);
     return { documentId: doc.documentId };
+  }
+  /** A02B. 서버처럼 분석에 쓴 도면과, 실패하지 않은 분석에 넣은 문서는 409 */
+  async deleteDocument(projectId: string, documentId: string) {
+    await latency();
+    const db = load();
+    const p = db.projects[projectId];
+    const doc = p && [p.drawing, ...p.documents].find((d) => d?.documentId === documentId);
+    if (!doc) throw new ApiError(404, 'NOT_FOUND', '문서를 찾을 수 없습니다.');
+    const used = Object.values(db.analyses).some((a) => a.projectId === projectId
+      && ((a.drawingId ?? `doc_${projectId}`) === documentId || (a.documentIds?.includes(documentId) && materialize(a).state !== 'FAILED')));
+    if (used) throw new ApiError(409, 'DOCUMENT_IN_USE', '이미 판독에 쓴 파일이라 지울 수 없습니다.');
+    if (p.drawing?.documentId === documentId) p.drawing = null;
+    p.documents = p.documents.filter((d) => d.documentId !== documentId);
+    delete db.files[doc.objectKey];
+    p.updatedAt = new Date().toISOString();
+    save(db);
   }
   async startAnalysis(projectId: string, body: StartAnalysisBody) {
     await latency();

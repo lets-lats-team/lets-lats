@@ -136,3 +136,93 @@ test('Mock 작업 등록 화면: 문서마다 종류를 고르고, 다시 열어
   await expect(page.locator('.file', { hasText: '공고문.pdf' })).toContainText('공고문');
   await expect(page.locator('.file', { hasText: '설비 도면' })).toHaveCount(1);
 });
+
+/** 도면 등록 화면에서 작업을 만들고 도면까지 등록한다 */
+async function createProject(page: Page, name: string) {
+  await page.goto('/#projects');
+  await signupAndLogin(page);
+  await page.goto('/#register');
+  await page.getByLabel('작업명', { exact: true }).fill(name);
+  await page.getByLabel('설비 도면').setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await expect(page.getByRole('button', { name: '판독 시작' })).toBeVisible();
+}
+
+test('X로 고른 도면을 취소하고, 등록한 도면과 문서를 서버에서도 지운다', async ({ page }) => {
+  const deleted: string[] = [];
+  const analysed: { documentIds: string[] }[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'DELETE') deleted.push(r.url());
+    if (r.method() === 'POST' && /\/analyses$/.test(r.url())) analysed.push(r.postDataJSON());
+  });
+  await page.goto('/#projects');
+  await signupAndLogin(page);
+  await page.goto('/#register');
+  // 올리기 전: 선택만 풀리고 서버에는 요청하지 않는다
+  await page.getByLabel('작업명', { exact: true }).fill('파일 취소 시험');
+  const input = page.getByLabel('설비 도면');
+  await input.setInputFiles({ ...file('잘못.dxf'), buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '선택 취소: 잘못.dxf' }).click();
+  await expect(page.locator('.file')).toHaveCount(0);
+  await expect(input).toHaveValue('');
+  await expect(page.getByRole('button', { name: '작업 만들기' })).toBeDisabled();
+  expect(deleted).toHaveLength(0);
+
+  // 등록한 도면을 지우고 다른 도면을 올린다
+  await input.setInputFiles({ ...file('잘못.dxf'), buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await page.getByRole('button', { name: '파일 지우기: 잘못.dxf' }).click();
+  await expect(page.getByText('잘못.dxf')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '판독 시작' })).toHaveCount(0);
+  expect(deleted).toHaveLength(1);
+  await input.setInputFiles({ ...file('배관.dxf'), buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '도면 올리기' }).click();
+  await expect(page.getByRole('button', { name: '판독 시작' })).toBeVisible();
+
+  // 지운 문서는 판독에 들어가지 않는다
+  await page.getByLabel('내역서 파일').setInputFiles([file('맞는내역서.xlsx'), file('잘못내역서.pdf')]);
+  await expect(page.getByText('등록된 문서 2개를 함께 판독합니다.')).toBeVisible();
+  await page.getByRole('button', { name: '파일 지우기: 잘못내역서.pdf' }).click();
+  await expect(page.getByText('등록된 문서 1개를 함께 판독합니다.')).toBeVisible();
+  await expect(page.getByText('잘못내역서.pdf')).toHaveCount(0);
+  await page.getByRole('button', { name: '판독 시작' }).click();
+  await expect(page.getByRole('heading', { name: '레이어 목록' })).toBeVisible();
+  expect(analysed[0].documentIds).toHaveLength(1);
+
+  // 판독에 쓴 문서는 지우지 않고 이유를 알린다
+  await page.getByRole('button', { name: '파일 지우기: 맞는내역서.xlsx' }).click();
+  await expect(page.getByText('이미 판독에 쓴 파일이라 지울 수 없습니다.')).toBeVisible();
+  await expect(page.locator('.file', { hasText: '맞는내역서.xlsx' })).toContainText('등록됨');
+});
+
+test('올리는 중에 X를 누르면 멈추고 등록하지 않는다', async ({ page }) => {
+  await createProject(page, '올리기 취소 시험');
+  let registered = 0;
+  page.on('request', (r) => { if (r.method() === 'POST' && /\/documents$/.test(r.url())) registered += 1; });
+  await page.evaluate(() => sessionStorage.setItem('letslats-mock-hold-upload', '1'));
+  await page.getByLabel('내역서 파일').setInputFiles(file('취소.pdf'));
+  await page.getByRole('button', { name: '올리기 취소: 취소.pdf' }).click();
+  await expect(page.locator('.file', { hasText: '취소.pdf' })).toHaveCount(0);
+  await page.evaluate(() => sessionStorage.removeItem('letslats-mock-hold-upload'));
+  await expect(page.getByRole('button', { name: '판독 시작' })).toBeEnabled();
+  await page.waitForTimeout(500);
+  expect(registered).toBe(0);
+});
+
+test('Mock 작업 등록 화면: X로 문서를 지우면 다시 열어도 없다', async ({ page }) => {
+  await page.goto('/#projects');
+  await page.getByLabel('아이디').fill('123');
+  await page.getByLabel('비밀번호').fill('123456');
+  await page.getByRole('button', { name: '로그인하기' }).click();
+  await expect(page).toHaveURL(/#top$/);
+  await page.goto('/#register?p=p_a');
+  await page.getByLabel('내역서 파일').setInputFiles(file('공내역서.xlsx'));
+  const row = page.locator('.file', { hasText: '공내역서.xlsx' });
+  await expect(row).toContainText('등록됨');
+  await page.reload();
+  await row.getByRole('button', { name: '파일 지우기: 공내역서.xlsx' }).click();
+  await expect(row).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.file', { hasText: '설비 도면' })).toHaveCount(1);
+  await expect(row).toHaveCount(0);
+});

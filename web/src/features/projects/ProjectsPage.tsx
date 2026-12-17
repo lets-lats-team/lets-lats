@@ -41,7 +41,7 @@ export function ProjectsPage() {
   const last = useLastWork();
   const qc = useQueryClient();
   const sample = useMutation({
-    mutationFn: () => api.createProject({ name: '새 작업', aiEnabled: false }),
+    mutationFn: () => api.createProject({ name: '새 작업', aiEnabled: true }),
     onSuccess: (p) => {
       void qc.invalidateQueries({ queryKey: qk.projects });
       setProject(p.projectId);
