@@ -12,6 +12,7 @@ from ezdxf.math import Matrix44, Vec3
 
 from . import cad_geometry as geo
 from . import cad_connections
+from . import cad_equipment
 from . import cad_plan_links
 from . import cad_sheets
 from . import cad_terminals
@@ -630,6 +631,7 @@ class _Graph:
         first_riser = len(self.edges)
         self._risers()
         self.auto_risers = set(range(first_riser, len(self.edges)))
+        self.plan_risers = {}
 
     def outdoor_assemblies(self, tol):
         """실외기 두 접속부의 개별 관을 보존하고 합류구 출구를 공통 구간의 시작으로 삼는다."""
@@ -1362,6 +1364,10 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
         if indoors:
             indoor_layers.update(layers)
         s = _system(g, reader, seed, verts, edges, legend, marks, scale, floor_h, reuse)
+        if not s["reason"] and seed in g.plan_risers:
+            edge, number, floor, hp = g.plan_risers[seed]
+            if edge in g.auto_risers and edge in edges:
+                s["plan"] = (number, floor, hp)
         geometry = _geometry(g, verts, edges)
         s["graph"].update(geometry)
         if s["reason"]:
@@ -1441,6 +1447,11 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
             elif kind == "UNIT" and hardware and (g.adj.get(vertex) or equipment_data):
                 unknown = True
         result.update(comparisonUnits=units, unknownComparisonUnits=unknown)
+    if rows and g.plan_risers:
+        try:
+            cad_equipment.assign(reader, systems, rows, result)
+        except Exception:
+            log.warning("장비 기호와 일람표를 대조하지 못해 계통만 저장함", exc_info=True)
     return result
 
 

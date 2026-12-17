@@ -249,7 +249,7 @@ def suggest_from_docs(docs, ctx_factory, providers, budget, verifiers=None, *, c
 
 
 def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None, *, checkpoint=None,
-                    unknown_equipment=False) -> dict:
+                    unknown_equipment=False, verified=None) -> dict:
     """문서 대조 검토 항목과 문서 값을 구한다."""
     completed, failed = _run_docs(docs, {"BOQ": L2, **_RULE_MODULES}, ctx_factory, providers, budget, verifiers,
                                  checkpoint)
@@ -271,6 +271,8 @@ def run_doc_compare(units, docs, ctx_factory, providers, budget, verifiers=None,
         for result in results:
             if (value := _document_value(result)) is not None:
                 values.append(value)
+                if verified is not None and (accepted := doc_compare._value(result)):
+                    verified.append((role, accepted, value["sourceRef"], value["rawValue"]))
 
     failed_boq = [r for r in boqs if _task_failed(r)]
     boq_lines = doc_compare.compare_boq(units, boqs) if boq_read and not (failed_boq or unknown_equipment) else []

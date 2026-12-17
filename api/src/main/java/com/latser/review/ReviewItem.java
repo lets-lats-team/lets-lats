@@ -30,12 +30,24 @@ public record ReviewItem(
         List<SourceRef> sourceRefs,
         @Nullable Revision lastRevision,
         @Schema(description = "장비일람표에 적힌 형식. 장비 항목에만 있다", example = "4방향 천장카세트형") @Nullable String typeText,
+        @Nullable EquipmentRequirements requirements,
         @Schema(description = "LG 모델 후보. 장비 항목에만 있고 후보가 없으면 빈 목록이다. 고르는 것은 담당자다")
         @Nullable List<ModelCandidate> modelCandidates) {
 
     ReviewItem withSourceRefs(List<SourceRef> refs) {
         return new ReviewItem(itemId, systemKey, targetKey, elementId, kind, status, verdict, original, adopted, holdCode,
-                holdReason, shdRequired, refs, lastRevision, typeText, modelCandidates);
+                holdReason, shdRequired, refs, lastRevision, typeText, requirements, modelCandidates);
+    }
+
+    @Schema(description = "장비일람표의 요구 규격과 첨부 문서의 지정 근거")
+    public record EquipmentRequirements(
+            @Schema(example = "37.5") @Nullable Double heatingKw,
+            @Schema(example = "3/4/380/60") @Nullable String powerSupply,
+            @Schema(example = "R410A") @Nullable String refrigerant,
+            @Schema(description = "도면 원문과 별도로 확인한 문서 지정 모델", example = "RNW072QT2S") @Nullable String documentModel,
+            @Schema(description = "문서 출처와 장비 조건 및 확인 사유", example = "[\"내역서 3쪽 / 에너지 효율 1등급 충족 여부 확인 필요\"]")
+            @Nullable List<String> documentNotes,
+            @Schema(example = "false") boolean ambiguous) {
     }
 
     @Schema(name = "ModelCandidate", description = "도면 장비에 맞는 LG 모델 후보")

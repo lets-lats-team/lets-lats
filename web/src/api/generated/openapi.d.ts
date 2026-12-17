@@ -580,7 +580,28 @@ export interface components {
              * @example 7.2
              */
             coolingKw: number;
+            /**
+             * Format: double
+             * @description 난방 용량(kW)
+             * @example 39.2
+             */
+            heatingKw?: number | null;
             kind: components["schemas"]["ElementKind"];
+            /**
+             * Format: int32
+             * @example 20
+             */
+            maxIndoor?: number | null;
+            /**
+             * Format: double
+             * @example 1.3
+             */
+            maxRatio?: number | null;
+            /**
+             * Format: double
+             * @example 0.5
+             */
+            minRatio?: number | null;
             /** @example RNW072PA2S */
             model: string;
             /**
@@ -588,6 +609,13 @@ export interface components {
              * @example 인공지능 3.0 듀얼베인 카세트 - 일반
              */
             name: string;
+            /**
+             * @description 상과 선 수, 전압, 주파수
+             * @example 3/4/380/60
+             */
+            powerSupply?: string | null;
+            /** @example R410A */
+            refrigerant?: string | null;
             /**
              * @description LATS 제품 시리즈. 실외기만 있고 실내기는 시리즈가 없어 null이다
              * @example SUPER 5
@@ -598,6 +626,11 @@ export interface components {
              * @example true
              */
             shdVerified: boolean;
+            /**
+             * @description 카탈로그의 제품 형식
+             * @example 천장형 카세트 4Way 듀얼베인
+             */
+            typeName?: string | null;
         };
         CheckStep: {
             /** @example 경고 0건 */
@@ -912,6 +945,32 @@ export interface components {
          * @enum {string}
          */
         ElementKind: "PIPE_SEGMENT" | "OUTDOOR_UNIT" | "INDOOR_UNIT" | "BRANCH_FITTING" | "RISER";
+        /** @description 장비일람표의 요구 규격과 첨부 문서의 지정 근거 */
+        EquipmentRequirements: {
+            /** @example false */
+            ambiguous: boolean;
+            /**
+             * @description 도면 원문과 별도로 확인한 문서 지정 모델
+             * @example RNW072QT2S
+             */
+            documentModel?: string | null;
+            /**
+             * @description 문서 출처와 장비 조건 및 확인 사유
+             * @example [
+             *       "내역서 3쪽 / 에너지 효율 1등급 충족 여부 확인 필요"
+             *     ]
+             */
+            documentNotes?: string[] | null;
+            /**
+             * Format: double
+             * @example 37.5
+             */
+            heatingKw?: number | null;
+            /** @example 3/4/380/60 */
+            powerSupply?: string | null;
+            /** @example R410A */
+            refrigerant?: string | null;
+        };
         /** @description 장비 (SHD 필수) */
         EquipmentValue: {
             /**
@@ -1652,6 +1711,7 @@ export interface components {
             /** @description LG 모델 후보. 장비 항목에만 있고 후보가 없으면 빈 목록이다. 고르는 것은 담당자다 */
             modelCandidates?: components["schemas"]["ModelCandidate"][] | null;
             original: components["schemas"]["ReviewValue"];
+            requirements?: components["schemas"]["EquipmentRequirements"] | (null);
             /**
              * @description SHD에 꼭 들어가야 하는 값
              * @example true

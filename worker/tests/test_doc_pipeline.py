@@ -72,6 +72,22 @@ def _ctx(role):
     return WorkerContext(uuid4(), [], RoleLimits())
 
 
+def test_verified_rows_for_equipment_are_separate_from_drawing(tmp_path, boq):
+    from worker import doc_equipment
+
+    quote = "Outdoor unit must use XQ200AB01"
+    spec = _pdf_doc(tmp_path, "SPEC", quote)
+    reply = _spec_reply(_rule("outdoor_unit", "model", "=", "XQ200AB01", quote))
+    verified = []
+    run_doc_compare(UNITS, [boq, spec], _ctx, {"L2": FakeProvider([BOQ_REPLY]), "L3": FakeProvider([reply])},
+                    _budget(), verified=verified)
+    rows = doc_equipment._verified_rows(verified, [])
+    assert [r.model for r in rows] == ["XQ100AB01", "XQ200AB01", "XQ400AB01", "XQ200AB01"]
+    assert not any(r.uncertain for r in rows)
+    assert rows[0].ref["location"] == {"sheet": "내역", "cell": "D2"}
+    assert rows[-1].ref["location"]["page"] == 1
+
+
 def test_compare_returns_items_and_document_values(tmp_path, boq):
     models = "Outdoor unit XQ500AB01, XQ600AB01"
     capacity = "Outdoor unit capacity at least 25 kW"

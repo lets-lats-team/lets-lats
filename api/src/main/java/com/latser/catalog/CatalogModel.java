@@ -8,8 +8,15 @@ import io.swagger.v3.oas.annotations.media.Schema;
 public record CatalogModel(
         @Schema(example = "RNW072PA2S") String model,
         ElementKind kind,
+        @Schema(description = "카탈로그의 제품 형식", example = "천장형 카세트 4Way 듀얼베인") @Nullable String typeName,
         @Schema(description = "제품 이름. modelCandidates의 name과 같다", example = "인공지능 3.0 듀얼베인 카세트 - 일반") String name,
         @Schema(description = "냉방 용량(kW)", example = "7.2") double coolingKw,
+        @Schema(description = "난방 용량(kW)", example = "39.2") @Nullable Double heatingKw,
+        @Schema(description = "상과 선 수, 전압, 주파수", example = "3/4/380/60") @Nullable String powerSupply,
+        @Schema(example = "R410A") @Nullable String refrigerant,
+        @Schema(example = "20") @Nullable Integer maxIndoor,
+        @Schema(example = "0.5") @Nullable Double minRatio,
+        @Schema(example = "1.3") @Nullable Double maxRatio,
         @Schema(description = "LATS 제품 시리즈. 실외기만 있고 실내기는 시리즈가 없어 null이다", example = "SUPER 5") @Nullable String series,
         @Schema(description = "LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 이 모델이 든 SHD 출력은 SHD_MODEL_UNSUPPORTED로 막힌다", example = "true") boolean shdVerified) {
 }

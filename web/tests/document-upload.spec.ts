@@ -59,6 +59,25 @@ test('도면 등록 화면(A02A · A02 계약): 문서 종류별로 올리고, .
   expect(sent.length).toBe(before);
 });
 
+test('대조 범위는 입력 후 올린 문서와 판독 요청에만 보낸다', async ({ page }) => {
+  await page.goto('/#projects');
+  await signupAndLogin(page);
+  await page.goto('/#register');
+  await page.getByLabel('작업명', { exact: true }).fill('층 범위 시험');
+  await page.getByLabel('설비 도면').setInputFiles({ ...file('시험.dxf'), buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await page.getByLabel('대조 건물').fill('연구동');
+  await page.getByLabel('대조 층').fill('2층, 3층');
+  const scope = { building: '연구동', floors: ['2층', '3층'] };
+  const doc = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/documents'));
+  await page.getByLabel('내역서 파일').setInputFiles(file('내역서.pdf'));
+  expect((await doc).postDataJSON().scope).toEqual(scope);
+  await expect(page.locator('.file', { hasText: '내역서.pdf' })).toContainText('등록됨');
+  const analysis = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/analyses'));
+  await page.getByRole('button', { name: '판독 시작' }).click();
+  expect((await analysis).postDataJSON().scope).toEqual(scope);
+});
+
 test('파일이 올라가지 않으면 다시 올리기로 A02A부터 새로 받는다', async ({ page }) => {
   const uploads: string[] = [];
   const requestIds: string[] = [];
