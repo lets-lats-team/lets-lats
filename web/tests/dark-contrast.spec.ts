@@ -38,37 +38,6 @@ test('다크 모드에서 버튼이 바탕에 묻히지 않는다', async ({ pag
   }
 });
 
-/** 다크 모드에서도 켜진 스위치는 브랜드 색, 꺼진 스위치와 색이 달라야 한다. 작업을 만든 뒤 잠긴 스위치도 같다 */
-test('다크 모드에서 AI 동의 스위치를 켜면 브랜드 색으로 바뀐다', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await page.goto('/#projects');
-  await signupAndLogin(page);
-  await page.goto('/#register');
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  const consent = page.getByRole('switch', { name: 'AI 외부 전송 동의' });
-  const bg = () => consent.evaluate((el) => getComputedStyle(el).backgroundColor);
-  const brand = await page.evaluate(() => {
-    const probe = document.createElement('i'); probe.style.color = 'var(--brand)'; document.body.append(probe);
-    const c = getComputedStyle(probe).color; probe.remove(); return c;
-  });
-  await expect(consent).toHaveAttribute('aria-checked', 'false');
-  const off = await bg();
-  expect(off).not.toBe(brand);
-  await consent.click();
-  await expect(consent).toHaveAttribute('aria-checked', 'true');
-  await expect.poll(bg).toBe(brand);
-  await consent.click();
-  await expect.poll(bg).toBe(off);
-
-  await consent.click();
-  await page.getByLabel('작업명', { exact: true }).fill('다크 스위치 시험');
-  await page.getByLabel('설비 도면').setInputFiles({ name: '배관.dxf', mimeType: 'application/octet-stream', buffer: Buffer.from(dxf) });
-  await page.getByRole('button', { name: '작업 만들기' }).click();
-  await expect(consent).toBeDisabled();
-  await expect(consent).toHaveAttribute('aria-checked', 'true');
-  await expect.poll(bg).toBe(brand);
-});
-
 /** 다크 모드 표: 머리글과 마우스를 올린 줄의 글자가 바탕에 묻히지 않는다(4.5:1 이상) */
 test('다크 모드에서 표 머리글과 마우스를 올린 줄의 글자가 보인다', async ({ page }) => {
   test.skip(test.info().project.name === 'phone', '마우스를 올리는 시험이라 데스크톱에서만 본다');

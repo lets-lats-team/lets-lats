@@ -126,6 +126,19 @@ export const worker = setupWorker(
     }
     return HttpResponse.json<S['DocumentCreated']>({ documentId }, { status: 201 });
   }),
+  // A02B. 서버처럼 분석에 쓴 도면과, 실패하지 않은 분석에 넣은 문서는 409
+  http.delete('/api/projects/:project/documents/:id', async ({ params, request }) => {
+    const projectId = String(params.project);
+    const id = String(params.id);
+    if (!projects.has(projectId)) return problem(request);
+    if (!await ownsProject(projects, projectId)) return authProblem(403, 'FORBIDDEN');
+    if (documents.get(id) !== projectId) return problem(request);
+    if ([...analyses.values()].some((a) => a.drawingId === id || (a.documentIds.includes(id) && !a.failed)))
+      return codeProblem(request, 409, 'DOCUMENT_IN_USE', '이미 판독에 쓴 파일이라 지울 수 없습니다.');
+    documents.delete(id);
+    documentBodies.delete(id);
+    return new HttpResponse(null, { status: 204 });
+  }),
   http.post('/api/projects/:project/analyses', async ({ params, request }) => {
     const body = await request.json() as S['CreateAnalysisRequest'];
     if (documents.get(body.drawingId) !== params.project) return problem(request);

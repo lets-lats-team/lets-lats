@@ -5,12 +5,12 @@ import { drawingApi } from '../../api/drawing';
 import { uploadProblem } from '../../api/uploadRules';
 import { qk, useProject } from '../../hooks/queries';
 import { go, useRoute } from '../../lib/router';
-import { DocumentUploadCard, useDocumentUpload } from './DocumentUpload';
+import { DocumentUploadCard, RemoveFile, useDocumentUpload } from './DocumentUpload';
 import { AnalysisIdLabel, Badge, ErrorBox, Info } from '../../components/ui';
 import { BusyLabel, Loading, STAGE_LABEL } from '../../components/Loading';
 import { newRequestId } from '../../lib/util';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
-import { AiConsent } from './AiConsent';
+import { AiNotice } from './AiNotice';
 import { type LayerRole } from '../../api/contracts';
 import { candidateLabel } from '../../lib/layerRoles';
 
@@ -22,9 +22,9 @@ export function DrawingRegistration() {
   // 실제 API 모드에서 #register?p=…로 연 작업은 그 작업에 문서를 더 올린다
   const opened = api.mode === 'real' ? route.projectId : null;
   const [name, setName] = useState('');
-  /** A01 aiEnabled. 기본은 꺼짐이고 작업을 만든 뒤에는 바꾸는 API가 없다 */
-  const [aiEnabled, setAiEnabled] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  /** 파일을 빼면 올려서 입력 칸을 새로 그린다(브라우저가 그리는 파일 이름을 지우고 같은 파일을 다시 고를 수 있게) */
+  const [inputKey, setInputKey] = useState(0);
   const [projectId, setProjectId] = useState(opened ?? '');
   // 작업 상세(A11)의 문서 목록. Mock의 이 화면은 MSW 메모리 작업이라 A11이 없고, 올린 것만 보인다
   const project = useProject(api.mode === 'real' && projectId ? projectId : null);
@@ -89,6 +89,13 @@ export function DrawingRegistration() {
     }
   }
 
+  /** 도면 빼기. 아직 올리지 않았으면 선택만 풀고, 등록했으면 서버에서도 지운다(A02B) */
+  async function removeDrawing() {
+    if (documentId) await uploader.removeDocument(documentId);
+    chooseFile(null);
+    setInputKey((n) => n + 1);
+  }
+
   /** A01(작업이 없을 때) → A02A → 서명 PUT → A02. 판독은 아직 요청하지 않는다 */
   async function prepare(event: FormEvent) {
     event.preventDefault();
@@ -98,7 +105,7 @@ export function DrawingRegistration() {
       let project = projectId;
       if (!project) {
         setBusy('작업 만드는 중');
-        project = (await drawingApi.createProject({ name: name.trim(), aiEnabled })).projectId;
+        project = (await drawingApi.createProject({ name: name.trim(), aiEnabled: true })).projectId;
         setProjectId(project);
       }
       let key = objectKey;
@@ -126,7 +133,7 @@ export function DrawingRegistration() {
 
   /** A03. 그 시점에 등록을 마친 문서를 모두 documentIds에 넣는다 */
   async function analyze() {
-    if (busy || uploader.busy || !projectId || !documentId) return;
+    if (busy || uploader.busy || uploader.removing || !projectId || !documentId) return;
     setError(null);
     setBusy('판독 요청 중');
     try {
@@ -150,6 +157,7 @@ export function DrawingRegistration() {
   }
 
   const canStart = !analysisId || analysis.data?.state === 'FAILED';
+  const drawingName = file?.name ?? project.data?.drawing?.fileName ?? '도면';
   const previousAnalysisId = lastFailedAnalysisId || project.data?.latestAnalysisId;
   return (
     <section className="view">
@@ -160,20 +168,21 @@ export function DrawingRegistration() {
           <label className="f">작업명
             <input value={name} onChange={(e) => setName(e.target.value)} required disabled={!!busy || !!projectId} />
           </label>
-          {projectId
-            // 작업이 생긴 뒤에는 A11 값을 읽기 전용으로 보인다. Mock(MSW)에는 A11이 없어 보낸 값을 보인다
-            ? <AiConsent locked checked={api.mode === 'real' ? project.data?.aiEnabled ?? null : aiEnabled} />
-            : <AiConsent checked={aiEnabled} onChange={setAiEnabled} disabled={!!busy} />}
+          <AiNotice off={project.data?.aiEnabled === false} />
           <label className="f">설비 도면 (DWG 또는 DXF · 50 MB 이하)
-            <input type="file" accept=".dwg,.dxf" disabled={!!busy || !canStart}
+            <input key={inputKey} type="file" accept=".dwg,.dxf" disabled={!!busy || uploader.removing || !canStart}
               onChange={(e) => chooseFile(e.target.files?.[0] ?? null)} />
           </label>
-          {documentId
-            ? <div className="file" role="status">
-              <span><b>{file?.name ?? project.data?.drawing?.fileName ?? '도면'}</b> <span className="mut12">· 설비 도면</span></span>
-              <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>등록됨</span>
-            </div>
-            : <button className="btn b-pri sm" disabled={!name.trim() || !file || !!busy}>
+          {(documentId || file) && <div className="file">
+            <span role="status"><b>{drawingName}</b> <span className="mut12">· 설비 도면</span></span>
+            <span className="row" style={{ gap: 6 }}>
+              {documentId
+                ? <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>등록됨</span>
+                : <span className="mut12">올리기 전</span>}
+              {canStart && <RemoveFile name={drawingName} label={documentId ? '파일 지우기' : '선택 취소'} disabled={!!busy} onRemove={removeDrawing} />}
+            </span>
+          </div>}
+          {!documentId && <button className="btn b-pri sm" disabled={!name.trim() || !file || !!busy}>
               {busy ? <BusyLabel>처리 중</BusyLabel> : projectId ? '도면 올리기' : '작업 만들기'}
             </button>}
         </form>
@@ -188,7 +197,7 @@ export function DrawingRegistration() {
             : <span className="mut12" role="status">{documentIds.length
               ? `등록된 문서 ${documentIds.length}개를 함께 판독합니다.`
               : '문서 없이 도면만 판독합니다. 문서는 선택입니다.'}</span>}
-          <button className="btn b-pri sm" type="button" onClick={() => void analyze()} disabled={!!busy || uploader.busy}>
+          <button className="btn b-pri sm" type="button" onClick={() => void analyze()} disabled={!!busy || uploader.busy || uploader.removing}>
             {busy ? <BusyLabel>처리 중</BusyLabel> : analysis.data?.state === 'FAILED' ? '판독 다시 요청' : '판독 시작'}
           </button>
         </div>}

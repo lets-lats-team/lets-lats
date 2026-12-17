@@ -20,6 +20,7 @@ public enum ErrorCode {
     ANALYSIS_NOT_READY(HttpStatus.CONFLICT, "분석이 아직 검토 단계가 아닙니다."),
     EXPORT_NOT_CHECKABLE(HttpStatus.CONFLICT, "SHD 출력이 아니거나 아직 준비되지 않았습니다."),
     PROJECT_BUSY(HttpStatus.CONFLICT, "분석이나 출력이 진행 중입니다. 끝난 뒤 다시 지우세요."),
+    DOCUMENT_IN_USE(HttpStatus.CONFLICT, "이미 판독에 쓴 파일이라 지울 수 없습니다."),
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "이 문서 역할에서 받지 않는 파일 형식입니다."),
     UNSUPPORTED_CONTENT_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "요청 본문은 application/json이어야 합니다."),
     SHD_REQUIRED_UNCONFIRMED(HttpStatus.UNPROCESSABLE_CONTENT, "SHD에 필요한 항목 가운데 확정하지 않은 항목이 있습니다."),

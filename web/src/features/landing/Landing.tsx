@@ -135,7 +135,7 @@ export function Landing({ section }: { section: string }) {
           <div className="wrap">
             <div className="rv"><p className="k" style={{ color: '#ff8ab0' }}>주요 기능</p><h2>판독은 Agent가, 확정은 담당자가.</h2><p className="lede">다섯 단계 모두 워크벤치의 실제 화면으로 이어집니다.</p></div>
             <div className="track" id="track" ref={track}>
-              <a href="#register" data-n="01"><b>도면 등록</b><span>DWG/DXF 1개와 선택 문서. AI 외부 전송은 기본 OFF.</span><u>작업 등록 →</u></a>
+              <a href="#register" data-n="01"><b>도면 등록</b><span>DWG/DXF 1개와 선택 문서. AI로 보내는 내용은 등록할 때 안내.</span><u>작업 등록 →</u></a>
               <a href="#register" data-n="02"><b>첫 분석</b><span>레이어 목록 확인. 계통 분석 완료가 아닌 역할 지정 대기.</span><u>판독 진행 →</u></a>
               <a href="#layers" data-n="03"><b>역할 지정 · 계통 분석</b><span>냉매 배관·분기·라벨 레이어 지정 후 새 분석.</span><u>레이어 역할 →</u></a>
               <a href="#review" data-n="04"><b>원본 근거 검토</b><span>구간을 눌러 원본 위치와 대조하고 수정·확정·보류.</span><u>계통·도면 →</u></a>

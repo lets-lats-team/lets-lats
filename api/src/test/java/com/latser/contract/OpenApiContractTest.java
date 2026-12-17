@@ -92,6 +92,7 @@ class OpenApiContractTest {
                 Map.entry("DELETE /api/projects/{projectId}", Set.of("204", "401", "403", "404", "409", "503")),
                 Map.entry("POST /api/projects/{projectId}/uploads", Set.of("200", "400", "401", "403", "404", "415")),
                 Map.entry("POST /api/projects/{projectId}/documents", Set.of("201", "400", "401", "403", "404", "409", "415")),
+                Map.entry("DELETE /api/projects/{projectId}/documents/{documentId}", Set.of("204", "401", "403", "404", "409", "503")),
                 Map.entry("POST /api/projects/{projectId}/analyses", Set.of("202", "400", "401", "403", "404", "409", "415")),
                 Map.entry("GET /api/analyses/{analysisId}", Set.of("200", "400", "401", "403", "404")),
                 Map.entry("GET /api/analyses/{analysisId}/topology", Set.of("200", "401", "403", "404", "409")),
@@ -146,6 +147,8 @@ class OpenApiContractTest {
                         "NOT_FOUND", "UNSUPPORTED_MEDIA_TYPE", body, csrf)),
                 Map.entry("POST /api/projects/{projectId}/documents", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
                         "NOT_FOUND", "IDEMPOTENCY_CONFLICT", "UNSUPPORTED_MEDIA_TYPE", body, csrf)),
+                Map.entry("DELETE /api/projects/{projectId}/documents/{documentId}", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND",
+                        "DOCUMENT_IN_USE", "STORAGE_DELETE_FAILED", csrf)),
                 Map.entry("POST /api/projects/{projectId}/analyses", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
                         "NOT_FOUND", "IDEMPOTENCY_CONFLICT", body, csrf)),
                 Map.entry("GET /api/analyses/{analysisId}", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
@@ -188,7 +191,7 @@ class OpenApiContractTest {
                 Map.entry("SHD_REQUIRED_UNCONFIRMED", "422"), Map.entry("SHD_MODEL_UNSUPPORTED", "422"),
                 Map.entry("LOGIN_FAILED", "401"), Map.entry("SIGNUP_CODE_INVALID", "403"),
                 Map.entry("CSRF_TOKEN_INVALID", "403"), Map.entry("LOGIN_ID_TAKEN", "409"),
-                Map.entry("PROJECT_BUSY", "409"), Map.entry("STORAGE_DELETE_FAILED", "503"));
+                Map.entry("PROJECT_BUSY", "409"), Map.entry("DOCUMENT_IN_USE", "409"), Map.entry("STORAGE_DELETE_FAILED", "503"));
         Map<String, Set<String>> expectedPairs = new TreeMap<>();
         expected.forEach((op, codes) -> expectedPairs.put(op, codes.stream()
                 .map(c -> statusOf.get(c) + " " + c).collect(java.util.stream.Collectors.toCollection(TreeSet::new))));
@@ -197,7 +200,8 @@ class OpenApiContractTest {
         doc.path("paths").properties().forEach(path -> path.getValue().properties().forEach(op -> {
             String where = op.getKey().toUpperCase() + " " + path.getKey();
             String instance = path.getKey().replace("{projectId}", Examples.PROJECT_ID)
-                    .replace("{analysisId}", Examples.ANALYSIS_ID).replace("{exportId}", Examples.EXPORT_ID);
+                    .replace("{analysisId}", Examples.ANALYSIS_ID).replace("{exportId}", Examples.EXPORT_ID)
+                    .replace("{documentId}", Examples.DOCUMENT_ID);
             Set<String> codes = new TreeSet<>();
             op.getValue().path("responses").properties().forEach(r -> r.getValue().path("content")
                     .path("application/problem+json").path("examples").properties().forEach(ex -> {
