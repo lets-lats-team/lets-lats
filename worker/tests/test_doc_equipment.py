@@ -22,7 +22,7 @@ def test_pdf_download_without_ai_route(tmp_path):
     assert not out["optionalDocFailed"]
 
 
-def run_pdf(monkeypatch, lines, *, model=None, scope=SCOPE, image_pages=(), count=1, unknown=False, plan=True):
+def run_pdf(monkeypatch, lines, *, model=None, scope=SCOPE, image_pages=(), count=1, unknown=False, plan=True, form='4WAY'):
     from worker import doc_equipment
     value = SpecText("PDF", [Line(line, i + 1) for i, line in enumerate(lines)], len(lines), list(image_pages))
     monkeypatch.setattr(doc_equipment, "read_spec", lambda *args: value)
@@ -30,7 +30,7 @@ def run_pdf(monkeypatch, lines, *, model=None, scope=SCOPE, image_pages=(), coun
     doc = {"documentId": uuid4(), "role": "BOQ", "fileName": "a.pdf", "path": "a.pdf", "scope": scope}
     result = {"items": [], "documentValues": [], "optionalDocFailed": False}
     kind = "INDOOR_UNIT"
-    row = ScheduleRow(kind, "2.5HP EHP", model, "4WAY", 7.1, count, 8)
+    row = ScheduleRow(kind, "2.5HP EHP", model, form, 7.1, count, 8)
     items, units = [], []
     for i in range(count):
         loc = {"handle": str(i)}
@@ -43,6 +43,19 @@ def run_pdf(monkeypatch, lines, *, model=None, scope=SCOPE, image_pages=(), coun
     analysis_docs.compare_documents(job, [], graph, [doc], {}, None, lambda: None, False, result)
     jobs.fit_models(job, graph, None)
     return items[0]["original"], result
+
+
+def test_drawing_survives_scope_hold(monkeypatch):
+    v, _ = run_pdf(monkeypatch, [ROW], model=MODEL, scope={})
+    assert v["requirements"]["documentNotes"] and not v["requirements"].get("documentModel")
+    assert [c["reason"] for c in v["modelCandidates"]] == ["EXACT_MODEL"]
+
+
+def test_catalog_way_only_fills_missing_drawing_direction(monkeypatch):
+    model = "RNW1101A2S"
+    for form in ("듀얼베인 카세트", "1WAY"):
+        v, _ = run_pdf(monkeypatch, [ROW.replace(MODEL, model)], model=model, form=form)
+        assert bool(v["requirements"].get("documentModel")) == (form != "1WAY")
 
 
 def test_designated_model_keeps_drawing_blank(monkeypatch):
@@ -72,6 +85,7 @@ def test_conflict_and_foreign_model(monkeypatch):
     foreign = "MMU-UP0241H-K"
     v, _ = run_pdf(monkeypatch, [ROW.replace(MODEL, foreign)], model=MODEL)
     assert v["model"] == MODEL and not v["modelCandidates"]
+    assert v["requirements"]["modelConflict"]
     assert foreign in str(v["requirements"]["documentNotes"])
     v, _ = run_pdf(monkeypatch, [ROW.replace(MODEL, foreign)])
     assert v["requirements"]["documentModel"] == foreign and not v["modelCandidates"]

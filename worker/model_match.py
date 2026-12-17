@@ -241,6 +241,11 @@ def _candidate_dict(item: dict, reason: str) -> dict:
     }
 
 
+def indoor_type_name(model: str) -> str | None:
+    item, _ = _find_exact_model("INDOOR_UNIT", model, _load_catalog())
+    return item.get("typeName") if item else None
+
+
 def _find_exact_model(kind: str, model: str | None, catalog: list[dict]) -> tuple[dict | None, bool]:
     key = _norm_model(model)
     if not key:
