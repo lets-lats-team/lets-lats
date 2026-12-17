@@ -15,7 +15,7 @@ import { mockBackground, MOCK_VIEW_FIT } from './background';
 import { comparisonItems, defaultValues, MOCK_MODELS, secondSystem, unitItem } from './reviewValues';
 
 /** 배관 잇기 Mock: 이 도면들은 계통이 이미 다 이어져 있고, 그 밖의 도면(A동 등)은 끊긴 배관 묶음이 나온다 */
-const COMPLETE_DRAWINGS = [SAMPLE_DRAWING, '산학협력관_3F_C.dwg'];
+const COMPLETE_DRAWINGS = [SAMPLE_DRAWING, 'SAMPLE_3F_C.dwg'];
 import { contentTypeFor, extOf, MAX_UPLOAD_BYTES, ROLE_EXTENSIONS } from '../uploadRules';
 import { summarizeAnalysis } from '../../lib/triage';
 import { failureShort } from '../../lib/analysisFailure';
@@ -117,8 +117,8 @@ function seedDb(): DB {
     };
   };
   mk('p_a', 'A동 냉매배관 평면도', 'SAMPLE-A', 'A', '3F', '설치', BIG_DRAWING, 2.1e6, 6e5, true, null, 6e5);
-  mk('p_inha', '인하대 공조 교체 · OAC-5-1', 'INHA-2026', 'B', '5F', '설치', SAMPLE_DRAWING, 4.8e6, 3 * 36e5, true, null, 3 * 36e5);
-  mk('p_done', '산학협력관 3F 냉난방 신설', 'SANHAK-3F', 'C', '3F', '설치', '산학협력관_3F_C.dwg', 3.9e6, 2 * 864e5, true, null, 2 * 864e5);
+  mk('p_sample_b', 'B동 공조 교체 (OAC-5-1)', 'SAMPLE-002', 'B', '5F', '설치', SAMPLE_DRAWING, 4.8e6, 3 * 36e5, true, null, 3 * 36e5);
+  mk('p_done', 'C동 3층 냉난방 신설', 'SAMPLE-003', 'C', '3F', '설치', 'SAMPLE_3F_C.dwg', 3.9e6, 2 * 864e5, true, null, 2 * 864e5);
   mk('p_b', 'B동 설비도면 재등록', 'SAMPLE-B', 'C', '', '설치', 'B동_설비도면_C.dwg', 5.2e6, 3 * 864e5, false, 'DWG_CONVERSION_FAILED', 3 * 864e5);
   mk('p_c', 'C동 교체 공사 (철거)', 'SAMPLE-C', 'A', '2F', '철거', 'C동_교체_A.dwg', 3.3e6, 5 * 864e5, false, null, 5 * 864e5);
   // 완료된 작업: 모든 항목 확정 + SHD 저장
@@ -126,7 +126,7 @@ function seedDb(): DB {
   const plan = buildPlan(done.drawingName, done.drawingSize, {});
   done.items = plan.items.map((i) => ({
     ...i, status: 'CONFIRMED', holdCode: null, holdReason: '', source: 'CAD', check: undefined, adoptedLengthM: i.planLengthM,
-    history: [...i.history, { who: '김현장', what: '확정 · v4', at: '2일 전' }],
+    history: [...i.history, { who: '현장 담당', what: '확정 · v4', at: '2일 전' }],
   }));
   done.reviewVersion = 4;
   done.valuesConfirmed = true;
@@ -460,7 +460,7 @@ export class MockApiAdapter implements ApiAdapter {
     if (this.conflictNext) {
       // 다른 담당자가 먼저 저장한 상황을 만듭니다.
       this.conflictNext = false;
-      sa.items = current.reviewItems.map((it) => (it.itemId === body.items[0]?.itemId ? { ...it, history: [...it.history, { who: '김담당', what: `메모 추가 · v${sa.reviewVersion + 1}`, at: nowLabel() }] } : it));
+      sa.items = current.reviewItems.map((it) => (it.itemId === body.items[0]?.itemId ? { ...it, history: [...it.history, { who: '검토 담당', what: `메모 추가 · v${sa.reviewVersion + 1}`, at: nowLabel() }] } : it));
       sa.reviewVersion += 1;
       save(db);
       throw new ApiError(409, 'REVIEW_VERSION_CONFLICT', '다른 담당자가 먼저 저장했습니다.', { latest: materialize(sa) });

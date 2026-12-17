@@ -11,7 +11,7 @@ from worker.roles.contract import DocumentRef, RoleLimits, schema_violations
 from worker.roles.l1_layer.module import MODULE, diagram_copies
 from worker.roles.testing import FakeContext
 
-DOC = DocumentRef(id=uuid4(), role="DRAWING", file_name="한신대.dwg", extension="dwg")
+DOC = DocumentRef(id=uuid4(), role="DRAWING", file_name="sample.dwg", extension="dwg")
 PIPE = {"name": "DVM_PIPE", "entityCounts": {"LWPOLYLINE": 125, "TEXT": 2}, "textSamples": ["Ø9.52", "Ø15.88 RG"]}
 DRAIN = {"name": "드레인", "entityCounts": {"LINE": 40}, "textSamples": []}
 LEGEND = {"name": "범례", "entityCounts": {"MTEXT": 3}, "textSamples": ["기호표\n① Ø9.52 액관"]}
@@ -169,7 +169,7 @@ def test_layer_count_per_task_is_capped_for_output_limit():
 
 
 def test_pipe_tag_with_attribute_definitions_only_passes_g3():
-    """한신대 DVM_PIPE_MARK처럼 태그가 블록 속성 정의로만 있는 레이어(실제 호출에서 발견)"""
+    """DVM_PIPE_MARK 레이어의 태그가 블록 속성 정의에만 있는 경우를 검사한다."""
     mark = {"name": "DVM_PIPE_MARK", "entityCounts": {"LWPOLYLINE": 77, "INSERT": 77, "ATTDEF": 2}, "textSamples": []}
     r = run([ok(layer("DVM_PIPE_MARK", "PIPE_TAG"))], layers=(mark,))
     assert r["DVM_PIPE_MARK"].status == "PENDING"

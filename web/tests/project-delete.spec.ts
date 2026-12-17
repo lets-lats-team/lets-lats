@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
 
-const DONE = '산학협력관 3F 냉난방 신설';
+const DONE = 'C동 3층 냉난방 신설';
 
 async function login(page: Page) {
   await page.goto('/#projects');

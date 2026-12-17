@@ -756,12 +756,12 @@ export interface components {
             aiEnabled?: boolean | null;
             /**
              * @description 현장 또는 공고 ID
-             * @example R26BK01381968
+             * @example SAMPLE-001
              */
             externalRef?: string | null;
             /**
              * @description 작업 이름
-             * @example 한신대 예배당 냉난방기 교체
+             * @example A동 냉난방기 교체
              */
             name: string;
         };
@@ -812,7 +812,7 @@ export interface components {
             displayName: string;
             /**
              * @description 로그인 아이디(소문자)
-             * @example kim.design
+             * @example sample.design
              */
             loginId: string;
             /**
@@ -999,7 +999,7 @@ export interface components {
              * @example 2026-11-26T09:45:00Z
              */
             downloadExpiresAt?: string | null;
-            /** @example https://latser-files.s3.ap-northeast-2.amazonaws.com/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=def456 */
+            /** @example https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE */
             downloadUrl?: string | null;
             /**
              * @description 실패 코드. 알려진 값: RETRY_EXHAUSTED(시도 소진), WORKER_ERROR(서버 처리 오류. RUNNING이면 다시 돌리는 중이고 3회를 다 쓰면 이 코드로 FAILED), SHD_MODEL_UNSUPPORTED(스냅샷의 장비 모델이 카탈로그에 없거나 종류가 다르거나 계열이 섞임), SHD_INVALID_SNAPSHOT(스냅샷 구조나 값이 SHD 생성 조건에 어긋남), SHD_READBACK_MISMATCH(생성한 SHD 형식 확인이나 역읽기 값이 다름), TARGET_VERSION_MISMATCH(출력 대상 LATS 버전이 워커 지원 버전과 다름), UNSUPPORTED_EXPORT_FORMAT(지원하지 않는 출력 형식). 새 값이 더해질 수 있다
@@ -1289,12 +1289,12 @@ export interface components {
         LoginRequest: {
             /**
              * @description 로그인 아이디. 앞뒤 공백을 지우고 소문자로 바꿔 찾는다
-             * @example kim.design
+             * @example sample.design
              */
             loginId: string;
             /**
              * @description 공백을 자르지 않는다
-             * @example correct-horse-battery
+             * @example example-password-only
              */
             password: string;
         };
@@ -1588,9 +1588,9 @@ export interface components {
              */
             createdAt: string;
             documents: components["schemas"]["DocumentSummary"][];
-            /** @example R26BK01381968 */
+            /** @example SAMPLE-001 */
             externalRef?: string | null;
-            /** @example 한신대 예배당 냉난방기 교체 */
+            /** @example A동 냉난방기 교체 */
             name: string;
             /**
              * Format: uuid
@@ -1614,10 +1614,10 @@ export interface components {
              * @example 2026-11-26T09:30:00Z
              */
             createdAt: string;
-            /** @example R26BK01381968 */
+            /** @example SAMPLE-001 */
             externalRef?: string | null;
             latestAnalysis?: components["schemas"]["LatestAnalysis"] | (null);
-            /** @example 한신대 예배당 냉난방기 교체 */
+            /** @example A동 냉난방기 교체 */
             name: string;
             /**
              * Format: uuid
@@ -1847,17 +1847,17 @@ export interface components {
             displayName: string;
             /**
              * @description 영문 소문자, 숫자, `.`, `_`, `-`로 4~32자. 앞뒤 공백을 지우고 소문자로 바꿔 저장한다
-             * @example kim.design
+             * @example sample.design
              */
             loginId: string;
             /**
              * @description 10자 이상, UTF-8 72바이트 이하. 공백을 자르지 않는다
-             * @example correct-horse-battery
+             * @example example-password-only
              */
             password: string;
             /**
              * @description 운영자에게 받은 베타 가입 코드. 비었거나 틀리면 403
-             * @example beta-2026-xxxxxxxx
+             * @example EXAMPLE-CODE
              */
             signupCode?: string | null;
         };
@@ -2093,7 +2093,7 @@ export interface components {
             method: "PUT";
             /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg */
             objectKey: string;
-            /** @example https://latser-files.s3.ap-northeast-2.amazonaws.com/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=abc123 */
+            /** @example https://storage.example.invalid/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=EXAMPLE */
             uploadUrl: string;
         };
         /** @description 화면에 표시할 사용자 */

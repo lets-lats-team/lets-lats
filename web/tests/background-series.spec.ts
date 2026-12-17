@@ -57,7 +57,7 @@ test.describe('Mock 화면', () => {
   test('건축 배경과 방 이름이 배관 아래에 그려지고 "건축" 스위치로 끄고 켠다', async ({ page, isMobile }) => {
     test.skip(isMobile, '데스크톱 화면');
     await login(page);
-    await page.goto('/#review?p=p_inha');
+    await page.goto('/#review?p=p_sample_b');
     const arch = page.locator('#cad g.arch');
     await expect(arch.locator('path')).toHaveCount(1);
     await expect(arch.locator('text.room', { hasText: '강의실 501' })).toHaveCount(1);

@@ -19,7 +19,7 @@ test.describe('레이어 역할 화면의 층 수 · 층고', () => {
   test('도면에서 찾은 층 수를 적용해 보내고, 다시 열면 보낸 값이 채워진다', async ({ page }) => {
     await page.goto('/#projects');
     await signupAndLogin(page);
-    await page.goto('/#layers?p=p_inha');
+    await page.goto('/#layers?p=p_sample_b');
     const count = page.getByLabel('층 수', { exact: true });
     const height = page.getByLabel('층고 (m)');
     // 이전 분석 입력값이 없으면 도면에서 찾은 층 수를 미리 채운다
@@ -40,9 +40,9 @@ test.describe('레이어 역할 화면의 층 수 · 층고', () => {
     await page.getByRole('button', { name: '역할 확정 · 새 분석 만들기' }).click();
     await expect(page.getByRole('dialog')).toContainText('층 수 3 · 층고 3.6 m로 수직 구간을 계산합니다.');
     await page.getByRole('button', { name: '새 분석 생성' }).click();
-    await expect(page).toHaveURL(/#review\?p=p_inha/);
+    await expect(page).toHaveURL(/#review\?p=p_sample_b/);
 
-    await page.goto('/#layers?p=p_inha');
+    await page.goto('/#layers?p=p_sample_b');
     await expect(page.getByLabel('층 수', { exact: true })).toHaveValue('3');
     await expect(page.getByLabel('층고 (m)')).toHaveValue('3.6');
   });
