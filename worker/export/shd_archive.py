@@ -239,15 +239,17 @@ PIPE_FIELDS = (
     + _fields("i", "m_dElbowCount _i16 m_bendingNum") + _fields("s", "m_gasDia")
 )
 
-# 부록 A.6. 세 번째 문자열 칸(_s2)의 뜻은 확인 전이라 `.shdx`의 어떤 키와도 잇지 않는다
+# 부록 A.6. 프로젝트용 부속을 쓰면 LATS가 수량을 잘못 읽는다.
 ACCESSORY_FIELDS = (
-    _fields("i", "m_bSelect m_iBasicCount _i8") + _fields("s", "_s0 m_strDescription _s2 _s3 _s4")
-    + _fields("s", "m_strModelName _s6 _s7 _s8") + _fields("i", "_i_end")
+    _fields("i", "m_bSelect m_iBasicCount _i8") + _fields("s", "_s0 m_strDescription m_strModelName _s3 _s4")
+    + _fields("s", "m_strAccType _s6 _s7 _s8") + _fields("i", "_i_end")
 )
 
 VER_MAIN, VER_PROJECT, VER_SYSTEM, VER_SYSTEM_MV, VER_UNIT, VER_PIPE = (
     "1.0.0.0", "1.0.0.2", "1.0.0.0", "1.0.0.1", "1.0.0.9", "1.0.0.0")
-CLS_UNIT, CLS_PIPE, CLS_ACC = "CShareData_UnitObjectMultiV", "CShareData_PipeObject", "CAccessaryModelData"
+CLS_UNIT, CLS_PIPE = "CShareData_UnitObjectMultiV", "CShareData_PipeObject"
+CLS_ACC, VER_ACC = "CShareData_AccessaryModelData", "1.0.0.0"
+LEGACY_ACC = "CAccessaryModelData"
 MULTI_V = 0                            # SystemType. 이 모듈은 Multi V 본문만 안다
 ACCESSORY_UNIT_TYPES = (0, 3)          # 실외기, 실내기만 부속 목록을 쓴다
 MAX_DEPTH = 64                         # 역읽기 재귀 한도. 실제 계통 깊이는 10 안팎이다
@@ -356,7 +358,11 @@ class _ShdWriter:
                 raise ValueError(f"부속이 너무 많음 ({len(accs)}개). MFC 확장 개수 규칙은 지원하지 않음")
             self.out += struct.pack("<H", len(accs))
             for acc in accs:
+                count = acc.get("m_iBasicCount", 0)
+                if type(count) is not int or not 0 <= count <= 0x7FFFFFFF:
+                    raise ValueError("부속 수량은 0 이상의 32비트 정수여야 합니다.")
                 self.object_tag(CLS_ACC)
+                self.cstr(VER_ACC)
                 self.fields(ACCESSORY_FIELDS, acc)
         children = _child_items(node)
         self.out += struct.pack("<i", len(children))
@@ -453,24 +459,25 @@ class _ShdReader:
                 out[name] = self.take("<B")
         return out
 
-    def object_tag(self, expected: str) -> None:
+    def object_tag(self, expected: str, *alternatives: str) -> str:
         at = self.pos
         tag = self.take("<H")
         if tag == 0xFFFF:
             schema, n = self.take("<H"), self.take("<H")
             name = self.need(n).decode("ascii", "replace")
-            if name != expected or schema != 1:
+            if name not in (expected, *alternatives) or schema != 1:
                 raise ShdFormatError(f"위치 {at}의 새 클래스가 {expected}(스키마 1)가 아님 ({name}, 스키마 {schema})")
             if name in self.by_index.values():
                 raise ShdFormatError(f"위치 {at}에서 이미 나온 클래스 {name}를 새 클래스로 다시 씀")
             self.by_index[self.bump()] = name
         elif tag & 0x8000 and tag != 0xFFFF:
             name = self.by_index.get(tag & 0x7FFF)
-            if name != expected:
+            if name not in (expected, *alternatives):
                 raise ShdFormatError(f"위치 {at}의 클래스 태그 {tag:#06x}가 {expected}가 아님 ({name})")
         else:
             raise ShdFormatError(f"위치 {at}의 클래스 태그 {tag:#06x}를 알 수 없음")
         self.bump()
+        return name
 
     def bump(self) -> int:
         i = self.next_index
@@ -494,8 +501,14 @@ class _ShdReader:
             if n_acc == 0xFFFF:
                 raise ShdFormatError(f"위치 {self.pos - 2}의 부속 수가 지원 범위 밖 (MFC 확장 개수)")
             for _ in range(n_acc):
-                self.object_tag(CLS_ACC)
-                accs.append(self.fields(ACCESSORY_FIELDS))
+                cls = self.object_tag(CLS_ACC, LEGACY_ACC)
+                if cls == CLS_ACC:
+                    self.version(VER_ACC)
+                acc = self.fields(ACCESSORY_FIELDS)
+                # 구형 변환본 중에는 종류 칸에 모델명만 기록한 파일도 있다.
+                if cls == LEGACY_ACC and not acc["m_strModelName"] and any(c.isalpha() for c in acc["m_strAccType"]):
+                    acc["m_strModelName"], acc["m_strAccType"] = acc["m_strAccType"], ""
+                accs.append(acc)
             node["Accessories"] = accs
         count = self.take("<i")
         if count < 0:

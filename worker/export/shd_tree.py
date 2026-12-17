@@ -156,7 +156,7 @@ def _node(kind: str, model: str) -> dict:
     node["m_strUnitModelName"] = model
     node["m_dUnitType"] = UNIT_TYPE[kind]
     if kind in ("OUTDOOR", "INDOOR"):
-        node["Accessories"] = []                        # 부속 수량 저장 위치를 몰라 0개로 쓴다 (가이드 A.6)
+        node["Accessories"] = []                        # 도면에서 확정한 부속 목록이 없으므로 빈 목록을 쓴다
     return node
 
 
