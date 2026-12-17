@@ -30,6 +30,7 @@ import static com.latser.common.ErrorCode.FORBIDDEN;
 import static com.latser.common.ErrorCode.IDEMPOTENCY_CONFLICT;
 import static com.latser.common.ErrorCode.NOT_FOUND;
 import static com.latser.common.ErrorCode.REVIEW_VERSION_CONFLICT;
+import static com.latser.common.ErrorCode.SHD_DRAFT_CONFIRMATION_REQUIRED;
 import static com.latser.common.ErrorCode.SHD_MODEL_UNSUPPORTED;
 import static com.latser.common.ErrorCode.SHD_REQUIRED_UNCONFIRMED;
 import static com.latser.common.ErrorCode.UNAUTHENTICATED;
@@ -54,7 +55,7 @@ class ExportController {
     @PostMapping(value = "/api/analyses/{analysisId}/exports", consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.ACCEPTED)
     @ErrorResponses({VALIDATION_FAILED, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, IDEMPOTENCY_CONFLICT,
-            REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED})
+            REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, SHD_DRAFT_CONFIRMATION_REQUIRED})
     ExportAccepted createExport(@Parameter(example = Examples.ANALYSIS_ID) @PathVariable UUID analysisId,
                                 @Valid @RequestBody CreateExportRequest request,
                                 @AuthenticationPrincipal LoginUser user) {
@@ -84,12 +85,12 @@ class ExportController {
         ObjectStorage.SignedUrl download = null;
         List<LatsCheckView> checks = List.of();
         if (row.state() == ExportState.READY) {
-            fileName = "%s_v%d.shd".formatted(row.systemKey(), row.reviewVersion());
+            fileName = "%s_v%d%s.shd".formatted(row.systemKey(), row.reviewVersion(), row.draft() ? "_draft" : "");
             download = storage.presignGet(row.objectKey(), fileName);
             checks = latsChecks.byExport(exportId);
         }
         return new ExportView(row.id(), row.analysisId(), row.format(), row.state(), row.systemKey(), row.reviewVersion(),
-                row.targetVersion(), fileName, download == null ? null : row.sha256(),
+                row.targetVersion(), row.draft(), fileName, download == null ? null : row.sha256(),
                 download == null ? null : download.url(), download == null ? null : download.expiresAt(),
                 row.errorCode(), row.createdAt(), checks);
     }

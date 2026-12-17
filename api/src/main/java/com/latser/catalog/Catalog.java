@@ -45,6 +45,11 @@ public class Catalog {
         return models;
     }
 
+    public boolean draft(String model, ElementKind kind) {
+        return models.stream().anyMatch(m -> m.model().equals(model) && m.kind() == kind
+                && !m.shdVerified() && Boolean.TRUE.equals(m.shdDraft()));
+    }
+
     /** SHD에 적힌 이름을 LATS가 그대로 찾으므로 글자까지 같아야 한다. LATS에서 SHD를 열어 확인한 모델(shdVerified)만 허용한다 */
     public boolean has(String model, ElementKind kind) {
         return models.stream().anyMatch(m -> m.model().equals(model) && m.kind() == kind && m.shdVerified());

@@ -194,13 +194,25 @@ def _domestic_models(domestic: dict, taken: set[str], verified: set[int], report
     return new
 
 
+# LATS-HVAC 1.9.14.0에서 가져오기와 시스템 검사를 마친 모델만 초안으로 허용한다.
+_DRAFT_MODELS = {
+    ("INDOOR_UNIT", 5): {"RNW0231C2S", "RNW0321C2S", "RNW0401C2S"},
+    ("INDOOR_UNIT", 37): {"RNW0401A2S", "RNW0521A2S", "RNW0601A2S", "RNW0721A2S", "RNW0831A2S", "RNW0831A2U", "RNW1001A2S", "RNW1101A2S", "RNW1301A2S", "RNW1451A2S"},
+    ("OUTDOOR_UNIT", 129): {"RPUW121S9S"},
+    ("OUTDOOR_UNIT", 132): {"RP-W281X9H", "RP-W381X9H", "RP-W461X9H", "RP-W481X9H", "RPUW121X9H", "RPUW181X9H", "RPUW221X9H", "RPUW241X9H"},
+    ("OUTDOOR_UNIT", 163): {"RPUW122X9L"},
+}
+
+
 def _add_shd_specs(model, rows, report):
-    """출력에 쓰는 정리본과 같은 지역의 원본 행만 사용한다."""
-    if not model.get("shdVerified"):
+    """실기 시험에 사용한 지역의 원본 정격값만 넣는다."""
+    draft = not model.get("shdVerified")
+    if draft and model["model"] not in _DRAFT_MODELS.get((model["kind"], model.get("typeCode")), ()):
         return
+    region = 1 if draft else 9
     indoor = model["kind"] == "INDOOR_UNIT"
-    matches = [r for r in rows if (9 in (r.get("location_codes") or []) if indoor
-                                  else (r.get("type") or {}).get("region") == 9)]
+    matches = [r for r in rows if (region in (r.get("location_codes") or []) if indoor
+                                  else (r.get("type") or {}).get("region") == region)]
     where = f"{model['model']} SHD 정격값 보류"
     if len(matches) != 1:
         report.append(f"{where} (국내 원본 {len(matches)}건)")
@@ -218,6 +230,11 @@ def _add_shd_specs(model, rows, report):
     except RuntimeError as error:
         report.append(str(error))
         return
+    if draft:
+        if not indoor and model["combination"] != ",".join((matches[0].get("parts") or {}).get("modules") or []):
+            report.append(f"{where} (실외기 조합 불일치)")
+            return
+        model["shdDraft"] = True
     model["shdSpecs"] = values
 
 

@@ -237,7 +237,7 @@ function equipmentWarnings(v: ValueItem, model: CatalogModel, indoor: (CatalogMo
   const warnings: string[] = [];
   const { capacityKw: kw, model: original } = v.original as Of<'EQUIPMENT'>;
   const specified = modelKey(model.kind, original || req?.documentModel) === modelKey(model.kind, model.model);
-  if (!model.shdVerified) warnings.push('LATSER에서 SHD 출력 보류 (검증 미완료)');
+  if (!model.shdVerified) warnings.push(model.shdDraft ? 'SHD 초안 가능 (전력과 전류 확인 필요)' : 'LATSER에서 SHD 출력 보류 (검증 미완료)');
   if (kw && ((model.coolingKw ?? 0) < kw || (specified && (model.coolingKw ?? 0) > kw * 1.05))) {
     warnings.push('냉방 용량 확인 필요');
   }
@@ -391,7 +391,7 @@ function CatalogPicker({ item, onClose, onPick }: { item: ValueItem | null; onCl
   // 실외기는 시리즈별로 묶는다(실내기는 모든 시리즈에 같아 묶지 않는다)
   const groups = kind === 'OUTDOOR_UNIT' ? bySeries(list) : [{ series: null, models: list }];
   const row = (m: CatalogModel) => (
-    <li key={m.model}><button type="button" onClick={() => onPick(m)}><b>{m.model}</b><span className="mut12">{m.name} {m.coolingKw != null ? `냉방 ${m.coolingKw} kW` : ''} {m.heatingKw ? `난방 ${m.heatingKw} kW` : ''} {m.powerSupply} {m.refrigerant} {m.shdVerified ? '' : 'LATSER에서 SHD 출력 보류 (검증 미완료)'}</span></button></li>
+    <li key={m.model}><button type="button" onClick={() => onPick(m)}><b>{m.model}</b><span className="mut12">{m.name} {m.coolingKw != null ? `냉방 ${m.coolingKw} kW` : ''} {m.heatingKw ? `난방 ${m.heatingKw} kW` : ''} {m.powerSupply} {m.refrigerant} {m.shdVerified ? '' : m.shdDraft ? 'SHD 초안 가능 (전력과 전류 확인 필요)' : 'LATSER에서 SHD 출력 보류 (검증 미완료)'}</span></button></li>
   );
   return (
     <Modal open onClose={onClose} label="모델 목록">

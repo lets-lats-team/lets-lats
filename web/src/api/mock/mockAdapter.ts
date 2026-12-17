@@ -549,20 +549,28 @@ export class MockApiAdapter implements ApiAdapter {
       .map((i) => ({ itemId: i.itemId, status: i.status, reason: i.holdReason || '확인 필요' })));
     if (missing.length) throw new ApiError(422, 'SHD_REQUIRED_UNCONFIRMED', `미확정 필수 항목 ${missing.length}개`, { missing });
     // 실제 서버처럼 확정한 장비 모델이 목록(A17)에 없거나 종류가 다르면 422 SHD_MODEL_UNSUPPORTED
+    const drafts: MissingRequiredItem[] = [];
     const unsupported = (a.valueItems ?? []).filter((v) => {
       if (v.valueType !== 'EQUIPMENT' || v.status !== 'CONFIRMED') return false;
       const val = (v.adopted ?? v.original) as { model?: string | null; elementKind?: string } | null;
       const hit = MOCK_MODELS.find((m) => m.model === val?.model);
-      return !hit || (!!hit.kind && !!val?.elementKind && hit.kind !== val.elementKind);
+      if (!hit || hit.kind !== val?.elementKind) return true;
+      if (hit.shdVerified) return false;
+      if (!hit.shdDraft) return true;
+      drafts.push({ itemId: v.itemId, status: v.status, reason: '', targetKey: unitKey(v) });
+      return false;
     });
     if (unsupported.length) throw new ApiError(422, 'SHD_MODEL_UNSUPPORTED', 'LATS에서 고를 수 없는 장비 모델이 있습니다. 모델 목록에서 다시 골라 확정하세요.', {
       missing: unsupported.map((v) => ({ itemId: v.itemId, status: v.status, reason: '', targetKey: unitKey(v) })),
     });
+    if (drafts.length && body.draftAcknowledged !== true) {
+      throw new ApiError(422, 'SHD_DRAFT_CONFIRMATION_REQUIRED', '실내기 전력과 전류 확인이 필요합니다.', { missing: drafts });
+    }
     const dupe = db.requests[body.requestId];
     if (dupe) return { exportId: dupe };
     const id = newId('ex');
     db.exports[id] = {
-      exportId: id, analysisId, systemId: body.systemKey, format: body.format, reviewVersion: body.reviewVersion, targetVersion: body.targetVersion,
+      draft: drafts.length > 0, exportId: id, analysisId, systemId: body.systemKey, format: body.format, reviewVersion: body.reviewVersion, targetVersion: body.targetVersion,
       downloadUrl: null, latsCheck: { status: 'UNVERIFIED' }, isDemo: true, createdAt: new Date().toISOString(), startedAt: Date.now(), sha: hex(id),
     };
     db.requests[body.requestId] = id;
@@ -579,7 +587,7 @@ export class MockApiAdapter implements ApiAdapter {
     return {
       ...fromExportView({
         exportId: e.exportId, analysisId: e.analysisId, systemKey: e.systemId, format: e.format as Parameters<typeof fromExportView>[0]['format'], reviewVersion: e.reviewVersion,
-        targetVersion: e.targetVersion, state, sha256: state === 'READY' ? e.sha : null, downloadUrl: e.downloadUrl, createdAt: e.createdAt, latsChecks: e.checks ?? [],
+        draft: !!e.draft, targetVersion: e.targetVersion, state, sha256: state === 'READY' ? e.sha : null, downloadUrl: e.downloadUrl, createdAt: e.createdAt, latsChecks: e.checks ?? [],
       }),
       isDemo: true,
     };

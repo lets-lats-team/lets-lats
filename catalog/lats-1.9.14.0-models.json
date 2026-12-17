@@ -799,7 +799,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 2.6
+   "heatingKw": 2.6,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.012,
+    "fla": 0.18,
+    "airflow": 8
+   }
   },
   {
    "model": "RNW0231C2U",
@@ -1000,7 +1008,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 3.6
+   "heatingKw": 3.6,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.013,
+    "fla": 0.18,
+    "airflow": 8.5
+   }
   },
   {
    "model": "RNW0321C2U",
@@ -1196,7 +1212,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 4.5
+   "heatingKw": 4.5,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.024,
+    "fla": 0.98,
+    "airflow": 15
+   }
   },
   {
    "model": "RNW0401A2U",
@@ -1222,7 +1246,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 4.5
+   "heatingKw": 4.5,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.016,
+    "fla": 0.18,
+    "airflow": 9.6
+   }
   },
   {
    "model": "RNW0401C2U",
@@ -1439,7 +1471,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 5.9
+   "heatingKw": 5.9,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.025,
+    "fla": 0.98,
+    "airflow": 16
+   }
   },
   {
    "model": "RNW0521A2U",
@@ -1696,7 +1736,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 6.8
+   "heatingKw": 6.8,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.03,
+    "fla": 0.98,
+    "airflow": 17
+   }
   },
   {
    "model": "RNW0601A2U",
@@ -1998,7 +2046,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 8.1
+   "heatingKw": 8.1,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.032,
+    "fla": 0.98,
+    "airflow": 18
+   }
   },
   {
    "model": "RNW0721A2U",
@@ -2261,7 +2317,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 9.3
+   "heatingKw": 9.3,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.037,
+    "fla": 0.98,
+    "airflow": 19
+   }
   },
   {
    "model": "RNW0831A2U",
@@ -2274,7 +2338,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 9.3
+   "heatingKw": 9.3,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.037,
+    "fla": 0.98,
+    "airflow": 19
+   }
   },
   {
    "model": "RNW0831B2S",
@@ -2406,7 +2478,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 11.2
+   "heatingKw": 11.2,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.069,
+    "fla": 1.83,
+    "airflow": 28
+   }
   },
   {
    "model": "RNW1001A2U",
@@ -2570,7 +2650,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 12.4
+   "heatingKw": 12.4,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.076,
+    "fla": 1.83,
+    "airflow": 30
+   }
   },
   {
    "model": "RNW1101A2U",
@@ -2715,7 +2803,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 14.6
+   "heatingKw": 14.6,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.097,
+    "fla": 1.83,
+    "airflow": 33
+   }
   },
   {
    "model": "RNW1301A2U",
@@ -2918,7 +3014,15 @@
    "suggest": false,
    "powerSupply": "1/2/220/60",
    "refrigerant": "R410A",
-   "heatingKw": 16.3
+   "heatingKw": 16.3,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "1/2/220/60",
+    "ratedPowerKw": 0.11,
+    "fla": 1.83,
+    "airflow": 34
+   }
   },
   {
    "model": "RNW1451A2U",
@@ -7641,7 +7745,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 91.343,
-   "maxIndoor": 45
+   "maxIndoor": 45,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RP-W281XDF",
@@ -8181,7 +8290,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 119.625,
-   "maxIndoor": 61
+   "maxIndoor": 61,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RP-W381XDF",
@@ -8613,7 +8727,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 145.908,
-   "maxIndoor": 64
+   "maxIndoor": 64,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RP-W461XDF",
@@ -8721,7 +8840,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 147.907,
-   "maxIndoor": 64
+   "maxIndoor": 64,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RP-W481XDF",
@@ -11433,7 +11557,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 39.175,
-   "maxIndoor": 20
+   "maxIndoor": 20,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RPUW121XDF",
@@ -11837,7 +11966,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 56.664,
-   "maxIndoor": 29
+   "maxIndoor": 29,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RPUW181XDF",
@@ -12093,7 +12227,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 71.955,
-   "maxIndoor": 35
+   "maxIndoor": 35,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RPUW22BX9P",
@@ -12177,7 +12316,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 73.954,
-   "maxIndoor": 39
+   "maxIndoor": 39,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RPUW24BX9P",
@@ -13274,7 +13418,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 37.8,
-   "maxIndoor": 20
+   "maxIndoor": 20,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "GP-W320B9S",
@@ -18158,7 +18307,12 @@
    "powerSupply": "3/4/380/60",
    "refrigerant": "R410A",
    "heatingKw": 39.2,
-   "maxIndoor": 20
+   "maxIndoor": 20,
+   "shdDraft": true,
+   "shdSpecs": {
+    "hzType": 1,
+    "powerSupply": "3/4/380/60"
+   }
   },
   {
    "model": "RPUW122XDF",

@@ -68,6 +68,55 @@ test.describe('산출물 대조', () => {
   test.use({ baseURL: 'http://localhost:5175' });
   test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 시험');
 
+  test('초안 경고를 취소하면 출력하지 않고 동의한 요청에만 확인값을 보낸다', async ({ page }) => {
+    const requests: { draftAcknowledged?: boolean }[] = [];
+    const createdAt = '2026-12-16T00:00:00Z';
+    await page.route(u => u.pathname.startsWith('/api/'), route => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (path.endsWith('/projects/p')) return route.fulfill({ json: {
+        projectId: 'p', name: '초안 시험', documents: [{ documentId: 'd', fileName: 'a.dxf', fileSize: 10, role: 'DRAWING', createdAt }],
+        analyses: [{ analysisId: 'a', drawingId: 'd', state: 'REVIEW', exports: [], createdAt }],
+      } });
+      if (path.endsWith('/analyses/a')) return route.fulfill({ json: {
+        analysisId: 'a', projectId: 'p', state: 'REVIEW', layers: [], reviewVersion: 3, input: { drawingId: 'd' },
+        systems: [{ systemKey: 'SYS', indoorUnitCount: 1, segmentCount: 1, shdRequiredUnconfirmedCount: 0 }],
+        reviewItems: [{ itemId: 'v1', status: 'CONFIRMED', systemKey: 'SYS', elementId: 'idu-1', shdRequired: true,
+          original: { valueType: 'EQUIPMENT', elementKind: 'INDOOR_UNIT', model: 'RNW1101A2S' } }],
+      } });
+      if (path.endsWith('/analyses/a/exports')) {
+        const body = req.postDataJSON();
+        requests.push(body);
+        if (!body.draftAcknowledged) return route.fulfill({ status: 422, json: {
+          code: 'SHD_DRAFT_CONFIRMATION_REQUIRED', items: [{ itemId: 'v1', targetKey: 'SYS:idu-1', status: 'CONFIRMED' }],
+        } });
+        return route.fulfill({ status: 202, json: { exportId: 'e', state: 'QUEUED' } });
+      }
+      if (path.endsWith('/exports/e')) return route.fulfill({ json: {
+        exportId: 'e', analysisId: 'a', systemKey: 'SYS', format: 'SHD', reviewVersion: 3, targetVersion: '1.9.14.0',
+        draft: true, state: 'READY', sha256: 'ab'.repeat(32), downloadUrl: '/a_draft.shd', createdAt, latsChecks: [],
+      } });
+      return route.fulfill({ status: 404, json: {} });
+    });
+    await page.goto('/#exports?p=p');
+    const generate = page.getByRole('button', { name: '출력 생성 (A06)' });
+    await generate.click();
+    const modal = page.getByRole('dialog', { name: 'SHD 초안 출력 확인' });
+    await expect(modal).toContainText('전력과 전류가 0');
+    await expect(modal).toContainText('RNW1101A2S');
+    await modal.getByRole('button', { name: '취소' }).click();
+    expect(requests).toHaveLength(1);
+    await generate.click();
+    await modal.getByRole('button', { name: '동의하고 초안 출력' }).click();
+    await expect(page.getByText('SHD 초안', { exact: true }).first()).toBeVisible();
+    expect(requests.map(r => r.draftAcknowledged)).toEqual([undefined, undefined, true]);
+    await page.reload();
+    await expect(page.getByText('SHD 초안', { exact: true }).first()).toBeVisible();
+    await generate.click();
+    await expect(modal).toBeVisible();
+    expect(requests[3]).not.toHaveProperty('draftAcknowledged');
+  });
+
   test('SHDX는 브라우저에서 대조하고 다른 파일을 고르면 이전 결과를 지운다', async ({ page }) => {
     const sent: string[] = [];
     let delay = false;

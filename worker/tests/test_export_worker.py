@@ -300,6 +300,26 @@ def test_unsupported_or_mismatched_model_raises_shd_model_unsupported(snapshot):
     assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
 
 
+def test_draft_requires_consent_and_import_evidence():
+    cat = export_catalog.load_export_catalog()
+    assert len(cat.drafts) == 23
+    assert cat.drafts <= cat.ratings.keys()
+    for model, kind in cat.drafts:
+        assert not (cat.indoors[model] if kind == "INDOOR_UNIT" else cat.outdoors[model].verified)
+    snap = _single_indoor_snapshot("RPUW181X9H", "RNW1101A2S")
+    for value in (False, None, 1, "true"):
+        with pytest.raises(jobs.JobError, match="SHD") as exc:
+            jobs.render_export(dict(snap, draftAcknowledged=value))
+        assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
+    snap["draftAcknowledged"] = True
+    parsed = shd_archive.read_shd(jobs.render_export(snap))
+    assert parsed["000_ODU-1"]["m_fTotalIndoorPower"] == pytest.approx(0.076)
+    snap["outdoor"]["model"] = "RP-W321X9H"
+    with pytest.raises(jobs.JobError) as exc:
+        jobs.render_export(snap)
+    assert exc.value.code == "SHD_MODEL_UNSUPPORTED"
+
+
 def test_unverified_series_outdoor_raises_shd_model_unsupported(tmp_path):
     payload = _sample_catalog()
     payload["models"][0]["shdVerified"] = False

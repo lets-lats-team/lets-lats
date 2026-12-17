@@ -231,7 +231,7 @@ class ExportTest {
     /** 목록 밖 모델, 다른 계열, 실외기 모델을 실내기에 채택, 실내기 모델을 실외기에 채택, 목록에는 있으나 LATS에서 확인하지 않은 국내 모델 */
     @ParameterizedTest
     @CsvSource({"idu-1,INDOOR_UNIT,AM072JNGDBH1", "odu,OUTDOOR_UNIT,ARUM140LTE5", "idu-1,INDOOR_UNIT,RPUW082X9V", "odu,OUTDOOR_UNIT,RNW072PA2S",
-            "idu-1,INDOOR_UNIT,RNW0401A2S", "odu,OUTDOOR_UNIT,RPUW181X9H"})
+            "idu-1,INDOOR_UNIT,RNJ0121K2UP", "odu,OUTDOOR_UNIT,RP-W321X9H"})
     void modelOutsideCatalogIsBlocked(String target, String kind, String model) throws Exception {
         jdbc.update("UPDATE review_item SET adopted_json = ?::jsonb WHERE analysis_id = ? AND target_key = ?", model(kind, model), analysis, "ODU-1:" + target);
 
@@ -240,14 +240,45 @@ class ExportTest {
         result.andExpect(jsonPath("$.items[*].targetKey", contains("ODU-1:" + target)));
     }
 
-    /** 실제 카탈로그에서 확인하지 않은 새 실내기와 새 실외기가 함께 있어도 두 장비 모두 막힌다 */
+    private ResultActions draft(UUID requestId) throws Exception {
+        return mvc.perform(post("/api/analyses/" + analysis + "/exports").contentType(MediaType.APPLICATION_JSON).content("""
+                {"format":"SHD","systemKey":"ODU-1","reviewVersion":3,"targetVersion":"1.9.14.0",
+                 "draftAcknowledged":true,"requestId":"%s"}""".formatted(requestId)));
+    }
+
     @Test
-    void unverifiedIndoorAndOutdoorAreBothListed() throws Exception {
+    void draftRequiresConsentAndKeepsItsIdentity() throws Exception {
+        jdbc.update("UPDATE review_item SET adopted_json = ?::jsonb WHERE analysis_id = ? AND target_key = ?",
+                model("INDOOR_UNIT", "RNW1101A2S"), analysis, "ODU-1:idu-1");
+        UUID key = UUID.randomUUID();
+        blocked(export("ODU-1", 3, key), 422, "SHD_DRAFT_CONFIRMATION_REQUIRED");
+        String id = exportId(draft(key).andExpect(status().isAccepted()));
+        assertThat(exportId(draft(key))).isEqualTo(id);
+        export("ODU-1", 3, key).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        mvc.perform(get("/api/exports/" + id)).andExpect(jsonPath("$.draft").value(true));
+        jdbc.update("UPDATE export_run SET state='READY', object_key='draft.shd', checksum_sha256=? WHERE id=?",
+                "e".repeat(64), UUID.fromString(id));
+        mvc.perform(get("/api/exports/" + id)).andExpect(jsonPath("$.fileName").value("ODU-1_v3_draft.shd"));
+    }
+
+    @Test
+    void acknowledgementNeverAllowsUnknownOrUntestedModels() throws Exception {
+        jdbc.update("UPDATE review_item SET adopted_json = ?::jsonb WHERE analysis_id = ? AND target_key = ?",
+                model("INDOOR_UNIT", "RNW1101A2S"), analysis, "ODU-1:idu-1");
+        for (String name : new String[]{"RP-W321X9H", "UNKNOWN", "RNW1101A2S"}) {
+            jdbc.update("UPDATE review_item SET adopted_json = ?::jsonb WHERE analysis_id = ? AND target_key = ?",
+                    model("OUTDOOR_UNIT", name), analysis, "ODU-1:odu");
+            blocked(draft(UUID.randomUUID()), 422, "SHD_MODEL_UNSUPPORTED");
+        }
+    }
+
+    @Test
+    void draftIndoorAndOutdoorAreBothListed() throws Exception {
         jdbc.update("UPDATE review_item SET adopted_json = ?::jsonb WHERE analysis_id = ? AND target_key = ?", model("INDOOR_UNIT", "RNW0401A2S"), analysis, "ODU-1:idu-1");
         jdbc.update("UPDATE review_item SET adopted_json = ?::jsonb WHERE analysis_id = ? AND target_key = ?", model("OUTDOOR_UNIT", "RPUW181X9H"), analysis, "ODU-1:odu");
 
         ResultActions result = export();
-        blocked(result, 422, "SHD_MODEL_UNSUPPORTED");
+        blocked(result, 422, "SHD_DRAFT_CONFIRMATION_REQUIRED");
         result.andExpect(jsonPath("$.items[*].targetKey", contains("ODU-1:idu-1", "ODU-1:odu")));
     }
 

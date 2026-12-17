@@ -18,6 +18,7 @@ public record ExportView(
         @Schema(example = Examples.SYSTEM_KEY) String systemKey,
         @Schema(example = "4") int reviewVersion,
         @Schema(example = "1.9.14.0") @Nullable String targetVersion,
+        @Schema(description = "개별 정격값을 확인해야 하는 SHD 초안", example = "false") boolean draft,
         @Schema(example = "OAC-5-1_v4.shd") @Nullable String fileName,
         @Schema(example = Examples.SHA256) @Nullable String sha256,
         @Schema(example = "https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE") @Nullable String downloadUrl,

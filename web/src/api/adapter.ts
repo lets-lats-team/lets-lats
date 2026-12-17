@@ -53,7 +53,7 @@ export interface ApiAdapter {
   /** A05 — 버전 충돌이면 ApiError(409, details.latest) */
   /** A05. 응답은 새 reviewVersion뿐이라 저장 뒤 A04를 다시 불러온다. current는 계약 모양으로 바꿀 때 쓰는 지금 분석 */
   saveReviews(analysisId: string, body: ReviewPatchBody, current?: Analysis): Promise<ReviewSaved>;
-  /** A06 — 422 SHD_REQUIRED_UNCONFIRMED(필수 항목 미확정) · SHD_MODEL_UNSUPPORTED(목록에 없는 모델). 둘 다 details.missing */
+  /** A06의 422 응답은 필수값 미확정과 출력 불가 및 초안 동의 필요를 구분한다. */
   createExport(analysisId: string, body: CreateExportBody): Promise<{ exportId: string }>;
   /** A07 */
   getExport(exportId: string, signal?: AbortSignal): Promise<ExportJob>;

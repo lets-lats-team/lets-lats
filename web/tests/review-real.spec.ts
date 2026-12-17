@@ -167,7 +167,7 @@ test('A06 본문: systemKey와 SHD만 보낸다 · 보류 문구 · 단위(자�
 test('A07: ExportView를 화면용으로 바꾼다 — latsChecks가 비면 UNVERIFIED, 있으면 latsChecks[0]의 result와 단계', () => {
   const view: components['schemas']['ExportView'] = {
     exportId: 'e1', analysisId: 'a1', systemKey: 'SYS-2', format: 'SHD', reviewVersion: 3, targetVersion: '1.9.14.0',
-    state: 'READY', sha256: 'ab'.repeat(32), downloadUrl: 'https://x/y.shd', createdAt: '2026-12-08T00:00:00Z', latsChecks: [],
+    draft: false, state: 'READY', sha256: 'ab'.repeat(32), downloadUrl: 'https://x/y.shd', createdAt: '2026-12-08T00:00:00Z', latsChecks: [],
   };
   const empty = fromExportView(view);
   expect(empty).toMatchObject({ systemId: 'SYS-2', isDemo: false, downloadUrl: 'https://x/y.shd', latsCheck: { status: 'UNVERIFIED' } });
