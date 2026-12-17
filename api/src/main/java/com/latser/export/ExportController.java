@@ -65,6 +65,15 @@ class ExportController {
         return exports.create(analysisId, shd);
     }
 
+    @Operation(summary = "A07 SHD를 생성한 시점의 배관 규격과 장비 대조 기준")
+    @GetMapping("/api/exports/{exportId}/comparison")
+    @ErrorResponses({UNAUTHENTICATED, FORBIDDEN, NOT_FOUND})
+    ExportComparison comparison(@Parameter(example = Examples.EXPORT_ID) @PathVariable UUID exportId,
+                                @AuthenticationPrincipal LoginUser user) {
+        access.requireExportReader(exportId, user);
+        return exports.comparison(exportId);
+    }
+
     @Operation(summary = "A07 출력 상태와 내려받기 주소")
     @GetMapping("/api/exports/{exportId}")
     @ErrorResponses({UNAUTHENTICATED, FORBIDDEN, NOT_FOUND})

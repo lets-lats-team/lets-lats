@@ -147,6 +147,15 @@ class ExportRepository {
         return new ApiException(ErrorCode.ANALYSIS_NOT_READY, Map.of("currentState", state));
     }
 
+    ExportComparison comparison(UUID id) {
+        return jdbc.sql("""
+                SELECT target_version, snapshot_json FROM export_run
+                WHERE id = ? AND state = 'READY' AND format = 'SHD'""")
+                .param(id)
+                .query((rs, n) -> ExportComparison.of(id, rs.getString(1), json.readTree(rs.getString(2))))
+                .optional().orElseThrow(NotFoundException::new);
+    }
+
     Optional<Row> find(UUID id) {
         return jdbc.sql("""
                 SELECT e.id, e.analysis_id, e.format, e.state, g.system_key, e.review_version, e.target_version,

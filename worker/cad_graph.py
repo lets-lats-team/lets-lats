@@ -82,6 +82,7 @@ class Node:
     label_group: str = ""
     physical: bool = False
     fitting_ports: tuple = ()
+    branch_models: tuple = ()
     form_indoor: bool = False       # 이름에 실내기 형식만 있음. 다른 종류 단서가 없고 접속점이 있거나 표기 글자 없는 형상일 때만 쓴다
 
     @property
@@ -436,6 +437,9 @@ class _Reader:
         at = _xy(matrix.transform(insert.ocs().to_wcs(insert.dxf.insert)))
         node = Node(insert.dxf.handle, group, geo.display_name(layer), role, at, xdata, attribs)
         node.label_group = group or node.handle
+        if role == "BRANCH_FITTING":
+            node.branch_models = tuple(a.dxf.text.strip() for a in insert.attribs
+                                       if a.dxf.tag.upper() in (MARK_MODEL, "MODEL", "MODEL_NAME"))
         if role == "UNIT_LABEL":
             node.clues = geo.unit_kinds(layer) | geo.unit_kinds(insert.dxf.name)
             node.clues |= geo.unit_kinds(str(xdata.get("OBJECT_TYPE", "")))
@@ -1747,6 +1751,37 @@ def _lats_diameter(pipes: list) -> tuple | None:
     return next(iter(found)) if len(found) == 1 and None not in found else None
 
 
+def _drawing_diameters(pipes, symbols, legend):
+    """확정값을 만드는 규칙과 별도로 액관과 가스관의 근거를 각각 보존한다."""
+    drawing = {}
+    for side, name in enumerate(("liquid", "gas")):
+        codes = {pair[side] for pair in symbols}
+        labels = {pair[side] for pipe in pipes for pair in pipe.diameters if pair[side] is not None}
+        sizes = {legend[k][0] for k in codes if k in legend}
+        recorded = {p.lats_mm[side] for p in pipes if p.lats_mm is not None}
+        values = labels | sizes | recorded
+        if len(codes) > 1 or None in sizes or len(values) > 1:
+            drawing[name + "Source"] = "CONFLICT"
+        elif values and (labels or sizes or all(p.lats_mm is not None for p in pipes)):
+            drawing[name + "Mm"] = next(iter(values))
+            drawing[name + "Source"] = "LABEL" if labels else "LEGEND" if sizes else "XDATA"
+    return drawing
+
+
+def _branch_spec(node: Node) -> dict:
+    """분지관 블록 자체의 모델 표기만 비교에 쓴다."""
+    attributes = {v for v in node.branch_models if v}
+    candidates = (attributes | {str(node.xdata.get("MODEL", "")).strip()}) - {""}
+    if len(candidates) > 1:
+        return {"branchSource": "CONFLICT"}
+    if not candidates:
+        return {}
+    value = next(iter(candidates))
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+/-]{1,79}", value) or not re.search(r"[0-9]", value):
+        return {}
+    return {"branchModel": value, "branchSource": "ATTRIBUTE" if attributes else "XDATA"}
+
+
 def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale: float, floor_h, delta=None, level_differs=False) -> dict:
     """delta: LATS 실외기 기준 높이로 구한 이 구간의 고저차(m). 없으면 입상 층 수와 층고로 잰다
     level_differs: 두 끝의 LATS 층 기준이 다르다. 층 이동이 0인 구간에서는 같은 층이라는 도면과 어긋나 보류한다"""
@@ -1842,6 +1877,7 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
         # 범례 값이 충돌하는 기호는 숫자 관경이나 LATS 값이 함께 있어도 관경 충돌이다
         conflict |= legend_conflict
         liquid, gas, symbol = legend.get(ls, (None,))[0], legend.get(gs, (None,))[0], f"{ls}/{gs}"
+    drawing = _drawing_diameters(evidence, symbols, legend)
     for side, current in enumerate((liquid, gas)):
         values = {d[side] for p in evidence for d in p.diameters if d[side] is not None}
         if current is not None:
@@ -1872,7 +1908,7 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
             bends += elbows([(*x[:2], 0), (*y[:2], 0), (y[0] + v[0] - u[0], y[1] + v[1] - u[1], 0)])
     segment = {"lengthKind": kind, "lengthM": length, "elbowCount": sum(elbows(p.points) for p in pipes) + bends + RISER_ELBOWS * runs,
             "heightDiffM": height, "riserFloors": floors, "liquidMm": liquid, "gasMm": gas, "legendSymbol": symbol,
-            "diameterConflict": conflict, "pipes": [h for p in evidence for h in [p.handle, *p.duplicates]],
+            "diameterConflict": conflict, "drawing": drawing, "pipes": [h for p in evidence for h in [p.handle, *p.duplicates]],
             "estimated": (["riserLength"] if floors and delta is None else []) + (["riserElbows"] if runs else []) + (["pairedPlanar"] if companions else [])}
     if elev_conflict:
         segment["elevConflict"] = True
@@ -1990,6 +2026,9 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h, elev=N
         # 두 끝의 층 기준이 다르면(차가 유한하지 않아도) 입상 없는 구간은 LATS 높이를 믿을 수 없다
         level_differs = elev is not None and not abs(elev[v][1] - elev[start][1]) <= 1e-3 + 1e-9
         m = _measure(g, reader, start, path, legend, scale, floor_h, _delta(elev, start, v), level_differs)
+        drawing = m.pop("drawing")
+        if g.kind[v] == "BRANCH" and v[0] == "n":
+            drawing.update(_branch_spec(reader.nodes[v[1]]))
         height = None if base_h is None or m["heightDiffM"] is None else round(base_h + m["heightDiffM"], 3)
         if height is not None and not math.isfinite(height):
             height = None
@@ -1997,7 +2036,7 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h, elev=N
                          "points": _path_points(g, reader, v, path), **m})
         node = {"type": "INDOOR" if g.kind[v] == "INDOOR" else "BRANCH", "segmentKey": seg_key,
                 "pipe": {"real_m": m["lengthM"], "elbows": m["elbowCount"], "liquid_mm": m["liquidMm"], "gas_mm": m["gasMm"]},
-                "height_diff_m": height}
+                "height_diff_m": height, "drawing": drawing}
         if g.kind[v] == "INDOOR":
             idu_no += 1
             key = f"idu-{idu_no}"

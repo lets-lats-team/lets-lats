@@ -215,6 +215,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exports/{exportId}/comparison": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A07 SHD를 생성한 시점의 배관 규격과 장비 대조 기준 */
+        get: operations["comparison"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/exports/{exportId}/lats-checks": {
         parameters: {
             query?: never;
@@ -643,6 +660,57 @@ export interface components {
          * @enum {string}
          */
         CheckStepResult: "PASS" | "FAIL" | "SKIPPED";
+        ComparisonSegment: {
+            /** @example PBL-3501H2 */
+            branchModel?: string | null;
+            /** @example ATTRIBUTE */
+            branchSource?: string | null;
+            /**
+             * Format: double
+             * @example 15.88
+             */
+            confirmedGasMm?: number | null;
+            /**
+             * Format: double
+             * @example 9.52
+             */
+            confirmedLiquidMm?: number | null;
+            /**
+             * Format: double
+             * @example 12.7
+             */
+            drawingGasMm?: number | null;
+            /**
+             * Format: double
+             * @example 6.35
+             */
+            drawingLiquidMm?: number | null;
+            /**
+             * Format: int32
+             * @example 1
+             */
+            elbows: number;
+            /** @example LABEL */
+            gasSource?: string | null;
+            /** @example RNW040PC2S */
+            indoorModel?: string | null;
+            /**
+             * Format: double
+             * @example 4
+             */
+            lengthM: number;
+            /** @example LEGEND */
+            liquidSource?: string | null;
+            /**
+             * @description 실외기 아래 첫 구간은 0이고 다음 분지마다 자식 순번을 붙인다
+             * @example 01
+             */
+            path: string;
+            /** @example seg-3 */
+            segmentKey: string;
+            /** @example 2 */
+            tag?: string | null;
+        };
         /** @description 도면 값과 문서 값의 대조 */
         ComparisonValue: {
             /**
@@ -996,6 +1064,21 @@ export interface components {
              */
             exportId: string;
             state: components["schemas"]["ExportState"];
+        };
+        /** @description 출력 시점에 고정한 비교 기준. 이전 출력에 없는 도면값은 null이다 */
+        ExportComparison: {
+            /**
+             * Format: uuid
+             * @example 6c3d5e7f-8091-4a23-db45-e6f708192a34
+             */
+            exportId: string;
+            /** @example RPUW122X9V */
+            outdoorModel: string;
+            segments: components["schemas"]["ComparisonSegment"][];
+            /** @example ODU-1 */
+            systemName: string;
+            /** @example 1.9.14.0 */
+            targetVersion: string;
         };
         /**
          * @description 출력 형식. LATS에 넘기는 형식은 SHD 하나다
@@ -2834,6 +2917,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExportView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    comparison: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @example 6c3d5e7f-8091-4a23-db45-e6f708192a34 */
+                exportId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportComparison"];
                 };
             };
             /** @description Unauthorized */

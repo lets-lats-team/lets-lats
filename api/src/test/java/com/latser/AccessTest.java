@@ -114,6 +114,7 @@ class AccessTest {
                 {"format": "SHD", "systemKey": "SKELETON-1", "reviewVersion": 0, "targetVersion": "1.9.14.0", "requestId": "%s"}"""
                 .formatted(UUID.randomUUID())));
         forbidden(as(other, get(shdExport)));
+        forbidden(as(other, get(shdExport + "/comparison")));
         // 아직 만들지 않은 형식(501)이라도 남의 분석이면 403이 먼저다
         forbidden(as(other, post(analysis + "/exports")).contentType(MediaType.APPLICATION_JSON).content("""
                 {"format": "CSV", "systemKey": "SKELETON-1", "reviewVersion": 0, "requestId": "%s"}"""
