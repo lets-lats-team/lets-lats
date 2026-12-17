@@ -230,14 +230,47 @@ function DiameterRow({ v, label, busy, submit }: { v: ValueItem; label: string; 
 interface Pick { model: string; kw?: number | null }
 
 
-/**
- * 장비 모델: 도면의 다른 회사 모델을 LG 모델로 바꾼다. 후보를 먼저 보이고, 원하는 것이 없으면 전체 목록에서 고른다.
- * 고른 모델은 [확정]이나 [고른 n개 확정]을 눌러야 저장된다(자동 확정 없음)
- */
+const modelKey = (kind?: string | null, name?: string | null) => kind + ':' + (name ?? '').replace(/[\s-]+/g, '').toUpperCase();
+
+function equipmentWarnings(v: ValueItem, model: CatalogModel, indoor: (CatalogModel | undefined)[]) {
+  const req = v.requirements;
+  const warnings: string[] = [];
+  const { capacityKw: kw, model: original } = v.original as Of<'EQUIPMENT'>;
+  const specified = modelKey(model.kind, original || req?.documentModel) === modelKey(model.kind, model.model);
+  if (!model.shdVerified) warnings.push('SHD 출력 미지원');
+  if (kw && ((model.coolingKw ?? 0) < kw || (specified && (model.coolingKw ?? 0) > kw * 1.05))) {
+    warnings.push('냉방 용량 확인 필요');
+  }
+  if (req?.heatingKw && (model.heatingKw ?? 0) < req.heatingKw) warnings.push('난방 용량 확인 필요');
+  if (req?.powerSupply && req.powerSupply !== model.powerSupply) warnings.push('전원 확인 필요');
+  if (req?.refrigerant && req.refrigerant !== model.refrigerant) warnings.push('냉매 확인 필요');
+  const way = /([124])\s*-?\s*(?:WAY|방향)/i;
+  const required = v.typeText?.match(way)?.[1];
+  if (required && ![model.name, model.typeName].some(t => t?.match(way)?.[1] === required)) {
+    warnings.push('토출 방향 확인 필요');
+  }
+  if (model.kind === 'OUTDOOR_UNIT') {
+    if (model.maxIndoor != null && indoor.length > model.maxIndoor) warnings.push('허용 실내기 수 초과');
+    if (indoor.length && indoor.every(m => m?.coolingKw) && model.coolingKw && model.minRatio && model.maxRatio) {
+      const ratio = indoor.reduce((s, m) => s + (m?.coolingKw ?? 0), 0) / model.coolingKw;
+      if (ratio < model.minRatio - 1e-9 || ratio > model.maxRatio + 1e-9) {
+        warnings.push(`조합비 ${(ratio * 100).toFixed(1)}%로 허용 범위 밖입니다`);
+      }
+    }
+  }
+  return warnings.join(' / ');
+}
+
 function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; all: ValueItem[]; busy: boolean; submit: Submit }) {
   /** itemId → 고른 모델(아직 저장 전). 전체 목록에서 고르면 그 목록의 용량(coolingKw)도 함께 둔다 */
   const [picked, setPicked] = useState<Record<string, Pick>>({});
   const [catalogFor, setCatalogFor] = useState<ValueItem | null>(null);
+  const catalog = useQuery({ queryKey: ['catalog-models'], queryFn: () => api.listModels(), enabled: all.length > 0, staleTime: 10 * 60_000 });
+  const byModel = useMemo(() => new Map(catalog.data?.map(m => [modelKey(m.kind, m.model), m])), [catalog.data]);
+  const selected = (v: ValueItem) => {
+    const cur = valueOf<'EQUIPMENT'>(v);
+    return byModel.get(modelKey(cur.elementKind, picked[v.itemId]?.model ?? cur.model ?? v.requirements?.documentModel));
+  };
   const pick = (v: ValueItem, model: string, kw?: number | null) => setPicked((p) => ({ ...p, [v.itemId]: { model, kw } }));
   const ops = (vs: ValueItem[]): ReviewAction[] => vs.map((v) => {
     const cur = valueOf<'EQUIPMENT'>(v);
@@ -254,16 +287,21 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
   const confirm = async (vs: ValueItem[], what: string) => {
     if (await submit(ops(vs), what)) setPicked((p) => Object.fromEntries(Object.entries(p).filter(([k]) => !vs.some((v) => v.itemId === k))));
   };
-  /** 같은 도면 모델(다른 회사 모델)의 다른 장비에도 같은 LG 모델을 고른다(확정은 따로) */
+  const sameUnits = (v: ValueItem) => {
+    const src = v.original as Of<'EQUIPMENT'>;
+    return src.model && !v.requirements?.documentNotes?.length ? all.filter(x => {
+      const unit = x.original as Of<'EQUIPMENT'>;
+      return x.status !== 'CONFIRMED' && !x.requirements?.documentNotes?.length && unit.elementKind === src.elementKind && unit.model === src.model;
+    }) : [];
+  };
   const pickSame = (v: ValueItem, model: string) => {
-    const src = (v.original as Of<'EQUIPMENT'>).model;
-    setPicked((p) => ({ ...p, ...Object.fromEntries(all.filter((x) => x.status !== 'CONFIRMED' && (x.original as Of<'EQUIPMENT'>).model === src).map((x) => [x.itemId, p[v.itemId] ?? { model }])) }));
+    setPicked((p) => ({ ...p, ...Object.fromEntries(sameUnits(v).map((x) => [x.itemId, p[v.itemId] ?? { model }])) }));
   };
 
   return (
     <div className="card pad20 vals-sec">
       <div className="row">
-        <h2>장비 모델 <span className="mut12">도면의 모델을 LG 모델로 바꿉니다. 후보는 고르기만 하고, 확정은 직접 누릅니다</span></h2>
+        <h2>장비 모델<br /><span className="mut12">추천 후보는 참고용입니다. 직접 확정한 모델만 SHD에 반영됩니다.</span></h2>
         <span className="sp" />
         <button type="button" className="btn b-pri sm" disabled={busy || !pending.length} onClick={() => confirm(pending, `장비 ${pending.length}개 확정`)}>
           {busy ? <BusyLabel>저장 중</BusyLabel> : `고른 ${pending.length}개 확정`}
@@ -273,19 +311,31 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
         const cur = valueOf<'EQUIPMENT'>(v);
         const orig = v.original as Of<'EQUIPMENT'>;
         const chosen = picked[v.itemId]?.model ?? (v.adopted ? cur.model : null);
-        const same = all.filter((x) => x.status !== 'CONFIRMED' && (x.original as Of<'EQUIPMENT'>).model === orig.model).length;
+        const same = sameUnits(v).length;
+        const model = selected(v);
+        const indoor = orig.elementKind === 'OUTDOOR_UNIT' ? all.filter(x => x.systemKey === v.systemKey
+          && (x.original as Of<'EQUIPMENT'>).elementKind === 'INDOOR_UNIT').map(selected) : [];
+        const warning = model ? equipmentWarnings(v, model, indoor)
+          : (chosen ?? orig.model ?? v.requirements?.documentModel) && catalog.isSuccess ? '카탈로그에 없는 모델입니다. SHD 출력 전 확인하세요.' : '';
         return (
           <div key={v.itemId} className="vals-row vals-eq">
             <span className="vals-name">
               <b>{orig.tag ?? elementName(v.elementId)}</b>
-              <span className="mut12">{KIND_LABEL[orig.elementKind] ?? orig.elementKind} · 도면 모델 {orig.model ?? '없음'}{orig.capacityKw != null ? ` · ${orig.capacityKw} kW` : ''}</span>
+              <span className="mut12">{KIND_LABEL[orig.elementKind] ?? orig.elementKind} {v.typeText} {orig.model
+                ? `도면 지정 모델 ${orig.model}` : v.requirements?.documentModel ? `문서 지정 모델 ${v.requirements.documentModel}` : '모델 미지정'}</span>
+              {orig.capacityKw != null && <span className="mut12">요구 냉방 {orig.capacityKw} kW{v.requirements?.heatingKw ? ` / 난방 ${v.requirements.heatingKw} kW` : ''}</span>}
+              {v.requirements?.ambiguous && <span>일람표 규격 확인 필요</span>}
+              {v.requirements?.documentNotes?.map(note => <span key={note}>{note}</span>)}
+              {warning && <span>{warning}</span>}
             </span>
             <State v={v} />
             <span className="vals-cands" role="group" aria-label={`${orig.tag ?? elementName(v.elementId)} 모델 후보`}>
               {v.modelCandidates.map((c) => (
                 <button key={c.model} type="button" className="chip" aria-pressed={chosen === c.model} onClick={() => pick(v, c.model)}
                   title={[c.name, c.coolingKw != null ? `${c.coolingKw} kW` : '', c.reason === 'SAME_CAPACITY' ? '같은 용량' : c.reason ?? ''].filter(Boolean).join(' · ')}>
-                  {c.model}{c.name ? <small> {c.name}</small> : null}
+                  {c.reason === 'EXACT_MODEL' ? '지정 모델' : '추천 후보'} {c.model}
+                  {(c.name || c.coolingKw != null) && <br />}
+                  <small>{c.name} {c.coolingKw != null ? `냉방 ${c.coolingKw} kW` : ''}{c.reason === 'NEXT_LARGER' ? ' (요구 용량 초과)' : ''}</small>
                 </button>
               ))}
               {chosen && !v.modelCandidates.some((c) => c.model === chosen) && <span className="chip" aria-pressed="true">{chosen}</span>}
@@ -318,7 +368,7 @@ function CatalogPicker({ item, onClose, onPick }: { item: ValueItem | null; onCl
   // 실외기는 시리즈별로 묶는다(실내기는 모든 시리즈에 같아 묶지 않는다)
   const groups = kind === 'OUTDOOR_UNIT' ? bySeries(list) : [{ series: null, models: list }];
   const row = (m: CatalogModel) => (
-    <li key={m.model}><button type="button" onClick={() => onPick(m)}><b>{m.model}</b><span className="mut12">{m.name ?? ''}{m.coolingKw != null ? ` · ${m.coolingKw} kW` : ''}</span></button></li>
+    <li key={m.model}><button type="button" onClick={() => onPick(m)}><b>{m.model}</b><span className="mut12">{m.name} {m.coolingKw != null ? `냉방 ${m.coolingKw} kW` : ''} {m.heatingKw ? `난방 ${m.heatingKw} kW` : ''} {m.powerSupply} {m.refrigerant} {m.shdVerified ? '' : 'SHD 출력 미지원'}</span></button></li>
   );
   return (
     <Modal open onClose={onClose} label="모델 목록">

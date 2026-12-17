@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import analysis_docs, cad_background, cad_graph, model_match
+from . import analysis_docs, cad_background, cad_graph, doc_equipment, model_match, role_check
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -32,8 +32,8 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-6 s9-3 doc1 ezdxf {ezdxf.__version__}"   # 판을 올리면 재사용 키가 바뀐다
-MODULE_VERSION = "shd-s8 2"
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-12 s9-4 doc2 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
 RETRY_DELAY = "5 seconds"       # 짧은 S3 장애 동안 세 번을 한꺼번에 쓰지 않게 다음 선점을 미룬다
@@ -114,9 +114,12 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
                           extension=Path(job["file_name"]).suffix.lstrip(".").lower())
         budget = budget if budget is not None else routing.budget()
         start_log, start_usd = len(budget.log), budget.usd
-        results = run_role(module, WorkerContext(job["id"], layers, routing.limits("L1")), doc,
-                           routing.provider("L1"), budget, routing.verifier_provider("L1"))
+        ctx = WorkerContext(job["id"], layers, routing.limits("L1"))
+        module, tasks = module.for_layers(ctx, doc)
+        results = run_role(module, ctx, doc, routing.provider("L1"), budget, routing.verifier_provider("L1"),
+                           tasks=tasks)
     except Exception:  # noqa: BLE001
+        layers[:] = [row.get("_original", row) for row in layers]
         log.exception("analysis %s L1 실패, 레이어 역할 후보 없이 진행", job["id"])
         return None
     # 후보 0건 응답도 호출은 남도록 예산의 호출 목록을 쓴다. 도면 글자와 응답 원문은 남기지 않는다(AI 설계 16장)
@@ -140,9 +143,36 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
             "model": model, "promptVersion": module.prompt_version}
         if hold == "AI_DISAGREE":                        # 담당자가 고르도록 두 모델의 역할을 함께 남긴다
             out[r.pair_key]["disagreedRoles"] = [x.value["role"] for x in r.candidates.values() if x.value["role"] in LAYER_ROLES]
+    for layer in layers:
+        if candidate := out.get(layer["name"]):
+            hold_gas_pipe(layer, candidate)
+    # 후보가 나온 레이어만 근거 검사에 쓴 예시를 저장한다. 내부 집계는 저장하지 않는다.
+    layers[:] = [row.get("_original", row) for row in layers]
+    samples = {name: row["textSamples"] for task in tasks for name, row in task.private["layers"].items()
+               if name in out and "_original" in row}
+    for i, row in enumerate(layers):
+        if row["name"] in samples:
+            layers[i] = {**row, "textSamples": samples[row["name"]]}
     log.info("analysis %s L1 결과 %s, 레이어 %s", job["id"], dict(Counter(r.hold_code or r.status for r in results)),
              dict(Counter(c["status"] for c in out.values())))
     return out
+
+
+def hold_gas_pipe(layer, candidate):
+    """가스관 용도가 불분명하면 냉매 후보만 빼고 다른 역할은 남긴다."""
+    alternatives = candidate.get("disagreedRoles", [])
+    unknown_line = (candidate["role"] == "UNKNOWN" and candidate["status"] != "HELD"
+                    and any(layer["entityCounts"].get(k) for k in LINE_TYPES))
+    if not unknown_line and candidate["role"] != "REFRIGERANT_PIPE" and "REFRIGERANT_PIPE" not in alternatives:
+        return
+    warning = role_check.gas_pipe_warning(layer)
+    if not warning:
+        return
+    if candidate["role"] == "REFRIGERANT_PIPE":
+        candidate["role"] = "UNKNOWN"
+    if alternatives:
+        candidate["disagreedRoles"] = [role for role in alternatives if role != "REFRIGERANT_PIPE"]
+    candidate.update(status="HELD", reason=warning)
 
 
 def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict) -> None:
@@ -256,20 +286,47 @@ def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
     for item in (i for s in graph["systems"] for i in s["items"]):
         v = item["original"]
         if v["valueType"] == "EQUIPMENT":
-            fit = model_match.for_unit(v["elementKind"], v["model"], graph["schedule"])
+            handle = (item.get("evidence") or {}).get("handle")
+            row = graph.get("planEquipment", {}).get(handle)
+            fit = model_match.for_unit(v["elementKind"], v["model"], graph["schedule"], plan_row=row)
+            if not v["model"] and row and row.model:
+                v["model"] = row.model
+            if "row" not in fit:
+                v["requirements"] = {"ambiguous": True}
+            row = fit.get("row")
+            if row:
+                v["requirements"] = {"heatingKw": row.heating_kw, "powerSupply": row.power_supply,
+                                     "refrigerant": row.refrigerant, "ambiguous": row.ambiguous}
+            info = graph.get("documentEquipment", {}).get(handle)
+            if graph.get("documentHold"):
+                info = info or {"notes": [], "refs": []}
+                info["hold"] = True
+                info["notes"].append(graph["documentHold"])
+            if info:
+                req = v.setdefault("requirements", {"ambiguous": False})
+                req["documentNotes"] = info["notes"]
+                item["documentRefs"] = info["refs"]
+                if info.get("hold"):
+                    fit["candidates"] = []
+                elif specified := info.get("model"):
+                    req["documentModel"] = specified
+                    if not v["model"]:
+                        fit["candidates"] = model_match.candidates(v["elementKind"], None, fit["capacityKw"], model=specified)
             # 같은 형식 글자를 쓰더라도 실외기와 모델이 정해진 실내기는 AI에 묻지 않는다
             ask = fit["typeText"] and fit["candidates"] and all(c["reason"] == "TYPE_UNKNOWN" for c in fit["candidates"])
-            units.append((v, fit, ask))
-    unknown = sorted({fit["typeText"] for _, fit, ask in units if ask})
+            units.append((v, fit, ask, row, info))
+    unknown = sorted({fit["typeText"] for _, fit, ask, _, _ in units if ask})
     options = {"budget": budget} if budget is not None else {}
     types = suggest_types(job, unknown, *plan, **options) if plan and unknown else {}
-    for v, fit, ask in units:
+    for v, fit, ask, row, info in units:
         models = fit["candidates"]
         if ask and (found := types.get(normalize_text(fit["typeText"]))):
             names, agreed = found
             # 고른 형식에 맞는 용량이 없으면 다른 형식을 대신 내지 않고 비운다
             models = [c | {"aiType": name, "aiAgreed": agreed} for name in names
-                      for c in model_match.candidates(v["elementKind"], name, fit["capacityKw"])]
+                      for c in model_match.candidates(v["elementKind"], name, fit["capacityKw"], requirements=row)]
+        if info and info.get("limits"):
+            models = [c for c in models if doc_equipment.meets_limits(info, c.get("coolingKw"))]
         v.update(capacityKw=fit["capacityKw"], typeText=fit["typeText"], modelCandidates=models)
 
 
@@ -277,12 +334,12 @@ def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
 SKELETON_GRAPH = {"systems": [{"key": skeleton.SYSTEM_KEY, "graph": skeleton.SNAPSHOT, "items": []}], "items": []}
 
 
-def upload_background(storage, analysis_id, attempt, doc, roles, mm_per_unit) -> str | None:
+def upload_background(storage, analysis_id, attempt, doc, roles, mm_per_unit, frames=()) -> str | None:
     """건축 배경과 방 이름을 실행 번호가 붙은 키에 올리고 그 키를 돌려준다. 오래된 실행이 올린 파일은 어디에도 가리키지 않는다.
     만들지 못하거나 올리지 못해도 분석은 이어 간다(경고만 남김)"""
     started = time.perf_counter()
     try:
-        background = cad_background.build(doc, roles, mm_per_unit)
+        background = cad_background.build(doc, roles, mm_per_unit, frames)
         if background is None:
             return None
         data = cad_background.to_json(background)
@@ -315,7 +372,8 @@ def handle_analysis(db, storage, job: dict) -> None:
         ai_role = "L1" if roles is None else "L4"
         plan = ai_plan(job["ai_enabled"], ai_role)
         selected, documents = analysis_docs.select_documents(db, job, roles is None)
-        doc_plans = {role: prepared for role in sorted({analysis_docs.ROLE_BY_DOCUMENT[row["role"]] for row in selected})
+        doc_plans = {role: prepared for role in sorted({analysis_docs.ROLE_BY_DOCUMENT[row["role"]] for row in selected
+                                                       if not analysis_docs.pdf_boq(row)})
                      if (prepared := ai_plan(True, role)) is not None}
         if "L2" in doc_plans and (e1 := ai_plan(True, "E1", sheet_kind.MODULE)) is not None:
             doc_plans["E1"] = e1      # E1 모듈은 L2 패키지 안이라 registry가 찾지 않는다
@@ -332,14 +390,17 @@ def handle_analysis(db, storage, job: dict) -> None:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])
             return
         doc = read_dxf(to_dxf(src, Path(tmp)))     # 변환 300초가 lease 10분 안에 끝난다
-        layers = layer_summary(doc)
+        check_roles = role_check.eligible(inp)
+        layers = layer_summary(doc, equipment=(roles is None and plan is not None) or check_roles)
+        document_layers = [row.get("_original", row) for row in layers]
         if not sum(sum(l["entityCounts"].values()) for l in layers):
             raise JobError("DXF_READ_FAILED", "도면에서 읽은 개체가 0개")
         suggested = suggest_inputs(job["id"], doc)
         graph = SKELETON_GRAPH
         if roles is not None:
             started = time.perf_counter()
-            graph = cad_graph.build(doc, roles, inp, collect_units=bool(doc_plans))
+            bounds_cache = {} if check_roles else None
+            graph = cad_graph.build(doc, roles, inp, collect_units=bool(selected), bounds_cache=bounds_cache)
             log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], (time.perf_counter() - started) * 1000)
 
         def checkpoint():
@@ -348,9 +409,14 @@ def handle_analysis(db, storage, job: dict) -> None:
 
         candidates = None
         try:
+            if roles is not None:
+                if change := role_check.suggest(doc, layers, inp, graph, checkpoint, bounds_cache=bounds_cache):
+                    suggested = {**(suggested or {}), "layerChange": change}
+                del bounds_cache
+                layers = document_layers
             docs = analysis_docs.download_documents(storage, selected, doc_plans, documents, Path(tmp), checkpoint, job["id"])
             budget = None
-            if plan or docs:
+            if plan or (docs and doc_plans):
                 checkpoint()  # CAD와 다운로드 뒤부터 해당 분석의 모델 예산과 lease를 계산한다.
                 budget = (plan or next(iter(doc_plans.values())))[1].budget()
             if roles is None and plan:
@@ -358,23 +424,27 @@ def handle_analysis(db, storage, job: dict) -> None:
                 if candidates:
                     hold_mixed_legend_layers(job["id"], layers, candidates)    # 냉매 배관 미리 구성이 섞인 레이어를 기호표로 읽지 않게 먼저 한다
                     drop_unreached_pipe_layers(job["id"], doc, candidates, inp)
+            if docs:
+                start_log, start_usd = (len(budget.log), budget.usd) if budget else (0, 0)
+                analysis_docs.compare_documents(job, document_layers, graph, docs, doc_plans, budget, checkpoint,
+                                                roles is None, documents)
+                if budget:
+                    log.info("analysis %s 문서 AI 호출 %s, $%.5f", job["id"], budget.log[start_log:], budget.usd - start_usd)
+                checkpoint()
             if roles is not None:
+                if documents and not docs and (documents["optionalDocFailed"] or documents["items"]):
+                    analysis_docs.hold_unread(graph)
                 try:
                     options = {"budget": budget} if budget is not None else {}
                     fit_models(job, graph, plan, **options)
                 except Exception:  # noqa: BLE001 - 모델 후보는 선택 기능이라 실패해도 계통은 저장한다
                     log.exception("analysis %s LG 모델 후보 실패, 후보 없이 진행", job["id"])
-            if docs:
-                start_log, start_usd = len(budget.log), budget.usd
-                analysis_docs.compare_documents(job, layers, graph, docs, doc_plans, budget, checkpoint,
-                                                roles is None, documents)
-                log.info("analysis %s 문서 AI 호출 %s, $%.5f", job["id"], budget.log[start_log:], budget.usd - start_usd)
-                checkpoint()
         except analysis_docs.AnalysisLeaseLost:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 문서 또는 AI 단계에서 멈춤", job["id"], job["attempt"])
             return
     options = {"documents": documents} if documents is not None else {}
-    if roles is not None and (key := upload_background(storage, job["id"], job["attempt"], doc, roles, graph.get("mmPerUnit"))):
+    if roles is not None and (key := upload_background(storage, job["id"], job["attempt"], doc, roles,
+                                                      graph.get("mmPerUnit"), graph.get("planFrames", ()))):
         options["background"] = key
     if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, graph, candidates, roles, **options):
         log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])
@@ -574,6 +644,7 @@ class Db:
                 for system_id, item in items:
                     ref = item["evidence"]
                     ids = [str(ref_id({"kind": "CAD", "location": ref}))] if ref else []
+                    ids.extend(str(ref_id(r)) for r in item.get("documentRefs", []))
                     review_rows.append((system_id, item, None, ids))
                 values = []
                 if documents:

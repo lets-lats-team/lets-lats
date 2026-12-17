@@ -426,7 +426,7 @@ def test_export_job_uploads_shd_and_checksum():
     db, storage = FakeDb(export={"id": "e1", "snapshot_json": skeleton.SNAPSHOT}), FakeStorage()
     assert jobs.run_once(db, storage) is True
     data = storage.uploaded["exports/e1/attempt-1.shd"]
-    assert db.calls == [("finish_export", "e1", 1, "exports/e1/attempt-1.shd", hashlib.sha256(data).hexdigest(), "shd-s8 2")]
+    assert db.calls == [("finish_export", "e1", 1, "exports/e1/attempt-1.shd", hashlib.sha256(data).hexdigest(), "shd-s8 4")]
 
 
 def test_idle_when_no_job():
@@ -601,10 +601,42 @@ def test_ai_enabled_saves_candidates_with_status(dxf, fake_model):
     fake_model.responses = [unit_label()]
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(dxf))
-    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v3", "effort": "medium"}}
+    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v4", "effort": "medium"}}
     assert db.candidates == saved()
     assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     assert "빈 레이어" not in fake_model.requests[0]["parts"][0].text      # 개체가 없는 레이어는 보내지 않는다
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_equipment_evidence_is_saved_only_on_first_analysis(dxf, fake_model, fail):
+    doc = read_dxf(dxf)
+    for name in ("실내기_원본", "EHP-20HP"):
+        doc.blocks.new(name).add_circle((0, 0), 1)
+        doc.modelspace().add_blockref(name, (0, 0), dxfattribs={"layer": "DVM_PIPE"})
+    for i in range(10):
+        doc.modelspace().add_text(str(i), dxfattribs={"layer": "DVM_PIPE"})
+    doc.modelspace().add_text("3.0HP", dxfattribs={"layer": "DVM_PIPE"})
+    doc.saveas(dxf)
+    fake_model.responses = [RuntimeError("호출 실패") if fail else unit_label(evidence=("3.0HP",))]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    sent = fake_model.requests[0]["parts"][0].text
+    assert "equipmentHints" in sent and "3.0HP" in sent and "실내기_원본" not in sent
+    stored = by_name(db.calls[-1][2])["DVM_PIPE"]
+    if fail:
+        assert not db.candidates
+        assert stored == by_name(layer_summary(doc))["DVM_PIPE"]
+        return
+    assert stored["textSamples"][-1] == "3.0HP"
+    assert set(stored) == {"name", "entityCounts", "textSamples"}
+    for key in ("_original", "equipmentHints", "실내기_원본", "EHP-20HP"):
+        assert key not in str((db.calls, db.candidates))
+    assert db.candidates["DVM_PIPE"]["promptVersion"] == "l1-v4"
+    assert db.candidates["DVM_PIPE"]["status"] == "SURE"
+    db = FakeDb(analysis={**AI_JOB, "input_json": {"layerRoles": {}}})
+    jobs.run_once(db, FakeStorage(dxf))
+    assert "3.0HP" not in by_name(db.calls[-1][2])["DVM_PIPE"]["textSamples"]
+    assert len(fake_model.requests) == 1
 
 
 @pytest.mark.parametrize("response, expected", [
@@ -662,6 +694,68 @@ def reach_answer(**roles):
 
 
 UNREACHED = "AI 후보는 냉매 배관이지만 이 레이어의 선은 실내기와 하나도 이어지지 않습니다"
+
+
+@pytest.mark.parametrize("name", [
+    "도시가스", "의료용 가스", "연료가스관", "LNG_RG", "LPG_RL", "REFRIGERANT-MEDICAL_GAS",
+    "gas", "GAS-PIPE", "가스관", "ＧＡＳ", "CITY_GASLINE_RG", "의료용 GASPIPE_RG",
+])
+def test_gas_pipe_is_held_even_when_it_reaches_equipment(name):
+    row = {"name": name, "entityCounts": {"LINE": 1}, "textSamples": []}
+    candidate = {"role": "REFRIGERANT_PIPE", "status": "SURE", "holdCode": None}
+    jobs.hold_gas_pipe(row, candidate)
+    assert (candidate["role"], candidate["status"]) == ("UNKNOWN", "HELD")
+    assert "가스" in candidate["reason"]
+
+
+@pytest.mark.parametrize("name", [
+    "RG", "RG-GAS", "냉매 가스관", "가스관_R410A", "REFRIGERANT GAS", "GASKET", "VEGAS", "의료용 GASKET",
+])
+def test_refrigerant_gas_and_unrelated_names_keep_their_role(name):
+    row = {"name": name, "entityCounts": {"LINE": 1}, "textSamples": []}
+    candidate = {"role": "REFRIGERANT_PIPE", "status": "SURE"}
+    jobs.hold_gas_pipe(row, candidate)
+    assert candidate == {"role": "REFRIGERANT_PIPE", "status": "SURE"}
+
+
+def test_gas_line_with_no_identified_role_needs_confirmation():
+    row = {"name": "GAS", "entityCounts": {"LINE": 1}, "textSamples": []}
+    candidate = {"role": "UNKNOWN", "status": "SURE"}
+    jobs.hold_gas_pipe(row, candidate)
+    assert candidate["role"] == "UNKNOWN" and candidate["status"] == "HELD"
+
+
+def test_gas_disagreement_keeps_the_other_choice():
+    row = {"name": "PIPE", "entityCounts": {"LINE": 1}, "textSamples": ["도시가스 배관"]}
+    candidate = {"role": "DRAIN_PIPE", "status": "HELD", "holdCode": "AI_DISAGREE",
+                 "disagreedRoles": ["REFRIGERANT_PIPE", "DRAIN_PIPE"]}
+    jobs.hold_gas_pipe(row, candidate)
+    assert candidate["disagreedRoles"] == ["DRAIN_PIPE"]
+    assert candidate["role"] == "DRAIN_PIPE" and candidate["status"] == "HELD"
+
+
+@pytest.mark.parametrize("equipment", [False, True])
+def test_gas_text_blocks_a_reached_pipe_candidate(tmp_path, fake_model, equipment):
+    path = reach_dxf(tmp_path, second_pipe_reaches=True)
+    doc = ezdxf.readfile(path)
+    if equipment:
+        for name in ("실내기_원본", "EHP-20HP"):
+            doc.blocks.new(name).add_circle((0, 0), 1)
+            doc.modelspace().add_blockref(name, (0, 0), dxfattribs={"layer": "PIPE_B"})
+        for i in range(8):
+            doc.modelspace().add_text(str(i), dxfattribs={"layer": "PIPE_B"})
+    doc.modelspace().add_text("도시가스", dxfattribs={"layer": "PIPE_B"})
+    if equipment:
+        doc.modelspace().add_text("3.0HP", dxfattribs={"layer": "PIPE_B"})
+        layer = by_name(layer_summary(doc, equipment=True))["PIPE_B"]
+        assert "도시가스" in layer["_original"]["textSamples"] and "도시가스" not in layer["textSamples"]
+    doc.saveas(path)
+    fake_model.responses = [reach_answer()]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(path))
+    assert db.candidates["PIPE_A"]["status"] == "SURE"
+    held = db.candidates["PIPE_B"]
+    assert (held["role"], held["status"]) == ("UNKNOWN", "HELD")
 
 
 def test_refrigerant_layer_not_reaching_indoor_unit_is_held(tmp_path, fake_model):
@@ -985,11 +1079,14 @@ def test_two_models_save_agreed_or_held_candidate(dxf, two_models, second, expec
 
 # ---------- S9 LG 모델 후보와 L4 형식 (D-077, D-078) ----------
 
-def fit(two_models=None, *answers, model="XQ72", type_text="처음 보는 형식"):
-    """도면 모델 XQ72의 일람표 한 줄로 실내기 항목을 채운다. answers는 두 모델이 고른 형식 이름"""
+def fit(two_models=None, *answers, model=None, type_text="처음 보는 형식"):
+    """모델이 없는 실내기의 일람표 한 줄과 두 모델이 고른 형식 이름을 사용한다."""
     item = {"original": {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "tag": None, "model": model, "capacityKw": None}}
     graph = {"systems": [{"items": [item, {"original": {"valueType": "SEGMENT_HEIGHT", "heightDiffM": None}}]}],
-             "schedule": [ScheduleRow("INDOOR_UNIT", None, "XQ72", type_text, 7.2, 1)]}
+             "schedule": [ScheduleRow("INDOOR_UNIT", None, model, type_text, 7.2, 1)]}
+    if model is None:
+        item["evidence"] = {"handle": "1"}
+        graph["planEquipment"] = {"1": graph["schedule"][0]}
     plan = None
     if two_models:
         for provider, name in zip(two_models, answers):
@@ -1001,9 +1098,10 @@ def fit(two_models=None, *answers, model="XQ72", type_text="처음 보는 형식
 
 
 def test_models_from_schedule_keep_drawing_model(two_models):
-    value = fit(two_models, type_text="4WAY 카세트")           # 코드가 형식을 정했으니 AI에 묻지 않는다
+    value = fit(two_models, model="XQ72", type_text="4WAY 카세트")
     assert (value["model"], value["capacityKw"], value["typeText"]) == ("XQ72", 7.2, "4WAY 카세트")
-    assert value["modelCandidates"][0]["model"] == "RNW072QT2S" and two_models[0].requests == []
+    assert value["modelCandidates"] == [] and two_models[0].requests == []
+    assert fit(two_models, type_text="4WAY 카세트")["modelCandidates"][0]["model"] == "RNW072QT2S"
 
 
 def test_optional_reading_failure_still_saves_systems(dxf, monkeypatch):
@@ -1019,7 +1117,8 @@ def test_optional_reading_failure_still_saves_systems(dxf, monkeypatch):
 
 
 def test_unit_missing_from_schedule_has_no_candidates():
-    value = fit(model="없는 모델")
+    value = {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "model": "없는 모델"}
+    jobs.fit_models({}, {"systems": [{"items": [{"original": value}]}], "schedule": []}, None)
     assert (value["capacityKw"], value["modelCandidates"]) == (None, [])
 
 
@@ -1032,11 +1131,17 @@ def test_ai_type_applies_only_to_indoor_units_of_unknown_type(monkeypatch):
     kinds = {"XQ72": "INDOOR_UNIT", "XO28": "OUTDOOR_UNIT", "RNW072QT2S": "INDOOR_UNIT"}
     items = [{"original": {"valueType": "EQUIPMENT", "elementKind": k, "tag": None, "model": m, "capacityKw": None}} for m, k in kinds.items()]
     rows = [ScheduleRow(k, None, m, "시스템에어컨", 28.0 if k == "OUTDOOR_UNIT" else 7.2, 1) for m, k in kinds.items()]
+    from dataclasses import replace
+    for i in range(2):
+        items[i]["original"]["model"] = None
+        items[i]["evidence"] = {"handle": str(i)}
+        rows[i] = replace(rows[i], model=None)
     chosen = next(t for t in model_match.indoor_types() if model_match.candidates("INDOOR_UNIT", t, 7.2))
     empty = next(t for t in model_match.indoor_types() if not model_match.candidates("INDOOR_UNIT", t, 7.2))
     for name in (chosen, empty):
         monkeypatch.setattr(jobs, "suggest_types", lambda job, texts, *plan: {t: ([name], True) for t in texts})
-        jobs.fit_models({}, {"systems": [{"items": items}], "schedule": rows}, (None, None))
+        jobs.fit_models({}, {"systems": [{"items": items}], "schedule": rows,
+                             "planEquipment": {"0": rows[0], "1": rows[1]}}, (None, None))
         unknown, outdoor, exact = [i["original"]["modelCandidates"] for i in items]
         assert {c["aiType"] for c in unknown} == ({chosen} if name == chosen else set())   # 맞는 용량이 없으면 비운다
         assert outdoor and all("aiType" not in c for c in outdoor)

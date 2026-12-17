@@ -90,6 +90,8 @@ public class ReviewRepository {
                 USER_HELD.equals(holdCode) && last != null ? last.reason() : null,
                 rs.getBoolean("shd_required"), List.of(), last,
                 equipment && typeText.isString() ? typeText.asString() : null,
+                equipment && original.path("requirements").isObject()
+                        ? json.treeToValue(original.path("requirements"), ReviewItem.EquipmentRequirements.class) : null,
                 !equipment ? null : candidates.isArray() ? json.readerFor(CANDIDATES).readValue(candidates) : List.of());
     }
 

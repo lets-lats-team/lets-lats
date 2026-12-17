@@ -138,7 +138,8 @@ export function DrawingRegistration() {
     setBusy('판독 요청 중');
     try {
       const failed = analysis.data?.state === 'FAILED';
-      const body = JSON.stringify({ drawingId: documentId, documentIds });
+      const input = { drawingId: documentId, documentIds, scope: uploader.scope };
+      const body = JSON.stringify(input);
       const prev = analysisRequest.current;
       const id = failed || (prev.body !== null && prev.body !== body) ? newRequestId() : prev.id;
       analysisRequest.current = { id, body };
@@ -146,7 +147,7 @@ export function DrawingRegistration() {
         setLastFailedAnalysisId(analysisId);
         setAnalysisId('');
       }
-      const accepted = await drawingApi.startAnalysis(projectId, { drawingId: documentId, documentIds, requestId: id });
+      const accepted = await drawingApi.startAnalysis(projectId, { ...input, requestId: id });
       setAnalysisId(accepted.analysisId);
     } catch (cause) {
       setError(cause as Error);

@@ -28,6 +28,7 @@ export function LayersPage() {
   /** 담당자가 선택 칸을 바꾼 레이어. 후보를 미리 채운 칸이라도 바꾸면 'AI 후보' 표시를 지운다 */
   const [changed, setChanged] = useState<Set<string>>(new Set());
   const [confirm, setConfirm] = useState(false);
+  const [appliedChange, setAppliedChange] = useState(false);
   /** 수직 구간 계산 입력(선택). 다시 분석할 때는 A04 input 값으로, 처음이면 도면에서 찾은 층 수로 미리 채운다 */
   const [floorCount, setFloorCount] = useState('');
   const [floorHeight, setFloorHeight] = useState('');
@@ -62,17 +63,18 @@ export function LayersPage() {
     const gone = new Set(projectId ? useTrash.getState().layers[projectId] ?? [] : []);
     if (a?.layers.length) setRoles(Object.fromEntries(a.layers.map((l) => [l.name, gone.has(l.name) ? 'UNKNOWN' : initialRoleOf(l)])));
     setChanged(new Set());
+    setAppliedChange(false);
   }, [a?.analysisId, a?.layers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!a) return;
     // 분석이 바뀌면 처음부터. 같은 분석이 REVIEW가 되며 제안이 들어올 때는 고친 칸이 없을 때만 다시 채운다
     if (filledFor.current !== a.analysisId) { filledFor.current = a.analysisId; inputsEdited.current = false; } else if (inputsEdited.current) return;
-    const suggested = a.suggestedInputs?.floorCount?.value;
+    const suggested = a.suggestedInputs?.layerChange ? undefined : a.suggestedInputs?.floorCount?.value;
     setFloorCount(a.input.floorCount != null ? String(a.input.floorCount) : suggested != null ? String(suggested) : '');
     setFloorHeight(a.input.floorHeightM != null ? String(a.input.floorHeightM) : '');
     setUnit(a.input.unit === 'MM' || a.input.unit === 'M' ? a.input.unit : '');
-    setPipingMode(initialPipingMode(a));
+    setPipingMode(a.suggestedInputs?.layerChange && a.input.pipingMode === 'NEW_ROUTE' ? 'NEW_ROUTE' : initialPipingMode(a));
   }, [a?.analysisId, a?.state, a?.suggestedInputs, a?.input]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 휴지통에서 되돌리거나 여기서 지우면 역할을 맞춘다: 지운 레이어는 해당 없음, 되돌린 레이어는 처음 값
@@ -84,6 +86,7 @@ export function LayersPage() {
     const back = [...before].filter((n) => !hidden.has(n));
     const gone = [...hidden].filter((n) => !before.has(n));
     if (!back.length && !gone.length) return;
+    setAppliedChange(false);
     setRoles((r) => {
       const next = { ...r };
       gone.forEach((n) => { next[n] = 'UNKNOWN'; });
@@ -152,13 +155,32 @@ export function LayersPage() {
   const height = parseFloorHeight(floorHeight);
   const floorError = count.error ?? height.error;
   const suggestion = a.suggestedInputs?.floorCount ?? null;
+  const change = a.suggestedInputs?.layerChange;
+  const showChange = change && !hidden.has(change.layer) && !editedCount && !inputsEdited.current
+    && roles[change.layer] === change.fromRole;
+  const newRoute = pipingMode === 'NEW_ROUTE';
+  const hasEquipment = a.layers.some((l) => l.entityCount > 0 && roles[l.name] === 'UNIT_LABEL');
+  const first = a.stage === 'LAYER_ROLES';
+  const roleWarnings = confirm && newRoute ? a.layers.flatMap((l) => {
+    const candidate = candidateOf(l);
+    const previous = first
+      ? candidate?.status === 'SURE' && !candidate.statusInferred ? candidate.role : null
+      : l.role;
+    const current = roles[l.name];
+    if (!l.entityCount || !current || previous === current
+      || (previous !== 'REFRIGERANT_PIPE' && previous !== 'BRANCH_FITTING' && previous !== 'UNIT_LABEL')) return [];
+    if (appliedChange && !inputsEdited.current && editedCount === 1 && change?.layer === l.name
+      && change.fromRole === previous && change.role === current) return [];
+    return [{ name: l.name, previous, current }];
+  }) : [];
   const usingSuggestion = !!suggestion && count.value === suggestion.value;
   const modeSuggestion = a.suggestedInputs?.pipingMode && isPipingMode(a.suggestedInputs.pipingMode.value) ? a.suggestedInputs.pipingMode : null;
   const openConfirm = () => {
     if (floorError) return notify(floorError);
     setConfirm(true);
   };
-  const choose = (name: string, v: LayerRole) => {
+  const choose = (name: string, v: LayerRole, suggested = false) => {
+    setAppliedChange(suggested);
     setRoles({ ...roles, [name]: v });
     setChanged(new Set(changed).add(name));
   };
@@ -233,6 +255,18 @@ export function LayersPage() {
         </button>
       </div>
       <Info>레이어마다 역할을 지정하면 <b>layerRoles</b>를 포함해 A03으로 <b>새 분석</b>을 만듭니다. 이전 분석 결과는 덮어쓰지 않습니다. AI를 켠 작업은 첫 분석에서 역할 후보가 함께 나옵니다. 후보는 담당자가 확인하고 확정해야 반영됩니다.</Info>
+      {showChange && <Info kind="warn">
+        <div style={{ overflowWrap: 'anywhere' }}>
+          <b>도면 연결 결과에 따른 제안</b>
+          <div>{change.layer} 레이어를 {LAYER_ROLE_LABEL[change.fromRole]}에서 {LAYER_ROLE_LABEL[change.role]}로 바꿔 시험했습니다.</div>
+          <div>완성 계통 {change.beforeTrees}개 → {change.afterTrees}개, 연결 실내기 {change.beforeIndoor}대 → {change.afterIndoor}대</div>
+          <div>적용하면 이 레이어만 바뀝니다. 역할을 확정하면 새로 분석합니다.</div>
+          <button className="btn b-sec sm" onClick={() => {
+            choose(change.layer, change.role, true);
+            notify(`${change.layer} 역할을 바꿨습니다. 확인 후 역할을 확정해 주세요.`, 'ok');
+          }}>제안 적용</button>
+        </div>
+      </Info>}
       {candidates > 0
         ? <Info kind="demo">
           <b>AI가 {candidates === withEntities ? `${candidates}개를 모두` : `레이어 ${candidates}개를`} 채웠습니다.</b>{' '}
@@ -357,6 +391,21 @@ export function LayersPage() {
       <Modal open={confirm} onClose={() => setConfirm(false)} label="역할 확정">
         <h2>역할 확정 · 새 분석 만들기</h2>
         <p><b>{summary}</b></p>
+        {roleWarnings.length > 0 && (
+          <div className="info warn" role="alert">
+            <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+              <b>{first ? 'AI 추천' : '이전 확정값'}과 다른 역할이 {roleWarnings.length}개 있습니다.</b>
+              <div>배관이나 장비가 계통에서 빠질 수 있습니다. 의도한 변경이면 그대로 진행하세요.</div>
+              <ul style={{ maxHeight: '24vh', overflowY: 'auto', paddingLeft: 18 }} tabIndex={0} aria-label="변경된 주요 레이어">
+                {roleWarnings.map(({ name, previous, current }) => (
+                  <li key={name}><b>{name}</b>{hidden.has(name) && ' (목록에서 숨김)'}{' '}
+                    {LAYER_ROLE_LABEL[previous]} → {LAYER_ROLE_LABEL[current]}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+        {newRoute && !hasEquipment && <p className="info warn" role="alert">장비 라벨 역할로 읽을 개체가 없어 연결된 계통을 구성하기 어렵습니다. 실내기와 실외기가 있는 레이어를 확인해 주세요.</p>}
         {!hasPipe && <p className="info warn" role="alert">냉매 배관 역할 레이어가 없습니다. 이대로 확정하면 계통은 배관이 연결되지 않은 보류 상태가 되고 SHD 출력은 할 수 없습니다. 장비 수량 대조는 도면에서 모델이나 용량을 읽은 장비만 할 수 있습니다.</p>}
         {unchecked > 0 && <p className="info warn" role="alert">확인하지 않은 레이어가 {unchecked}개 있습니다. 이대로 확정하면 이 레이어는 계통 구성에 쓰지 않습니다.</p>}
         <p>{unknown ? `해당 없음 ${unknown}개는 계통 구성에 쓰지 않습니다. ` : ''}

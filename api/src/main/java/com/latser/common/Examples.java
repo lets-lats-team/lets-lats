@@ -1,6 +1,6 @@
 package com.latser.common;
 
-/** 계약 문서의 예시 값. 시험도 같은 값으로 요청을 만든다. 인하대 OAC-5-1처럼 설계서에 있는 값 외에는 가상 값이다. */
+/** 계약 문서의 예시 값. 시험도 같은 값으로 요청을 만든다. */
 public final class Examples {
     public static final String PROJECT_ID = "0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61";
     public static final String DOCUMENT_ID = "1c8d2e3f-4051-4b62-9c73-8d94ea5f6072";

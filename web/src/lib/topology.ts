@@ -1,4 +1,102 @@
-import type { Topology } from '../api/contracts';
+import type { Topology, TopologyFragment, TopologyLink } from '../api/contracts';
+
+export const ptKey = (x: number, y: number) => `${x}:${y}`;
+export const canAddLinks = (count: number, links: TopologyLink[]) => count + links.length <= 500;
+
+export function connectionGroups(t: Topology) {
+  const groups = new Map<string, { members: Set<number>; links: TopologyLink[] }>();
+  t.fragments.forEach((fr, f) => {
+    for (const link of fr.suggestions ?? []) {
+      if (!link.candidate) continue;
+      const group = groups.get(link.candidate) ?? { members: new Set<number>(), links: [] };
+      group.members.add(f);
+      group.links.push(link);
+      groups.set(link.candidate, group);
+    }
+  });
+  return groups;
+}
+
+/** 계통 전체에 실외기 기호가 없을 때만 워커가 받는 실외기 배관 끝을 대신 쓴다. */
+function normalizeOutdoors(fragments: TopologyFragment[], indexes: number[]) {
+  const positions = new Set<string>();
+  for (const f of indexes) {
+    const fr = fragments[f];
+    const units = fr.units.filter((p) => {
+      if (p.kind !== 'OUTDOOR') return true;
+      const k = ptKey(p.x, p.y);
+      if (positions.has(k)) return false;
+      positions.add(k);
+      return true;
+    });
+    if (units.length !== fr.units.length) fragments[f] = { ...fr, units };
+  }
+  if (positions.size) return positions.size;
+  const ends = indexes.flatMap((f) => fragments[f].terminals.filter((p) => p.kind === 'OUTDOOR').map((p) => ({ f, p })));
+  for (const { p } of ends) positions.add(ptKey(p.x, p.y));
+  if (positions.size === 1) {
+    const { f, p } = ends[0];
+    const fr = fragments[f];
+    fragments[f] = { ...fr, units: [...fr.units, p] };
+  }
+  return positions.size;
+}
+
+/** 화면에서 거른 뒤에도 도면과 지정 목록은 원래 묶음 번호를 함께 쓴다. */
+export function linkScope(t: Topology, value: string) {
+  const byKey = new Map<string, number[]>();
+  const owner = new Map<string, number | null>();
+  t.fragments.forEach((fr, f) => {
+    const key = (fr.holdReason === null ? 'done:' : 'open:') + fr.systemKey;
+    const parts = byKey.get(key) ?? [];
+    parts.push(f);
+    byKey.set(key, parts);
+    for (const p of [...fr.terminals, ...fr.units]) {
+      if (p.kind !== 'OPEN' && p.kind !== 'OUTDOOR') continue;
+      const k = ptKey(p.x, p.y);
+      owner.set(k, owner.has(k) && owner.get(k) !== f ? null : f);
+    }
+  });
+  const options = new Map<string, string>();
+  const unknown = new Set<number>();
+  const fragments = [...t.fragments];
+  for (const [key, indexes] of byKey) {
+    const parts = indexes.map((f) => t.fragments[f]);
+    const outdoors = normalizeOutdoors(fragments, indexes);
+    const done = key.startsWith('done:');
+    if (!done && (outdoors !== 1 || parts.some((p) => p.holdReason === 'NO_OUTDOOR' || p.holdReason === 'MULTIPLE_OUTDOOR'))) {
+      indexes.forEach((f) => unknown.add(f));
+      continue;
+    }
+    const count = parts.reduce((n, p) => n + p.indoorUnitCount, 0);
+    options.set(key, `${parts[0].systemKey} (${done ? '완성' : '미완성'}, 실내기 ${count}대)`);
+  }
+  if (unknown.size) options.set('unknown', `소속 미확인 배관 (${unknown.size}묶음)`);
+  const primary = value === 'unknown' ? unknown : new Set(byKey.get(value));
+  const related = new Set<number>();
+  const groups = connectionGroups(t);
+  const readOnly = value.startsWith('done:');
+  for (const [key, group] of groups) {
+    // 후보가 한쪽에만 기록돼도 반대편에서 찾는다. 겹친 좌표는 어느 쪽에도 배정하지 않는다.
+    for (const link of group.links) {
+      for (const point of [link.from, link.to]) {
+        const f = owner.get(ptKey(...point));
+        if (f != null) group.members.add(f);
+      }
+    }
+    if (!value) continue;
+    if (readOnly || ![...group.members].some((f) => primary.has(f))) groups.delete(key);
+    else for (const f of group.members) if (!primary.has(f)) related.add(f);
+  }
+  return { topology: { ...t, fragments }, options, primary, related, unknown, groups, readOnly };
+}
+
+export function groupSelected(group: TopologyLink[], links: TopologyLink[]) {
+  const selected = links.filter((l) => l.candidate === group[0].candidate);
+  return selected.length === group.length && group.every((row) => selected.some((l) =>
+    l.floors === 0 && l.from[0] === row.from[0] && l.from[1] === row.from[1]
+    && l.to[0] === row.to[0] && l.to[1] === row.to[1]));
+}
 
 /** 묶음 보류 사유. 새 값이 더해질 수 있어 모르는 값은 "확인 필요" */
 const HOLD: Record<string, string> = {

@@ -233,7 +233,21 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.suggestedInputs.floorCount.value").value(3))
                 .andExpect(jsonPath("$.suggestedInputs.floorCount.evidenceText").value("1층, 2층, 3층, 지붕층"))
                 .andExpect(jsonPath("$.suggestedInputs.floorCount.sourceRefId").value(nullValue()))
-                .andExpect(jsonPath("$.suggestedInputs.pipingMode").value(nullValue()));
+                .andExpect(jsonPath("$.suggestedInputs.pipingMode").value(nullValue()))
+                .andExpect(jsonPath("$.suggestedInputs.layerChange").value(nullValue()));
+
+        jdbc.update("""
+                UPDATE analysis SET suggested_inputs_json = '{"layerChange":{
+                    "layer":"IDU","fromRole":"UNKNOWN","role":"UNIT_LABEL",
+                    "beforeTrees":0,"afterTrees":2,"beforeIndoor":0,"afterIndoor":23}}'
+                WHERE id = ?""", aid);
+        mvc.perform(get("/api/analyses/" + analysisId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.suggestedInputs.layerChange.layer").value("IDU"))
+                .andExpect(jsonPath("$.suggestedInputs.layerChange.fromRole").value("UNKNOWN"))
+                .andExpect(jsonPath("$.suggestedInputs.layerChange.role").value("UNIT_LABEL"))
+                .andExpect(jsonPath("$.suggestedInputs.layerChange.afterTrees").value(2))
+                .andExpect(jsonPath("$.suggestedInputs.layerChange.afterIndoor").value(23));
     }
 
     @Test

@@ -22,7 +22,9 @@ public record TopologyView(
             @Schema(description = "이 묶음에 속한 실내기 수", example = "3") int indoorUnitCount,
             List<Pipe> pipes,
             List<Terminal> terminals,
-            List<Unit> units) {
+            List<Unit> units,
+            @Schema(description = "같은 후보 번호의 접속을 모두 확인한 뒤 함께 적용한다. 좌표 단위는 mm다")
+            List<TopologyHints.LinkHint> suggestions) {
     }
 
     @Schema(name = "TopologyPipe", description = "배관 폴리라인(mm)")
@@ -31,7 +33,7 @@ public record TopologyView(
             @Size(min = 2) List<@Size(min = 2, max = 2) List<Double>> points) {
     }
 
-    @Schema(name = "TopologyTerminal", description = "배관 끝점(mm). kind는 OPEN, INDOOR, OUTDOOR, UNIT")
+    @Schema(name = "TopologyTerminal", description = "배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다.")
     public record Terminal(
             @Schema(example = "1200.0") double x,
             @Schema(example = "3400.0") double y,

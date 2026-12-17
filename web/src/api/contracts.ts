@@ -54,6 +54,7 @@ export interface SourceRef { handle: string; layer: string; x: number; y: number
 /** DRAWING 설비 도면, BOQ 공내역서, SPEC 시방서, NOTICE 공고문 */
 export type DocumentRole = components['schemas']['DocumentRole'];
 export interface DocumentMeta {
+  scope?: AnalysisScope | null;
   documentId: string;
   fileName: string;
   sizeBytes: number;
@@ -98,6 +99,8 @@ export interface LayerAiCandidate {
   evidenceSamples: string[];
   /** 서버가 null로 주면(이 필드가 생기기 전 분석) SURE로 둔다 */
   status: AiCandidateStatus;
+  /** 신뢰도 기록이 없어 이전 화면과 같은 기본값을 쓴 경우 */
+  statusInferred?: boolean;
   /** AI가 쓴 판단 이유 한 문장. 없으면 null */
   reason: string | null;
   /** HELD일 때 보류 코드(AI_NO_EVIDENCE, AI_OUT_OF_DOMAIN, CAD_NO_INDOOR_LINK, CAD_NO_OUTDOOR_LINK, CAD_MIXED_LAYER). 그 밖에는 null */
@@ -152,7 +155,14 @@ export type ValueType = ReviewValue['valueType'];
 export interface ModelCandidate { model: string; name?: string | null; coolingKw?: number | null; reason?: string | null }
 /** 전체 모델 목록(A17 GET /api/catalog/models) */
 export interface CatalogModel {
+  typeName?: string | null;
   model: string; name?: string | null; coolingKw?: number | null; kind?: string | null;
+  heatingKw?: number | null;
+  powerSupply?: string | null;
+  refrigerant?: string | null;
+  maxIndoor?: number | null;
+  minRatio?: number | null;
+  maxRatio?: number | null;
   /** 실외기 시리즈 이름(예: SUPER 5). 실내기는 null */
   series?: string | null;
   /** LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 SHD 출력이 SHD_MODEL_UNSUPPORTED로 막힌다 */
@@ -172,6 +182,11 @@ export interface ValueItem {
   holdReason: string;
   shdRequired: boolean;
   modelCandidates: ModelCandidate[];
+  typeText?: string | null;
+  requirements?: {
+    heatingKw?: number | null; powerSupply?: string | null; refrigerant?: string | null; ambiguous: boolean;
+    documentModel?: string | null; documentNotes?: string[] | null;
+  } | null;
   /** 마지막으로 고친 사람 · 시각 · 이유 */
   lastBy?: string;
   lastAt?: string;
@@ -310,8 +325,8 @@ export interface AnalysisScope { building?: string | null; floors?: string[] | n
 /* ---------- 배관 잇기 (A04B GET /api/analyses/{id}/topology, A03 topologyHints) ----------
    좌표는 mm, y가 위쪽(A04 preview와 같다) */
 export type Point = [number, number];
-/** 끝: OPEN(이을 수 있는 열린 끝) · INDOOR(실내기가 닿음) · OUTDOOR · UNIT(종류 모름) */
-export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
+/** OPEN만 이을 수 있다. PENDING_UNIT은 장비 접속이 의심되는 위치다. */
+export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | 'PENDING_UNIT' | (string & {});
 export type UnitKind = 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
 export interface TopologyTerminal { x: number; y: number; kind: TerminalKind }
 export interface TopologyUnit { x: number; y: number; kind: UnitKind }
@@ -323,6 +338,7 @@ export interface TopologyFragment {
   pipes: { points: Point[] }[];
   terminals: TopologyTerminal[];
   units: TopologyUnit[];
+  suggestions?: TopologyLink[];
 }
 export interface Topology {
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
@@ -332,7 +348,7 @@ export interface Topology {
   fragments: TopologyFragment[];
 }
 /** from · to는 받은 terminals(실외기면 units) 좌표 그대로. floors: 실외기가 위면 양수, 같은 층 0, 아래면 음수 */
-export interface TopologyLink { from: Point; to: Point; floors: number }
+export interface TopologyLink { from: Point; to: Point; floors: number; candidate?: string | null }
 export interface TopologyUnitHint { x: number; y: number; kind: 'OUTDOOR' | 'INDOOR' }
 export interface TopologyHints { links: TopologyLink[]; units: TopologyUnitHint[] }
 /** floorCount: 도면 글자에서 찾은 지상 층 수(value)와 근거 문구(evidenceText) */

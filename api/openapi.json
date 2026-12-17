@@ -1429,6 +1429,108 @@
         ]
       }
     },
+    "/api/exports/{exportId}/comparison" : {
+      "get" : {
+        "operationId" : "comparison",
+        "parameters" : [
+          {
+            "example" : "6c3d5e7f-8091-4a23-db45-e6f708192a34",
+            "in" : "path",
+            "name" : "exportId",
+            "required" : true,
+            "schema" : {
+              "type" : "string",
+              "format" : "uuid"
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ExportComparison"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "401" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "UNAUTHENTICATED" : {
+                    "summary" : "로그인이 필요합니다.",
+                    "value" : {
+                      "code" : "UNAUTHENTICATED",
+                      "detail" : "로그인이 필요합니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/comparison",
+                      "status" : 401,
+                      "title" : "Unauthorized",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Unauthorized"
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "summary" : "이 자료에 접근할 권한이 없습니다.",
+                    "value" : {
+                      "code" : "FORBIDDEN",
+                      "detail" : "이 자료에 접근할 권한이 없습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/comparison",
+                      "status" : 403,
+                      "title" : "Forbidden",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Forbidden"
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "NOT_FOUND" : {
+                    "summary" : "자료를 찾을 수 없습니다.",
+                    "value" : {
+                      "code" : "NOT_FOUND",
+                      "detail" : "자료를 찾을 수 없습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/comparison",
+                      "status" : 404,
+                      "title" : "Not Found",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Not Found"
+          }
+        },
+        "summary" : "A07 SHD를 생성한 시점의 배관 규격과 장비 대조 기준",
+        "tags" : [
+          "export-controller"
+        ]
+      }
+    },
     "/api/exports/{exportId}/lats-checks" : {
       "post" : {
         "operationId" : "createLatsCheck",
@@ -3350,8 +3452,33 @@
             "description" : "냉방 용량(kW)",
             "example" : 7.2
           },
+          "heatingKw" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "난방 용량(kW)",
+            "example" : 39.2,
+            "nullable" : true
+          },
           "kind" : {
             "$ref" : "#/components/schemas/ElementKind"
+          },
+          "maxIndoor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 20,
+            "nullable" : true
+          },
+          "maxRatio" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 1.3,
+            "nullable" : true
+          },
+          "minRatio" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 0.5,
+            "nullable" : true
           },
           "model" : {
             "type" : "string",
@@ -3361,6 +3488,17 @@
             "type" : "string",
             "description" : "제품 이름. modelCandidates의 name과 같다",
             "example" : "인공지능 3.0 듀얼베인 카세트 - 일반"
+          },
+          "powerSupply" : {
+            "type" : "string",
+            "description" : "상과 선 수, 전압, 주파수",
+            "example" : "3/4/380/60",
+            "nullable" : true
+          },
+          "refrigerant" : {
+            "type" : "string",
+            "example" : "R410A",
+            "nullable" : true
           },
           "series" : {
             "type" : "string",
@@ -3372,6 +3510,12 @@
             "type" : "boolean",
             "description" : "LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 이 모델이 든 SHD 출력은 SHD_MODEL_UNSUPPORTED로 막힌다",
             "example" : true
+          },
+          "typeName" : {
+            "type" : "string",
+            "description" : "카탈로그의 제품 형식",
+            "example" : "천장형 카세트 4Way 듀얼베인",
+            "nullable" : true
           }
         },
         "required" : [
@@ -3407,6 +3551,90 @@
           "SKIPPED"
         ],
         "example" : "PASS"
+      },
+      "ComparisonSegment" : {
+        "type" : "object",
+        "properties" : {
+          "branchModel" : {
+            "type" : "string",
+            "example" : "PBL-3501H2",
+            "nullable" : true
+          },
+          "branchSource" : {
+            "type" : "string",
+            "example" : "ATTRIBUTE",
+            "nullable" : true
+          },
+          "confirmedGasMm" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 15.88,
+            "nullable" : true
+          },
+          "confirmedLiquidMm" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 9.52,
+            "nullable" : true
+          },
+          "drawingGasMm" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 12.7,
+            "nullable" : true
+          },
+          "drawingLiquidMm" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 6.35,
+            "nullable" : true
+          },
+          "elbows" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 1
+          },
+          "gasSource" : {
+            "type" : "string",
+            "example" : "LABEL",
+            "nullable" : true
+          },
+          "indoorModel" : {
+            "type" : "string",
+            "example" : "RNW040PC2S",
+            "nullable" : true
+          },
+          "lengthM" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 4.0
+          },
+          "liquidSource" : {
+            "type" : "string",
+            "example" : "LEGEND",
+            "nullable" : true
+          },
+          "path" : {
+            "type" : "string",
+            "description" : "실외기 아래 첫 구간은 0이고 다음 분지마다 자식 순번을 붙인다",
+            "example" : "01"
+          },
+          "segmentKey" : {
+            "type" : "string",
+            "example" : "seg-3"
+          },
+          "tag" : {
+            "type" : "string",
+            "example" : "2",
+            "nullable" : true
+          }
+        },
+        "required" : [
+          "elbows",
+          "lengthM",
+          "path",
+          "segmentKey"
+        ]
       },
       "ComparisonValue" : {
         "type" : "object",
@@ -3779,13 +4007,13 @@
           "externalRef" : {
             "type" : "string",
             "description" : "현장 또는 공고 ID",
-            "example" : "R26BK01381968",
+            "example" : "SAMPLE-001",
             "nullable" : true
           },
           "name" : {
             "type" : "string",
             "description" : "작업 이름",
-            "example" : "한신대 예배당 냉난방기 교체",
+            "example" : "A동 냉난방기 교체",
             "maxLength" : 200,
             "minLength" : 1
           }
@@ -3876,7 +4104,7 @@
           "loginId" : {
             "type" : "string",
             "description" : "로그인 아이디(소문자)",
-            "example" : "kim.design"
+            "example" : "sample.design"
           },
           "role" : {
             "type" : "string",
@@ -4082,6 +4310,54 @@
         ],
         "example" : "PIPE_SEGMENT"
       },
+      "EquipmentRequirements" : {
+        "type" : "object",
+        "description" : "장비일람표의 요구 규격과 첨부 문서의 지정 근거",
+        "properties" : {
+          "ambiguous" : {
+            "type" : "boolean",
+            "example" : false
+          },
+          "documentModel" : {
+            "type" : "string",
+            "description" : "도면 원문과 별도로 확인한 문서 지정 모델",
+            "example" : "RNW072QT2S",
+            "nullable" : true
+          },
+          "documentNotes" : {
+            "type" : "array",
+            "description" : "문서 출처와 장비 조건 및 확인 사유",
+            "example" : [
+              "내역서 3쪽 / 에너지 효율 1등급 충족 여부 확인 필요"
+            ],
+            "items" : {
+              "type" : "string",
+              "description" : "문서 출처와 장비 조건 및 확인 사유",
+              "example" : "내역서 3쪽 / 에너지 효율 1등급 충족 여부 확인 필요"
+            },
+            "nullable" : true
+          },
+          "heatingKw" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 37.5,
+            "nullable" : true
+          },
+          "powerSupply" : {
+            "type" : "string",
+            "example" : "3/4/380/60",
+            "nullable" : true
+          },
+          "refrigerant" : {
+            "type" : "string",
+            "example" : "R410A",
+            "nullable" : true
+          }
+        },
+        "required" : [
+          "ambiguous"
+        ]
+      },
       "EquipmentValue" : {
         "type" : "object",
         "description" : "장비 (SHD 필수)",
@@ -4133,6 +4409,42 @@
         "required" : [
           "exportId",
           "state"
+        ]
+      },
+      "ExportComparison" : {
+        "type" : "object",
+        "description" : "출력 시점에 고정한 비교 기준. 이전 출력에 없는 도면값은 null이다",
+        "properties" : {
+          "exportId" : {
+            "type" : "string",
+            "format" : "uuid",
+            "example" : "6c3d5e7f-8091-4a23-db45-e6f708192a34"
+          },
+          "outdoorModel" : {
+            "type" : "string",
+            "example" : "RPUW122X9V"
+          },
+          "segments" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ComparisonSegment"
+            }
+          },
+          "systemName" : {
+            "type" : "string",
+            "example" : "ODU-1"
+          },
+          "targetVersion" : {
+            "type" : "string",
+            "example" : "1.9.14.0"
+          }
+        },
+        "required" : [
+          "exportId",
+          "outdoorModel",
+          "segments",
+          "systemName",
+          "targetVersion"
         ]
       },
       "ExportFormat" : {
@@ -4247,7 +4559,7 @@
           },
           "downloadUrl" : {
             "type" : "string",
-            "example" : "https://latser-files.s3.ap-northeast-2.amazonaws.com/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=def456",
+            "example" : "https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE",
             "nullable" : true
           },
           "errorCode" : {
@@ -4787,6 +5099,51 @@
           "role"
         ]
       },
+      "LayerChange" : {
+        "type" : "object",
+        "description" : "레이어 역할 하나를 바꿔 비교한 완성 계통 수와 그 계통에 연결된 실내기 수",
+        "properties" : {
+          "afterIndoor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 23
+          },
+          "afterTrees" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 2
+          },
+          "beforeIndoor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 0
+          },
+          "beforeTrees" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 0
+          },
+          "fromRole" : {
+            "$ref" : "#/components/schemas/LayerRole"
+          },
+          "layer" : {
+            "type" : "string",
+            "example" : "IDU"
+          },
+          "role" : {
+            "$ref" : "#/components/schemas/LayerRole"
+          }
+        },
+        "required" : [
+          "afterIndoor",
+          "afterTrees",
+          "beforeIndoor",
+          "beforeTrees",
+          "fromRole",
+          "layer",
+          "role"
+        ]
+      },
       "LayerRole" : {
         "type" : "string",
         "description" : "레이어 역할 12종",
@@ -4892,13 +5249,13 @@
           "loginId" : {
             "type" : "string",
             "description" : "로그인 아이디. 앞뒤 공백을 지우고 소문자로 바꿔 찾는다",
-            "example" : "kim.design",
+            "example" : "sample.design",
             "minLength" : 1
           },
           "password" : {
             "type" : "string",
             "description" : "공백을 자르지 않는다",
-            "example" : "correct-horse-battery",
+            "example" : "example-password-only",
             "minLength" : 1
           }
         },
@@ -5437,12 +5794,12 @@
           },
           "externalRef" : {
             "type" : "string",
-            "example" : "R26BK01381968",
+            "example" : "SAMPLE-001",
             "nullable" : true
           },
           "name" : {
             "type" : "string",
-            "example" : "한신대 예배당 냉난방기 교체"
+            "example" : "A동 냉난방기 교체"
           },
           "projectId" : {
             "type" : "string",
@@ -5491,7 +5848,7 @@
           },
           "externalRef" : {
             "type" : "string",
-            "example" : "R26BK01381968",
+            "example" : "SAMPLE-001",
             "nullable" : true
           },
           "latestAnalysis" : {
@@ -5510,7 +5867,7 @@
           },
           "name" : {
             "type" : "string",
-            "example" : "한신대 예배당 냉난방기 교체"
+            "example" : "A동 냉난방기 교체"
           },
           "projectId" : {
             "type" : "string",
@@ -5614,6 +5971,20 @@
           },
           "original" : {
             "$ref" : "#/components/schemas/ReviewValue"
+          },
+          "requirements" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/EquipmentRequirements"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
           },
           "shdRequired" : {
             "type" : "boolean",
@@ -5996,17 +6367,17 @@
           "loginId" : {
             "type" : "string",
             "description" : "영문 소문자, 숫자, `.`, `_`, `-`로 4~32자. 앞뒤 공백을 지우고 소문자로 바꿔 저장한다",
-            "example" : "kim.design"
+            "example" : "sample.design"
           },
           "password" : {
             "type" : "string",
             "description" : "10자 이상, UTF-8 72바이트 이하. 공백을 자르지 않는다",
-            "example" : "correct-horse-battery"
+            "example" : "example-password-only"
           },
           "signupCode" : {
             "type" : "string",
             "description" : "운영자에게 받은 베타 가입 코드. 비었거나 틀리면 403",
-            "example" : "beta-2026-xxxxxxxx",
+            "example" : "EXAMPLE-CODE",
             "nullable" : true
           }
         },
@@ -6067,12 +6438,26 @@
       },
       "SuggestedInputs" : {
         "type" : "object",
-        "description" : "첫 분석이 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다",
+        "description" : "분석에서 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다",
         "properties" : {
           "floorCount" : {
             "oneOf" : [
               {
                 "$ref" : "#/components/schemas/FloorCountSuggestion"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
+          },
+          "layerChange" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/LayerChange"
               },
               {
                 "type" : "string",
@@ -6184,6 +6569,13 @@
               "$ref" : "#/components/schemas/TopologyPipe"
             }
           },
+          "suggestions" : {
+            "type" : "array",
+            "description" : "같은 후보 번호의 접속을 모두 확인한 뒤 함께 적용한다. 좌표 단위는 mm다",
+            "items" : {
+              "$ref" : "#/components/schemas/TopologyLinkHint"
+            }
+          },
           "systemKey" : {
             "type" : "string",
             "example" : "OAC-5-1"
@@ -6204,6 +6596,7 @@
         "required" : [
           "indoorUnitCount",
           "pipes",
+          "suggestions",
           "systemKey",
           "terminals",
           "units"
@@ -6263,11 +6656,18 @@
         "type" : "object",
         "description" : "열린 끝과 열린 끝 또는 실외기를 잇는 지정",
         "properties" : {
+          "candidate" : {
+            "type" : "string",
+            "description" : "도면에서 다시 확인할 같은 층 연결 후보 묶음. 직접 지정하면 생략한다",
+            "example" : "GAP-1234567890abcdef",
+            "nullable" : true,
+            "pattern" : "(CONTACT|GAP)-[0-9a-f]{16}"
+          },
           "floors" : {
             "type" : "integer",
             "format" : "int32",
             "description" : "층 차이. 층(to) - 층(from)",
-            "example" : 2,
+            "example" : 0,
             "maximum" : 100,
             "minimum" : -100
           },
@@ -6352,7 +6752,7 @@
       },
       "TopologyTerminal" : {
         "type" : "object",
-        "description" : "배관 끝점(mm). kind는 OPEN, INDOOR, OUTDOOR, UNIT",
+        "description" : "배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다.",
         "properties" : {
           "kind" : {
             "type" : "string",
@@ -6534,7 +6934,7 @@
           },
           "uploadUrl" : {
             "type" : "string",
-            "example" : "https://latser-files.s3.ap-northeast-2.amazonaws.com/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=abc123"
+            "example" : "https://storage.example.invalid/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=EXAMPLE"
           }
         },
         "required" : [

@@ -59,6 +59,25 @@ test('도면 등록 화면(A02A · A02 계약): 문서 종류별로 올리고, .
   expect(sent.length).toBe(before);
 });
 
+test('대조 범위는 입력 후 올린 문서와 판독 요청에만 보낸다', async ({ page }) => {
+  await page.goto('/#projects');
+  await signupAndLogin(page);
+  await page.goto('/#register');
+  await page.getByLabel('작업명', { exact: true }).fill('층 범위 시험');
+  await page.getByLabel('설비 도면').setInputFiles({ ...file('시험.dxf'), buffer: Buffer.from(dxf) });
+  await page.getByRole('button', { name: '작업 만들기' }).click();
+  await page.getByLabel('대조 건물').fill('연구동');
+  await page.getByLabel('대조 층').fill('2층, 3층');
+  const scope = { building: '연구동', floors: ['2층', '3층'] };
+  const doc = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/documents'));
+  await page.getByLabel('내역서 파일').setInputFiles(file('내역서.pdf'));
+  expect((await doc).postDataJSON().scope).toEqual(scope);
+  await expect(page.locator('.file', { hasText: '내역서.pdf' })).toContainText('등록됨');
+  const analysis = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/analyses'));
+  await page.getByRole('button', { name: '판독 시작' }).click();
+  expect((await analysis).postDataJSON().scope).toEqual(scope);
+});
+
 test('파일이 올라가지 않으면 다시 올리기로 A02A부터 새로 받는다', async ({ page }) => {
   const uploads: string[] = [];
   const requestIds: string[] = [];
@@ -150,7 +169,8 @@ async function createProject(page: Page, name: string) {
 
 test('X로 고른 도면을 취소하고, 등록한 도면과 문서를 서버에서도 지운다', async ({ page }) => {
   const deleted: string[] = [];
-  const analysed: { documentIds: string[] }[] = [];
+  const scope = { building: '연구동', floors: ['2층', '3층'] };
+  const analysed: { documentIds: string[]; scope?: typeof scope }[] = [];
   page.on('request', (r) => {
     if (r.method() === 'DELETE') deleted.push(r.url());
     if (r.method() === 'POST' && /\/analyses$/.test(r.url())) analysed.push(r.postDataJSON());
@@ -179,7 +199,8 @@ test('X로 고른 도면을 취소하고, 등록한 도면과 문서를 서버�
   await page.getByRole('button', { name: '도면 올리기' }).click();
   await expect(page.getByRole('button', { name: '판독 시작' })).toBeVisible();
 
-  // 지운 문서는 판독에 들어가지 않는다
+  await page.getByLabel('대조 건물').fill(scope.building);
+  await page.getByLabel('대조 층').fill(scope.floors.join(', '));
   await page.getByLabel('내역서 파일').setInputFiles([file('맞는내역서.xlsx'), file('잘못내역서.pdf')]);
   await expect(page.getByText('등록된 문서 2개를 함께 판독합니다.')).toBeVisible();
   await page.getByRole('button', { name: '파일 지우기: 잘못내역서.pdf' }).click();
@@ -188,6 +209,9 @@ test('X로 고른 도면을 취소하고, 등록한 도면과 문서를 서버�
   await page.getByRole('button', { name: '판독 시작' }).click();
   await expect(page.getByRole('heading', { name: '레이어 목록' })).toBeVisible();
   expect(analysed[0].documentIds).toHaveLength(1);
+  expect(deleted).toHaveLength(2);
+  expect(deleted[1].split('/').pop()).not.toBe(analysed[0].documentIds[0]);
+  expect(analysed[0].scope).toEqual(scope);
 
   // 판독에 쓴 문서는 지우지 않고 이유를 알린다
   await page.getByRole('button', { name: '파일 지우기: 맞는내역서.xlsx' }).click();

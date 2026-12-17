@@ -152,6 +152,10 @@ export class RealApiAdapter implements ApiAdapter {
     return fromExportView(await http<components['schemas']['ExportView']>('GET', `/api/exports/${exportId}`, undefined, signal));
   }
   /** A08. 응답은 latsCheckId뿐 */
+  getExportComparison(exportId: string, signal: AbortSignal) {
+    return http<components['schemas']['ExportComparison']>('GET', `/api/exports/${encodeURIComponent(exportId)}/comparison`, undefined, signal);
+  }
+
   submitLatsCheck(exportId: string, body: LatsCheckBody) {
     return http<components['schemas']['LatsCheckCreated']>('POST', `/api/exports/${exportId}/lats-checks`, body);
   }

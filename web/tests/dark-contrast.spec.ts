@@ -6,7 +6,7 @@ test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'MSW 목 계정 시험');
 const dxf = ['0', 'SECTION', '2', 'ENTITIES', '0', 'LINE', '8', 'REFRIGERANT', '10', '0', '20', '0', '11', '1', '21', '1', '0', 'ENDSEC', '0', 'EOF', ''].join('\n');
 
 /** 다크 모드에서 버튼(.btn)이 바탕에 묻히지 않는지: 테두리나 바탕이 1.6:1, 글자가 3:1 이상 */
-const views = ['projects', 'register?p=p_inha', 'layers?p=p_inha', 'review?p=p_inha', 'table?p=p_inha', 'summary?p=p_inha', 'compare?p=p_inha', 'exports?p=p_inha', 'account'];
+const views = ['projects', 'register?p=p_sample_b', 'layers?p=p_sample_b', 'review?p=p_sample_b', 'table?p=p_sample_b', 'summary?p=p_sample_b', 'compare?p=p_sample_b', 'exports?p=p_sample_b', 'account'];
 test('다크 모드에서 버튼이 바탕에 묻히지 않는다', async ({ page }) => {
   test.skip(test.info().project.name === 'phone', '같은 CSS라 데스크톱에서만 본다');
   await page.emulateMedia({ colorScheme: 'dark' });

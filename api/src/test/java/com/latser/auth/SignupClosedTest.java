@@ -16,7 +16,7 @@ class SignupClosedTest {
     @ValueSource(strings = {"", "short-code-15ch", "\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00"})
     void signupIsClosed(String configured) {
         AuthController controller = new AuthController(null, new BCryptPasswordEncoder(4), null, null, configured);
-        SignupRequest request = new SignupRequest(configured, "kim.design", "correct-horse-battery", "설계 담당");
+        SignupRequest request = new SignupRequest(configured, "sample.design", "example-password-only", "설계 담당");
         assertThatThrownBy(() -> controller.signup(request))
                 .isInstanceOfSatisfying(ApiException.class, e -> org.assertj.core.api.Assertions.assertThat(e.code())
                         .isEqualTo(ErrorCode.SIGNUP_CODE_INVALID));

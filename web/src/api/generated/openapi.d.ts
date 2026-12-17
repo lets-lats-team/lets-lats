@@ -215,6 +215,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exports/{exportId}/comparison": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A07 SHD를 생성한 시점의 배관 규격과 장비 대조 기준 */
+        get: operations["comparison"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/exports/{exportId}/lats-checks": {
         parameters: {
             query?: never;
@@ -601,7 +618,28 @@ export interface components {
              * @example 7.2
              */
             coolingKw: number;
+            /**
+             * Format: double
+             * @description 난방 용량(kW)
+             * @example 39.2
+             */
+            heatingKw?: number | null;
             kind: components["schemas"]["ElementKind"];
+            /**
+             * Format: int32
+             * @example 20
+             */
+            maxIndoor?: number | null;
+            /**
+             * Format: double
+             * @example 1.3
+             */
+            maxRatio?: number | null;
+            /**
+             * Format: double
+             * @example 0.5
+             */
+            minRatio?: number | null;
             /** @example RNW072PA2S */
             model: string;
             /**
@@ -609,6 +647,13 @@ export interface components {
              * @example 인공지능 3.0 듀얼베인 카세트 - 일반
              */
             name: string;
+            /**
+             * @description 상과 선 수, 전압, 주파수
+             * @example 3/4/380/60
+             */
+            powerSupply?: string | null;
+            /** @example R410A */
+            refrigerant?: string | null;
             /**
              * @description LATS 제품 시리즈. 실외기만 있고 실내기는 시리즈가 없어 null이다
              * @example SUPER 5
@@ -619,6 +664,11 @@ export interface components {
              * @example true
              */
             shdVerified: boolean;
+            /**
+             * @description 카탈로그의 제품 형식
+             * @example 천장형 카세트 4Way 듀얼베인
+             */
+            typeName?: string | null;
         };
         CheckStep: {
             /** @example 경고 0건 */
@@ -631,6 +681,57 @@ export interface components {
          * @enum {string}
          */
         CheckStepResult: "PASS" | "FAIL" | "SKIPPED";
+        ComparisonSegment: {
+            /** @example PBL-3501H2 */
+            branchModel?: string | null;
+            /** @example ATTRIBUTE */
+            branchSource?: string | null;
+            /**
+             * Format: double
+             * @example 15.88
+             */
+            confirmedGasMm?: number | null;
+            /**
+             * Format: double
+             * @example 9.52
+             */
+            confirmedLiquidMm?: number | null;
+            /**
+             * Format: double
+             * @example 12.7
+             */
+            drawingGasMm?: number | null;
+            /**
+             * Format: double
+             * @example 6.35
+             */
+            drawingLiquidMm?: number | null;
+            /**
+             * Format: int32
+             * @example 1
+             */
+            elbows: number;
+            /** @example LABEL */
+            gasSource?: string | null;
+            /** @example RNW040PC2S */
+            indoorModel?: string | null;
+            /**
+             * Format: double
+             * @example 4
+             */
+            lengthM: number;
+            /** @example LEGEND */
+            liquidSource?: string | null;
+            /**
+             * @description 실외기 아래 첫 구간은 0이고 다음 분지마다 자식 순번을 붙인다
+             * @example 01
+             */
+            path: string;
+            /** @example seg-3 */
+            segmentKey: string;
+            /** @example 2 */
+            tag?: string | null;
+        };
         /** @description 도면 값과 문서 값의 대조 */
         ComparisonValue: {
             /**
@@ -777,12 +878,12 @@ export interface components {
             aiEnabled?: boolean | null;
             /**
              * @description 현장 또는 공고 ID
-             * @example R26BK01381968
+             * @example SAMPLE-001
              */
             externalRef?: string | null;
             /**
              * @description 작업 이름
-             * @example 한신대 예배당 냉난방기 교체
+             * @example A동 냉난방기 교체
              */
             name: string;
         };
@@ -833,7 +934,7 @@ export interface components {
             displayName: string;
             /**
              * @description 로그인 아이디(소문자)
-             * @example kim.design
+             * @example sample.design
              */
             loginId: string;
             /**
@@ -933,6 +1034,32 @@ export interface components {
          * @enum {string}
          */
         ElementKind: "PIPE_SEGMENT" | "OUTDOOR_UNIT" | "INDOOR_UNIT" | "BRANCH_FITTING" | "RISER";
+        /** @description 장비일람표의 요구 규격과 첨부 문서의 지정 근거 */
+        EquipmentRequirements: {
+            /** @example false */
+            ambiguous: boolean;
+            /**
+             * @description 도면 원문과 별도로 확인한 문서 지정 모델
+             * @example RNW072QT2S
+             */
+            documentModel?: string | null;
+            /**
+             * @description 문서 출처와 장비 조건 및 확인 사유
+             * @example [
+             *       "내역서 3쪽 / 에너지 효율 1등급 충족 여부 확인 필요"
+             *     ]
+             */
+            documentNotes?: string[] | null;
+            /**
+             * Format: double
+             * @example 37.5
+             */
+            heatingKw?: number | null;
+            /** @example 3/4/380/60 */
+            powerSupply?: string | null;
+            /** @example R410A */
+            refrigerant?: string | null;
+        };
         /** @description 장비 (SHD 필수) */
         EquipmentValue: {
             /**
@@ -958,6 +1085,21 @@ export interface components {
              */
             exportId: string;
             state: components["schemas"]["ExportState"];
+        };
+        /** @description 출력 시점에 고정한 비교 기준. 이전 출력에 없는 도면값은 null이다 */
+        ExportComparison: {
+            /**
+             * Format: uuid
+             * @example 6c3d5e7f-8091-4a23-db45-e6f708192a34
+             */
+            exportId: string;
+            /** @example RPUW122X9V */
+            outdoorModel: string;
+            segments: components["schemas"]["ComparisonSegment"][];
+            /** @example ODU-1 */
+            systemName: string;
+            /** @example 1.9.14.0 */
+            targetVersion: string;
         };
         /**
          * @description 출력 형식. LATS에 넘기는 형식은 SHD 하나다
@@ -1020,7 +1162,7 @@ export interface components {
              * @example 2026-11-26T09:45:00Z
              */
             downloadExpiresAt?: string | null;
-            /** @example https://latser-files.s3.ap-northeast-2.amazonaws.com/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=def456 */
+            /** @example https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE */
             downloadUrl?: string | null;
             /**
              * @description 실패 코드. 알려진 값: RETRY_EXHAUSTED(시도 소진), WORKER_ERROR(서버 처리 오류. RUNNING이면 다시 돌리는 중이고 3회를 다 쓰면 이 코드로 FAILED), SHD_MODEL_UNSUPPORTED(스냅샷의 장비 모델이 카탈로그에 없거나 종류가 다르거나 계열이 섞임), SHD_INVALID_SNAPSHOT(스냅샷 구조나 값이 SHD 생성 조건에 어긋남), SHD_READBACK_MISMATCH(생성한 SHD 형식 확인이나 역읽기 값이 다름), TARGET_VERSION_MISMATCH(출력 대상 LATS 버전이 워커 지원 버전과 다름), UNSUPPORTED_EXPORT_FORMAT(지원하지 않는 출력 형식). 새 값이 더해질 수 있다
@@ -1257,6 +1399,33 @@ export interface components {
             role: components["schemas"]["LayerRole"];
             status?: components["schemas"]["AiCandidateStatus"] | (null);
         };
+        /** @description 레이어 역할 하나를 바꿔 비교한 완성 계통 수와 그 계통에 연결된 실내기 수 */
+        LayerChange: {
+            /**
+             * Format: int32
+             * @example 23
+             */
+            afterIndoor: number;
+            /**
+             * Format: int32
+             * @example 2
+             */
+            afterTrees: number;
+            /**
+             * Format: int32
+             * @example 0
+             */
+            beforeIndoor: number;
+            /**
+             * Format: int32
+             * @example 0
+             */
+            beforeTrees: number;
+            fromRole: components["schemas"]["LayerRole"];
+            /** @example IDU */
+            layer: string;
+            role: components["schemas"]["LayerRole"];
+        };
         /**
          * @description 레이어 역할 12종
          * @example REFRIGERANT_PIPE
@@ -1310,12 +1479,12 @@ export interface components {
         LoginRequest: {
             /**
              * @description 로그인 아이디. 앞뒤 공백을 지우고 소문자로 바꿔 찾는다
-             * @example kim.design
+             * @example sample.design
              */
             loginId: string;
             /**
              * @description 공백을 자르지 않는다
-             * @example correct-horse-battery
+             * @example example-password-only
              */
             password: string;
         };
@@ -1609,9 +1778,9 @@ export interface components {
              */
             createdAt: string;
             documents: components["schemas"]["DocumentSummary"][];
-            /** @example R26BK01381968 */
+            /** @example SAMPLE-001 */
             externalRef?: string | null;
-            /** @example 한신대 예배당 냉난방기 교체 */
+            /** @example A동 냉난방기 교체 */
             name: string;
             /**
              * Format: uuid
@@ -1635,10 +1804,10 @@ export interface components {
              * @example 2026-11-26T09:30:00Z
              */
             createdAt: string;
-            /** @example R26BK01381968 */
+            /** @example SAMPLE-001 */
             externalRef?: string | null;
             latestAnalysis?: components["schemas"]["LatestAnalysis"] | (null);
-            /** @example 한신대 예배당 냉난방기 교체 */
+            /** @example A동 냉난방기 교체 */
             name: string;
             /**
              * Format: uuid
@@ -1673,6 +1842,7 @@ export interface components {
             /** @description LG 모델 후보. 장비 항목에만 있고 후보가 없으면 빈 목록이다. 고르는 것은 담당자다 */
             modelCandidates?: components["schemas"]["ModelCandidate"][] | null;
             original: components["schemas"]["ReviewValue"];
+            requirements?: components["schemas"]["EquipmentRequirements"] | (null);
             /**
              * @description SHD에 꼭 들어가야 하는 값
              * @example true
@@ -1868,17 +2038,17 @@ export interface components {
             displayName: string;
             /**
              * @description 영문 소문자, 숫자, `.`, `_`, `-`로 4~32자. 앞뒤 공백을 지우고 소문자로 바꿔 저장한다
-             * @example kim.design
+             * @example sample.design
              */
             loginId: string;
             /**
              * @description 10자 이상, UTF-8 72바이트 이하. 공백을 자르지 않는다
-             * @example correct-horse-battery
+             * @example example-password-only
              */
             password: string;
             /**
              * @description 운영자에게 받은 베타 가입 코드. 비었거나 틀리면 403
-             * @example beta-2026-xxxxxxxx
+             * @example EXAMPLE-CODE
              */
             signupCode?: string | null;
         };
@@ -1892,9 +2062,10 @@ export interface components {
         };
         /** @description 근거 위치. kind로 구분한다 */
         SourceRef: components["schemas"]["CadSourceRef"] | components["schemas"]["PdfSourceRef"] | components["schemas"]["XlsxSourceRef"] | components["schemas"]["HwpSourceRef"] | components["schemas"]["AiSourceRef"] | components["schemas"]["ManualSourceRef"];
-        /** @description 첫 분석이 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다 */
+        /** @description 분석에서 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다 */
         SuggestedInputs: {
             floorCount?: components["schemas"]["FloorCountSuggestion"] | (null);
+            layerChange?: components["schemas"]["LayerChange"] | (null);
             pipingMode?: components["schemas"]["PipingModeSuggestion"] | (null);
         };
         /** @description 실외기 계통 요약. lengthSummaries는 길이 종류별 합계다(종류가 다른 길이는 합치지 않는다) */
@@ -1951,6 +2122,8 @@ export interface components {
              */
             indoorUnitCount: number;
             pipes: components["schemas"]["TopologyPipe"][];
+            /** @description 같은 후보 번호의 접속을 모두 확인한 뒤 함께 적용한다. 좌표 단위는 mm다 */
+            suggestions: components["schemas"]["TopologyLinkHint"][];
             /** @example OAC-5-1 */
             systemKey: string;
             terminals: components["schemas"]["TopologyTerminal"][];
@@ -1969,9 +2142,14 @@ export interface components {
         /** @description 열린 끝과 열린 끝 또는 실외기를 잇는 지정 */
         TopologyLinkHint: {
             /**
+             * @description 도면에서 다시 확인할 같은 층 연결 후보 묶음. 직접 지정하면 생략한다
+             * @example GAP-1234567890abcdef
+             */
+            candidate?: string | null;
+            /**
              * Format: int32
              * @description 층 차이. 층(to) - 층(from)
-             * @example 2
+             * @example 0
              */
             floors: number;
             /**
@@ -2008,7 +2186,7 @@ export interface components {
              */
             points: number[][];
         };
-        /** @description 배관 끝점(mm). kind는 OPEN, INDOOR, OUTDOOR, UNIT */
+        /** @description 배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다. */
         TopologyTerminal: {
             /** @example OPEN */
             kind: string;
@@ -2114,7 +2292,7 @@ export interface components {
             method: "PUT";
             /** @example projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg */
             objectKey: string;
-            /** @example https://latser-files.s3.ap-northeast-2.amazonaws.com/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=abc123 */
+            /** @example https://storage.example.invalid/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=EXAMPLE */
             uploadUrl: string;
         };
         /** @description 화면에 표시할 사용자 */
@@ -2760,6 +2938,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExportView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    comparison: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @example 6c3d5e7f-8091-4a23-db45-e6f708192a34 */
+                exportId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportComparison"];
                 };
             };
             /** @description Unauthorized */

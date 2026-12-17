@@ -111,11 +111,10 @@ def test_excluded_indoor_types_never_returned():
 
 
 def test_capacity_next_larger_and_125_percent_cutoff():
-    # 28.0 kW 실외기 -> 같은 용량 28 kW 모델이 먼저이고 바로 위 29.2 kW (RPUW102X9V)가 다음, 28*1.25=35.0 이하만 포함
+    # 같은 용량의 지열 모델은 열원 근거가 없으면 제외한다.
     out = candidates("OUTDOOR_UNIT", None, 28.0, limit=10)
-    assert out[0]["reason"] == "SAME_CAPACITY"
-    assert out[1]["model"] == "RPUW102X9V"
-    assert out[1]["reason"] == "NEXT_LARGER"
+    assert out[0]["model"] == "RPUW102X9V"
+    assert out[0]["reason"] == "NEXT_LARGER"
     assert all(28.0 <= c["coolingKw"] <= 28.0 * 1.25 for c in out)
 
     # 16.0 kW 실내기는 1.25배(20.0 kW) 안에 들어오는 모델이 없어 빈 목록이다
@@ -184,7 +183,7 @@ def test_for_unit_normalizes_model_and_detects_conflicts():
     ok = for_unit("INDOOR_UNIT", "am 072bn4dbh1", schedule)
     assert ok["capacityKw"] == 7.2
     assert ok["typeText"] == "무풍 4Way 카세트"
-    assert ok["candidates"][0]["model"] == "RNW072QT2S"
+    assert ok["candidates"] == []
 
     # 같은 모델의 일람표 행 값이 엇갈리면 용량과 후보를 모두 비운다
     conflict_cap = [
@@ -221,11 +220,12 @@ def test_for_unit_normalizes_model_and_detects_conflicts():
         "candidates": [],
     }
 
-    # 일람표에 없는 모델이라도 capacity_kw가 있으면 후보를 만든다
+    # 지정 모델이 있으면 대체품을 제안하지 않는다.
     fallback = for_unit("OUTDOOR_UNIT", "UNKNOWN99X", schedule, capacity_kw=23.3)
     assert fallback["capacityKw"] == 23.3
     assert fallback["typeText"] is None
-    assert fallback["candidates"][0]["model"] == "RPUW082X9V"
+    assert fallback["candidates"] == []
+    assert for_unit("OUTDOOR_UNIT", None, schedule, 23.3)["candidates"][0]["model"] == "RPUW082X9V"
 
 
 def test_missing_catalog_logs_warning_once_and_returns_empty(tmp_path, monkeypatch, caplog):
@@ -254,5 +254,7 @@ def test_every_catalog_type_name_finds_only_its_own_models(name):
 def test_exact_model_with_different_schedule_capacity_is_held():
     def fit(kw):
         return for_unit("INDOOR_UNIT", "RNW072QT2S", [ScheduleRow("INDOOR_UNIT", None, "RNW072QT2S", None, kw, 1)])
-    assert fit(14.0) == {"capacityKw": None, "typeText": None, "candidates": []}
+    held = fit(14.0)
+    assert held["capacityKw"] == 14 and held["row"].cooling_kw == 14
+    assert not held["candidates"]
     assert fit(7.1)["candidates"][0]["reason"] == "EXACT_MODEL"

@@ -67,12 +67,19 @@ final class PreviewBuilder {
             int i = 0;
             for (JsonNode feed : s.path("outdoorAssembly").path("feeds")) {
                 i++;
-                for (JsonNode p : graph.path("pipes")) {
-                    if (p.path("handle").equals(feed.path("handle"))) {
-                        elements.add(new Preview.PreviewElement(key + "-feed-" + i, ElementKind.PIPE_SEGMENT, line(p.path("points")),
-                                null, null, null, null));
-                        break;
+                // 분할한 배관은 원본 핸들이 같아 개별 좌표가 없는 이전 분석만 핸들로 찾는다.
+                JsonNode points = feed.path("points");
+                if (!points.isArray()) {
+                    for (JsonNode p : graph.path("pipes")) {
+                        if (p.path("handle").equals(feed.path("handle"))) {
+                            points = p.path("points");
+                            break;
+                        }
                     }
+                }
+                if (points.size() >= 2) {
+                    elements.add(new Preview.PreviewElement(key + "-feed-" + i, ElementKind.PIPE_SEGMENT,
+                            line(points), null, null, null, null));
                 }
             }
         }

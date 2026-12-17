@@ -177,6 +177,29 @@ class ExportTest {
     }
 
     @Test
+    void heightAloneBlocksExport() throws Exception {
+        jdbc.update("""
+                UPDATE review_item SET status = 'HELD', hold_code = 'USER_HELD', adopted_json = NULL
+                WHERE analysis_id = ? AND target_key = 'ODU-1:seg-2:height'""", analysis);
+        ResultActions result = export();
+        blocked(result, 422, "SHD_REQUIRED_UNCONFIRMED");
+        result.andExpect(jsonPath("$.items[*].targetKey", contains("ODU-1:seg-2:height")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"6.1,0", "10.1,4", "0.4,-5.7"})
+    void indoorHeightsAccumulateIndependently(double delta, double expected) throws Exception {
+        jdbc.update("""
+                UPDATE review_item SET adopted_json = jsonb_set(adopted_json, '{heightDiffM}', to_jsonb(?::numeric))
+                WHERE analysis_id = ? AND target_key = 'ODU-1:seg-2:height'""", delta, analysis);
+        String id = exportId(export().andExpect(status().isAccepted()));
+        JsonNode children = JSON.readTree(jdbc.queryForObject("SELECT snapshot_json FROM export_run WHERE id = ?",
+                String.class, UUID.fromString(id))).path("root").path("children");
+        assertThat(children.get(0).path("height_diff_m").asDouble()).isEqualTo(-6.3);
+        assertThat(children.get(1).get("height_diff_m").asDouble()).isEqualTo(expected);
+    }
+
+    @Test
     void unconfirmedRequiredItemsAreListed() throws Exception {
         jdbc.update("UPDATE review_item SET status = 'HELD', hold_code = 'USER_HELD' WHERE analysis_id = ? AND target_key = 'ODU-1:seg-2:length'", analysis);
         item("seg-10:length", true, "PENDING", null);
@@ -323,6 +346,30 @@ class ExportTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void comparisonUsesOnlyTheReadyExportSnapshot() throws Exception {
+        String graph = GRAPH.replace("\"type\": \"BRANCH\"", """
+                "type":"BRANCH","drawing":{"branchModel":"PBL-3501H2","branchSource":"ATTRIBUTE",
+                "liquidMm":6.35,"liquidSource":"LEGEND","privateNote":"never send"}""");
+        jdbc.update("UPDATE system_graph SET graph_json = ?::jsonb WHERE id = ?", graph, system);
+        String id = readyExport();
+        jdbc.update("UPDATE system_graph SET graph_json = ?::jsonb WHERE id = ?", GRAPH, system);
+        String url = "/api/exports/" + id + "/comparison";
+        mvc.perform(get(url)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.exportId").value(id))
+                .andExpect(jsonPath("$.segments[0].branchModel").value("PBL-3501H2"))
+                .andExpect(jsonPath("$.segments[0].drawingLiquidMm").value(6.35))
+                .andExpect(jsonPath("$.segments[0].confirmedLiquidMm").value(9.52))
+                .andExpect(jsonPath("$.segments[0].privateNote").doesNotExist())
+                .andExpect(jsonPath("$.segments[1].indoorModel").value("RNW100PA2S"))
+                .andExpect(jsonPath("$.segments[1].tag").value("1"))
+                .andExpect(jsonPath("$.segments[2].path").value("01"));
+        jdbc.update("DELETE FROM export_run WHERE id = ?", UUID.fromString(id));
+        mvc.perform(get(url)).andExpect(status().isNotFound());
+        String queued = exportId(export());
+        mvc.perform(get("/api/exports/" + queued + "/comparison")).andExpect(status().isNotFound());
     }
 
     private String readyExport() throws Exception {

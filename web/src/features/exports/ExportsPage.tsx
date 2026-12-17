@@ -17,11 +17,19 @@ import { SystemSelect } from '../review/SystemSelect';
 import { currentSystem, shdBlockers } from '../../lib/system';
 import { nameOfId, targetName } from '../../lib/names';
 import { latsCheckBody, overallResult, RESULT_UNDECIDED } from '../../lib/latsCheck';
+import { ShdxComparison } from './ShdxComparison';
 
 /** 실제 서버에는 SHD만 보낸다(시연). CSV · PDF는 시연 뒤 */
 const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
 /** 작업ID:계통키별 마지막 exportId (새로고침하거나 계통을 바꿔도 그 계통의 출력 상태 복원) */
 const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {});
+
+const accessoryNotice = (
+  <Info kind="warn">
+    <b>SHD 초안에는 장비 부속품과 수량이 포함되지 않습니다.</b>{' '}
+    부속품 수량은 LATS 실물 검증 대상에서 제외됩니다. 견적을 작성할 때는 도면과 내역서에서 따로 확인하세요.
+  </Info>
+);
 
 export function ExportsPage() {
   const { projectId, project, a, block } = useReviewReady();
@@ -81,6 +89,7 @@ export function ExportsPage() {
   };
   // 검증 담당자는 다른 사람의 작업을 열 수 없다(403). 작업이나 분석이 없어도 출력 ID로 출력을 열어 검증 기록을 등록한다
   const latsCard = (
+    <>
     <div className="card pad20">
       <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={verification?.latsCheck?.status ?? 'UNVERIFIED'} /></div>
       <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
@@ -102,6 +111,11 @@ export function ExportsPage() {
         </div>
       ) : <div className="mut12" style={{ marginTop: 12 }}>검증 등록은 VERIFIER 전용입니다.</div>}
     </div>
+    {verification?.state === 'READY' && verification.format === 'SHD' && !verification.isDemo
+      && !(openedId ? opened.error : job.error) && (
+      <ShdxComparison key={JSON.stringify([memoKey, openedId, verification.exportId])} job={verification} />
+    )}
+    </>
   );
   const verifyModal = <VerifyModal key={verKey} exportId={verOpen && verification ? verification.exportId : null} sha={verification?.sha256 ?? ''} onClose={() => setVerOpen(false)} />;
 
@@ -110,6 +124,7 @@ export function ExportsPage() {
       <section className="view">
         <Guide view="exports" />
         {block}
+        {role === 'VERIFIER' && verification?.format === 'SHD' && accessoryNotice}
         {role === 'VERIFIER' && <div style={{ marginTop: 14 }}>{latsCard}</div>}
         {deleteZone}
         {role === 'VERIFIER' && verifyModal}
@@ -173,6 +188,7 @@ export function ExportsPage() {
         <span className="sp" />
         <span className="mut13">{role === 'VERIFIER' ? '검증 담당' : '일반 사용자'}</span>
       </div>
+      {fmt === 'SHD' && accessoryNotice}
       <div className="grid2">
         <div className="card pad20 stack16">
           <label className="f">계통<SystemSelect a={a} compact /></label>

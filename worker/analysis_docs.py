@@ -8,7 +8,7 @@ from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import doc_pipeline, model_match
+from . import doc_equipment, doc_pipeline, model_match
 from .gateway.context import WorkerContext
 
 log = logging.getLogger("worker")
@@ -79,15 +79,23 @@ def select_documents(db, job, first):
     return selected, result
 
 
+def pdf_boq(row):
+    return row["role"] == "BOQ" and Path(row.get("file_name") or row.get("fileName") or "").suffix.lower() == ".pdf"
+
+
+def hold_unread(graph):
+    graph["documentHold"] = "선택 문서의 판독 상태와 적용 범위를 확인하세요."
+
+
 def download_documents(storage, selected, plans, result, folder, checkpoint, analysis_id):
     docs = []
     for row in selected:
         role, doc_id = row["role"], row["id"]
-        if ROLE_BY_DOCUMENT[role] not in plans:
+        if not pdf_boq(row) and ROLE_BY_DOCUMENT[role] not in plans:
             result["optionalDocFailed"] = True
             continue
         extension = Path(row["file_name"]).suffix.lower()
-        allowed = (".xlsx",) if role == "BOQ" else (".pdf", ".hwp", ".hwpx")
+        allowed = (".xlsx", ".pdf") if role == "BOQ" else (".pdf", ".hwp", ".hwpx")
         if extension not in allowed or not row["object_key"]:
             result["optionalDocFailed"] = True
             log.warning("analysis %s document %s %s 형식 또는 저장 경로 오류", analysis_id, doc_id, role)
@@ -100,14 +108,16 @@ def download_documents(storage, selected, plans, result, folder, checkpoint, ana
             result["optionalDocFailed"] = True
             log.warning("analysis %s document %s %s 내려받기 실패 %s", analysis_id, doc_id, role, type(error).__name__)
             continue
-        docs.append({"documentId": doc_id, "role": role, "fileName": row["file_name"], "path": dest})
+        docs.append({"documentId": doc_id, "role": role, "fileName": row["file_name"], "path": dest,
+                     "scope": row.get("scope_json")})
     return docs
 
 
 def compare_documents(job, layers, graph, docs, plans, budget, checkpoint, first, result):
     if not docs:
         return
-    roles = {ROLE_BY_DOCUMENT[doc["role"]] for doc in docs}
+    routed = [doc for doc in docs if not pdf_boq(doc)]
+    roles = {ROLE_BY_DOCUMENT[doc["role"]] for doc in routed}
     if "L2" in roles and "E1" in plans:      # 내역서의 애매한 시트를 E1이 먼저 판단한다
         roles.add("E1")
     routes = {role: plans[role][1] for role in roles}
@@ -127,11 +137,26 @@ def compare_documents(job, layers, graph, docs, plans, budget, checkpoint, first
     units, evidence = [], {}
     for unit in graph.get("comparisonUnits", ()):
         key, kind, model = unit["key"], unit["kind"], unit["model"]
-        fit = model_match.for_unit(kind, model, graph["schedule"])
-        units.append({"key": key, "kind": kind, "model": model, "capacityKw": fit["capacityKw"]})
+        plan_row = graph.get("planEquipment", {}).get(unit["location"].get("handle"))
+        fit = model_match.for_unit(kind, model, graph["schedule"], plan_row=plan_row)
+        units.append({**unit, "capacityKw": fit["capacityKw"], "row": fit.get("row"),
+                      "hp": graph.get("planHp", {}).get(unit["location"].get("handle"))})
         evidence[key] = {"documentId": job["document_id"], "kind": "CAD", "location": unit["location"]}
-    compared = doc_pipeline.run_doc_compare(units, docs, context, providers, budget, verifiers,
+    verified = []
+    compared = doc_pipeline.run_doc_compare(units, routed, context, providers, budget, verifiers, verified=verified,
                                            checkpoint=checkpoint, unknown_equipment=graph.get("unknownComparisonUnits", False))
+    scope = (job.get("input_json") or {}).get("scope") or {}
+    confirmed = set()
+    for doc in docs:
+        if "documentId" not in doc:
+            continue
+        other = doc.get("scope") or {}
+        if (isinstance(other, dict) and isinstance(scope, dict) and _scope_matches(scope, other)
+                and all(_label(s.get("building")) and _floors(s.get("floors")) for s in (scope, other))):
+            confirmed.add(doc["documentId"])
+    if result["optionalDocFailed"] or any(i["targetKey"] == "doc-hold:boq-multiple" for i in result["items"]):
+        hold_unread(graph)
+    doc_equipment.apply(graph, units, docs, verified, confirmed, compared, checkpoint)
     for item in compared["items"]:
         item["sourceRefs"].extend(evidence[key] for key in item["unitKeys"] if key in evidence)
     result["items"].extend(compared["items"])

@@ -48,7 +48,7 @@ def units(tree):
 
 # `.shdx`에는 있지만 `.shd`에 저장하지 않는 키 (부록 A.3 "저장되지 않는 값"과 A.4, A.6에 없는 키)
 NOT_STORED = {"sVer", "bIs96k", "m_bIsReheat", "m_nAHUType", "m_bAutopipingFlag", "m_bSystemcheck", "m_bWarning",
-              "m_dOperationMode", "m_fPressureDrop", "m_sAutopipingLog", "m_sSystemcheckLog", "m_strAccType"}
+              "m_dOperationMode", "m_fPressureDrop", "m_sAutopipingLog", "m_sSystemcheckLog"}
 
 
 def assert_stored(expected, got, path="tree"):
@@ -207,15 +207,40 @@ def test_shdx_rewrite_is_byte_identical(snap):
 
 
 def test_accessories_round_trip():
-    # 부속 경로(CAccessaryModelData 클래스 태그와 이후 참조 태그)를 실외기와 실내기에서 함께 지나게 한다
+    # 실외기와 실내기가 같은 부속 클래스 태그를 참조한다.
     acc = {"m_bSelect": 1, "m_iBasicCount": 2, "m_strDescription": "4Way 판넬", "m_strModelName": "PT-UQC"}
     tree = build_tree(CASCADE)
     odu = tree["000_Multi V 1"]["UnitObject"]
     odu["Accessories"] = [dict(acc), dict(acc, m_iBasicCount=1)]
     idu = next(u for u in _branch(tree)["Child"].values() if u["m_dUnitType"] == 3)
-    idu["Accessories"] = [dict(acc, m_strModelName="PQRCVCL0QW")]
+    idu["Accessories"] = [dict(acc, m_strModelName="PQRCVCL0QW", m_strAccType="7")]
     data = write_shd(tree)
     back = read_shd(data)
     assert_stored(tree["000_Multi V 1"], back["000_Multi V 1"])
-    assert data.count(b"CAccessaryModelData") == 1
+    tag = b"CShareData_AccessaryModelData"
+    version = b"\xff\xfe\xff\x07" + "1.0.0.0".encode("utf-16-le")
+    assert data.count(tag) == 1
+    assert tag + version + struct.pack("<iii", 1, 2, 0) in data
+    assert data.count(version + struct.pack("<iii", 1, 1, 0)) == 1
     assert write_shd(back) == data
+    with pytest.raises(ShdFormatError, match="버전"):
+        read_shd(data.replace(tag + version, tag + version[:-2] + b"9\x00"))
+
+    for invalid in (-1, 2**31, 1.5, True):
+        idu["Accessories"][0]["m_iBasicCount"] = invalid
+        with pytest.raises(ValueError, match="부속 수량"):
+            write_shd(tree)
+
+
+def test_legacy_accessory_without_version():
+    tree = build_tree(CASCADE)
+    outdoor = tree["000_Multi V 1"]["UnitObject"]
+    outdoor["Accessories"] = [{"m_strAccType": "PFP-WA2CW", "m_iBasicCount": 2}, {"m_strAccType": "7"}]
+    data = write_shd(tree)
+    tag = b"\x1d\x00CShareData_AccessaryModelData"
+    version = b"\xff\xfe\xff\x07" + "1.0.0.0".encode("utf-16-le")
+    start = data.index(tag)
+    legacy = data[:start] + data[start:].replace(tag, b"\x13\x00CAccessaryModelData").replace(version, b"", 2)
+    first, second = read_shd(legacy)["000_Multi V 1"]["UnitObject"]["Accessories"]
+    assert (first["m_strModelName"], first["m_strAccType"], first["m_iBasicCount"]) == ("PFP-WA2CW", "", 2)
+    assert (second["m_strModelName"], second["m_strAccType"]) == ("", "7")

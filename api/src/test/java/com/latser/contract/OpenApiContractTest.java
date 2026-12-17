@@ -101,6 +101,7 @@ class OpenApiContractTest {
                 Map.entry("POST /api/analyses/{analysisId}/exports", Set.of("202", "400", "401", "403", "404", "409", "415", "422")),
                 Map.entry("GET /api/catalog/models", Set.of("200", "401")),
                 Map.entry("GET /api/exports/{exportId}", Set.of("200", "401", "403", "404")),
+                Map.entry("GET /api/exports/{exportId}/comparison", Set.of("200", "401", "403", "404")),
                 Map.entry("POST /api/exports/{exportId}/lats-checks", Set.of("201", "400", "401", "403", "404", "409", "415")),
                 Map.entry("POST /api/auth/signup", Set.of("201", "400", "403", "409", "415")),
                 Map.entry("POST /api/auth/login", Set.of("200", "400", "401", "415")),
@@ -162,6 +163,7 @@ class OpenApiContractTest {
                         "SHD_REQUIRED_UNCONFIRMED", "SHD_MODEL_UNSUPPORTED", body, csrf)),
                 Map.entry("GET /api/catalog/models", Set.of("UNAUTHENTICATED")),
                 Map.entry("GET /api/exports/{exportId}", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
+                Map.entry("GET /api/exports/{exportId}/comparison", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
                 Map.entry("POST /api/exports/{exportId}/lats-checks", Set.of("VALIDATION_FAILED", "CHECKSUM_MISMATCH",
                         "TARGET_VERSION_MISMATCH", "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "EXPORT_NOT_CHECKABLE", body, csrf)),
                 Map.entry("POST /api/auth/signup", Set.of("VALIDATION_FAILED", "SIGNUP_CODE_INVALID", "LOGIN_ID_TAKEN", body)),
@@ -317,7 +319,9 @@ class OpenApiContractTest {
                 Set.of("stage", "errorCode", "suggestedInputs", "nextCursor", "preview"));
         assertShape("ReviewItem",
                 Set.of("itemId", "targetKey", "kind", "status", "original", "shdRequired", "sourceRefs"),
-                Set.of("systemKey", "elementId", "verdict", "adopted", "holdCode", "holdReason", "lastRevision", "typeText", "modelCandidates"));
+                Set.of("systemKey", "elementId", "verdict", "adopted", "holdCode", "holdReason", "lastRevision", "typeText", "requirements", "modelCandidates"));
+        assertShape("EquipmentRequirements", Set.of("ambiguous"),
+                Set.of("heatingKw", "powerSupply", "refrigerant", "documentModel", "documentNotes"));
         assertShape("ModelCandidate", Set.of("model", "reason"), Set.of("name", "coolingKw", "aiType", "aiAgreed"));
         assertShape("ExportView",
                 Set.of("exportId", "analysisId", "format", "state", "systemKey", "reviewVersion", "createdAt", "latsChecks"),
@@ -332,8 +336,9 @@ class OpenApiContractTest {
                 Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments"),
                 Set.of());
         assertShape("TopologyFragment",
-                Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units"),
+                Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units", "suggestions"),
                 Set.of("holdReason"));
+        assertShape("TopologyLinkHint", Set.of("from", "to", "floors"), Set.of("candidate"));
         assertShape("Layer", Set.of("name", "entityCounts", "textSamples"), Set.of("role", "aiCandidate"));
         assertShape("LayerAiCandidate", Set.of("role", "evidenceSamples"), Set.of("status", "reason", "holdCode", "disagreedRoles"));
         assertShape("ManualSourceRef", Set.of("kind", "sourceRefId", "documentId", "note"), Set.of("documentId", "measuredAt"));

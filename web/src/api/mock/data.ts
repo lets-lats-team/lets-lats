@@ -3,16 +3,16 @@ import { seeded } from '../../lib/util';
 
 /**
  * MockApiAdapter 전용 시연 데이터.
- * - 기본 샘플: 기존 웹사이트의 '인하대 OAC-5-1' 가상 교육용 도면 (T03 기준값은 실도면 기준, 구간 상세는 가상)
+ * - 기본 도면에는 T03 실측값과 가상 구간을 사용한다.
  * - 다른 파일을 올리면 파일 이름 · 크기로 시드를 만들어 계통 · 구간 · 길이가 달라지는 가상 결과를 만듭니다.
  * 모든 결과는 isDemo: true 입니다.
  */
 
-export const SAMPLE_DRAWING = 'INHA_M-501_B.dwg';
+export const SAMPLE_DRAWING = 'SAMPLE_M-501_B.dwg';
 
 export const T03_REFERENCE: ReferenceTotals = {
   planCount: 24, planTotalM: 105.51532, treeSegments: 21, treeTotalM: 109.4, longestM: 53.6,
-  label: 'T03 기준 · 인하대 OAC-5-1 실도면',
+  label: 'B동 OAC-5-1 (T03 기준)',
 };
 
 const SAMPLE_NODES: PlanNode[] = [
@@ -56,7 +56,7 @@ export const DEFAULT_LAYERS: Omit<Layer, 'aiCandidate'>[] = [
   { name: 'A-ROOM', entityCount: 18, textSample: '강의실 501', role: 'ROOM_NAME', previewColor: '#8b848a' },
   { name: 'A-WALL', entityCount: 1204, textSample: '—', role: 'ARCH_BACKGROUND', previewColor: '#BDB6B0' },
   { name: 'A-DIM', entityCount: 140, textSample: '3800', role: 'ANNOTATION', previewColor: '#9ca3af' },
-  { name: 'TB-SHEET', entityCount: 22, textSample: '인하대학교 M-501', role: 'TITLE_BLOCK', previewColor: '#9ca3af' },
+  { name: 'TB-SHEET', entityCount: 22, textSample: 'B동 M-501', role: 'TITLE_BLOCK', previewColor: '#9ca3af' },
   { name: '0', entityCount: 73, textSample: '참조', role: 'UNKNOWN', previewColor: '#a8a29e' },
 ];
 

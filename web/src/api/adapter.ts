@@ -4,6 +4,7 @@ import type {
 } from './contracts';
 import { MockApiAdapter } from './mock/mockAdapter';
 import { RealApiAdapter } from './real/realAdapter';
+import type { Comparison } from '../lib/shdx';
 
 /**
  * 화면은 이 인터페이스만 사용합니다. VITE_API_MODE로 Mock/Real을 바꿉니다.
@@ -56,6 +57,7 @@ export interface ApiAdapter {
   createExport(analysisId: string, body: CreateExportBody): Promise<{ exportId: string }>;
   /** A07 */
   getExport(exportId: string, signal?: AbortSignal): Promise<ExportJob>;
+  getExportComparison?(exportId: string, signal: AbortSignal): Promise<Comparison>;
   /**
    * A08 (VERIFIER). 응답은 latsCheckId뿐이라 등록한 뒤 A07을 다시 불러온다.
    * 검증 대상 목록(A07A)과 근거 파일 올리기(A08A)는 서버에 없다: 검증 담당자는 출력 ID로 A07을 연다

@@ -26,6 +26,7 @@ export function stageLabel(a: LatestAnalysis | null | undefined, hasDrawing: boo
 function toDocument(d: Schemas['DocumentSummary']): DocumentMeta {
   return {
     documentId: d.documentId,
+    scope: d.scope,
     fileName: d.fileName,
     sizeBytes: d.fileSize,
     role: d.role,

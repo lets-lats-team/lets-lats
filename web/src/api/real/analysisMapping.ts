@@ -43,6 +43,7 @@ export function toLayer(l: Schemas['Layer']): Layer {
         role: (candidate.role ?? 'UNKNOWN') as LayerRole,
         evidenceSamples: (candidate.evidenceSamples ?? []).filter(Boolean),
         status: candidate.status ?? 'SURE',
+        ...(candidate.status == null ? { statusInferred: true } : {}),
         reason: candidate.reason?.trim() || null,
         holdCode: candidate.holdCode ?? null,
         disagreedRoles: candidate.disagreedRoles?.filter(Boolean) ?? null,
@@ -68,6 +69,7 @@ function toValueItems(v: View): ValueItem[] {
       itemId: it.itemId, systemKey: it.systemKey ?? null, elementId: it.elementId ?? null, valueType: it.original.valueType,
       original: it.original, adopted: it.adopted ?? null, status: it.status, holdCode: it.holdCode ?? null, holdReason: it.holdReason ?? '',
       shdRequired: it.shdRequired, modelCandidates: candidates,
+      typeText: it.typeText, requirements: it.requirements,
       lastBy: rev?.changedBy?.displayName, lastAt: rev?.changedAt, lastReason: rev?.reason,
       verdict: it.verdict ?? null, sourceRefs: it.sourceRefs ?? [],
     };

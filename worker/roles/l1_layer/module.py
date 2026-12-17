@@ -1,7 +1,7 @@
 """L1 레이어 역할 후보 역할 모듈 (AI 설계 v2 6.2, 11.4 계약 1.2 L1 행, 시연 P0).
 
 입력        RoleContext.layer_summary()의 레이어마다 name, entityCounts, textSamples를 JSON 한 줄로 보낸다.
-            개체가 없는 레이어(레이어 표에만 있는 것)는 보내지 않는다. 블록 이름 목록은 시연 뒤에 더한다.
+            개체가 없는 레이어는 보내지 않는다. 장비 단서는 원본 블록 이름을 빼고 개수만 보낸다.
 응답        LAYER_ROLE 하나: 레이어마다 name, role(12종 코드), evidence(글자 예시 원문), sure(판단 확신), reason(판단 이유 한 문장).
             role은 스키마 enum으로 막지 않는다. 13번째 역할 하나가 응답 전체의 형식 오류(G1)가 되면 다른 레이어 후보까지 잃는다.
 postprocess 입력에 없는 이름은 버린다. G2(근거), G3(12종, 역할에 맞는 개체)는 checks.py. 둘 다 걸리면 AI_NO_EVIDENCE(HOLD_PRIORITY).
@@ -20,7 +20,7 @@ from . import checks
 
 HERE = Path(__file__).resolve().parent
 log = logging.getLogger("worker")
-PROMPT_VERSION = "l1-v3"
+PROMPT_VERSION = "l1-v4"
 SAMPLE_CHARS = 200          # 글자 예시 하나를 보낼 때 최대 글자 수
 REASON_CHARS = 80           # 판단 이유는 화면 한 줄로 보인다. 프롬프트는 40자를 요구하고 넘치면 여기서 자른다
 # 응답은 레이어마다 이름, 역할, 근거, 확신, 이유를 쓰므로 출력 한도(8192토큰, 추론 포함) 안에 들도록 작업 하나에 넣는 레이어 수를 묶는다.
@@ -51,10 +51,21 @@ class L1LayerModule:
     allow_empty = True          # 보낼 레이어가 없거나 모델이 후보를 내지 않으면 결과 없음
 
     def __init__(self, prompt_version: str = PROMPT_VERSION):
-        # 다른 판은 측정(l1_eval --prompt)에서만 쓴다
         self.prompt_version = prompt_version
         self.system_prompt = (HERE / "prompts" / f"{prompt_version}.md").read_text(encoding="utf-8")
-        self.schema = json.loads((HERE / "schemas" / f"{prompt_version}.json").read_text(encoding="utf-8"))
+        schema = "l1-v3" if prompt_version == "l1-v4" else prompt_version
+        self.schema = json.loads((HERE / "schemas" / f"{schema}.json").read_text(encoding="utf-8"))
+
+    def for_layers(self, ctx: RoleContext, doc: DocumentRef):
+        """사본 제외와 입력 한도 적용 후 남은 장비 단서가 있어야 새 지침을 쓴다."""
+        if self.prompt_version != "l1-v4":
+            return self, self.prepare(ctx, doc)
+        if any("equipmentHints" in row for row in ctx.layer_summary()):
+            tasks = self.prepare(ctx, doc)
+            if any("equipmentHints" in row for t in tasks for row in t.private["layers"].values()):
+                return self, tasks
+        previous = L1LayerModule("l1-v3")
+        return previous, previous.prepare(ctx, doc)
 
     def prepare(self, ctx: RoleContext, doc: DocumentRef) -> list[AITask]:
         room = ctx.limits().max_prompt_tokens - ctx.count_tokens(self.system_prompt)
@@ -67,17 +78,27 @@ class L1LayerModule:
         for layer in layers:
             if layer["name"] in copies or not any(layer["entityCounts"].values()):
                 continue
-            # 보내는 글자 예시만 자른다. G2는 private의 원래 예시와 비교하므로 잘린 예시를 옮긴 근거도 통과한다
-            sent = {"name": layer["name"], "entityCounts": layer["entityCounts"],
-                    "textSamples": [s[:SAMPLE_CHARS] for s in layer["textSamples"]]}
-            line = json.dumps(sent, ensure_ascii=False)
-            n = ctx.count_tokens(line)
-            if n > room:                               # 잘라도 한도를 넘는 레이어는 보내지 않는다(A03에서 직접 정한다)
+            original = layer.get("_original", layer)
+            counts = layer.get("equipmentHints", {})
+            fields = ("unitBlocks", "formBlocks", "hpBlocks", "hpTexts")
+            enriched = self.prompt_version == "l1-v4" and all(
+                type(counts.get(k)) is int and counts[k] >= 0 for k in fields)
+            # 추가 단서 때문에 기존 입력 한도를 넘으면 예시와 근거 검사도 원래대로 돌린다.
+            for row, extra in ([(layer, True), (original, False)] if enriched else [(original, False)]):
+                sent = {"name": row["name"], "entityCounts": row["entityCounts"],
+                        "textSamples": [s[:SAMPLE_CHARS] for s in row["textSamples"]]}
+                if extra:
+                    sent["equipmentHints"] = {k: counts[k] for k in fields}
+                line = json.dumps(sent, ensure_ascii=False)
+                n = ctx.count_tokens(line)
+                if n <= room:
+                    break
+            else:
                 continue
             if not chunks or len(chunks[-1]) == MAX_LAYERS or size + 1 + n > room:   # 1은 줄바꿈
                 chunks.append([])
                 size = -1
-            chunks[-1].append((layer, line))
+            chunks[-1].append((row, line))
             size += 1 + n
         source = Evidence(kind="CAD", document_id=doc.id, location={"handle": None, "layer": "*"})
         return [AITask(role="L1", target_key=f"layers#{i}", parts=[Part(kind="text", text="\n".join(l for _, l in c))],

@@ -232,6 +232,30 @@ def test_suggested_inputs_stored_as_jsonb_or_sql_null(db, raw, dxf, tmp_path):
         "state": "REVIEW", "sql_null": False, "s": {"floorCount": {"value": 2, "evidenceText": "1F, 2F"}}}
 
 
+def test_layer_change_does_not_commit_trial(db, raw, tmp_path):
+    roles = {"실외기": "UNIT_LABEL", "실내기": "UNIT_LABEL", "냉매배관": "UNKNOWN"}
+    analysis, _ = queued(raw, input_json={"layerRoles": roles, "pipingMode": "NEW_ROUTE"})
+    doc = ezdxf.new()
+    doc.units = 4
+    doc.blocks.new("EQ").add_circle((0, 0), 25)
+    space = doc.modelspace()
+    space.add_blockref("EQ", (0, 0), dxfattribs={"layer": "실외기"})
+    space.add_blockref("EQ", (3000, 0), dxfattribs={"layer": "실내기"})
+    space.add_line((0, 0), (3000, 0), dxfattribs={"layer": "냉매배관"})
+    for floor in ("1F", "2F"):
+        space.add_text(floor)
+    doc.saveas(tmp_path / "trial.dxf")
+    jobs.run_once(db, Storage(tmp_path / "trial.dxf"))
+    saved = row(raw, analysis)["suggested_inputs_json"]
+    assert saved["floorCount"]["value"] == 2
+    assert saved["layerChange"] == {"layer": "냉매배관", "role": "REFRIGERANT_PIPE", "fromRole": "UNKNOWN",
+                                    "beforeTrees": 0, "afterTrees": 1, "beforeIndoor": 0, "afterIndoor": 1}
+    assert raw.execute("SELECT role FROM drawing_layer WHERE analysis_id = %s AND layer_name = '냉매배관'",
+                       (analysis,)).fetchone()["role"] == "UNKNOWN"
+    assert not any(r["graph_json"].get("root") for r in raw.execute(
+        "SELECT graph_json FROM system_graph WHERE analysis_id = %s", (analysis,)))
+
+
 def test_job_error_fails_at_once(db, raw, tmp_path):
     analysis, _ = queued(raw, ext="pdf")
     pdf = tmp_path / "a.pdf"
@@ -492,7 +516,7 @@ def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monke
         "0": (None, None), "Defpoints": (None, None),          # 개체가 없어 보내지 않은 레이어는 SQL NULL
         "공조배관": (None, {"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "status": "SURE", "reason": "시험 이유",
                          "holdCode": None, "model": "gpt-6-luna", "promptVersion": "l1-v3"})}
-    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v3",
+    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v4",
                                                                               "effort": "medium"}}
 
 
@@ -550,7 +574,7 @@ def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
     seg1 = next(i for i in items if i["target_key"] == "ODU-1:seg-1:length")
     assert (seg1["shd_required"], seg1["original_json"]["lengthKind"]) == (True, "FIELD_INPUT")
     assert row(raw, analysis)["topology_meta_json"] == {"unmatchedLinkHints": 0, "unmatchedUnitHints": 0}
-    assert "s3s4-6" in row(raw, analysis)["parser_version"]
+    assert "s3s4-12 s9-4" in row(raw, analysis)["parser_version"]
 
 
 def test_topology_meta_stores_unmatched_hints_and_is_null_on_first_analysis(db, raw, tmp_path):
@@ -682,7 +706,7 @@ def test_export_stale_run_and_short_lease_write_nothing(db, raw):
     r = export_row(raw, export_id)
     expected_key = f"exports/{export_id}/attempt-2.shd"
     assert (r["state"], r["attempt_no"], r["lease_until"], r["error_code"]) == ("READY", 2, None, None)
-    assert (r["object_key"], r["module_version"]) == (expected_key, "shd-s8 2")
+    assert (r["object_key"], r["module_version"]) == (expected_key, "shd-s8 4")
     assert r["checksum_sha256"] == jobs.hashlib.sha256(storage.uploaded[expected_key]).hexdigest()
 
     # 실행 2가 READY로 끝낸 뒤 실행 1이 늦게 handle_export를 돌려도 S3 업로드 0건, DB 그대로
@@ -927,7 +951,7 @@ def test_export_worker_error_releases_lease_and_next_attempt_clears_error(db, ra
     r = export_row(raw, export_id)
     key = f"exports/{export_id}/attempt-2.shd"
     assert (r["state"], r["error_code"], r["attempt_no"], r["lease_until"]) == ("READY", None, 2, None)
-    assert (r["object_key"], r["module_version"]) == (key, "shd-s8 2")
+    assert (r["object_key"], r["module_version"]) == (key, "shd-s8 4")
     assert r["checksum_sha256"] == jobs.hashlib.sha256(storage.uploaded[key]).hexdigest()
     assert r["finished_at"] is not None
 

@@ -13,6 +13,7 @@ import { fmtM } from '../../lib/util';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { useSession } from '../../api/session';
 import { useUi } from '../../store/uiStore';
+import { useHiddenLayers } from '../../store/trashStore';
 import { CadViewer } from './CadViewer';
 import { LinkBanner } from '../link/LinkBanner';
 import { SystemSelect } from './SystemSelect';
@@ -30,6 +31,16 @@ export function counts(items: ReviewItem[]) {
   return c;
 }
 
+function LayerChangeNotice({ a }: { a: Analysis }) {
+  const change = a.suggestedInputs?.layerChange;
+  const hidden = useHiddenLayers(a.projectId);
+  if (!change || hidden.includes(change.layer)) return null;
+  return <Info kind="warn">
+    도면에서 레이어 하나를 바꿔 보니 완성 계통이 {change.beforeTrees}개에서 {change.afterTrees}개로 늘었습니다.{' '}
+    <button className="btn b-sec sm" onClick={() => go('layers', a.projectId)}>레이어 수정 제안 보기</button>
+  </Info>;
+}
+
 /** 검토 화면 공통 준비 상태 (계통 · 도면, 배관 상세표, 산출물에서 재사용) */
 export function useReviewReady() {
   const cur = useCurrent();
@@ -45,6 +56,7 @@ export function useReviewReady() {
     // 역할을 확정했는데 계통이 하나도 없으면(표기 방식이 다른 도면) 오류가 아니라 역할을 다시 보라고 안내한다
     : !a.systems.length ? <>
       <LinkBanner projectId={cur.projectId} analysisId={a.analysisId} />
+      <LayerChangeNotice a={a} />
       <Info kind="warn">이 도면에서는 계통을 자동으로 찾지 못했습니다. 냉매 배관과 장비 레이어의 역할을 다시 확인해 주세요.<div><button className="btn b-sec sm" style={{ marginTop: 8 }} onClick={() => go('layers', cur.projectId)}>레이어 역할 다시 보기</button></div></Info>
     </>
     : null;
@@ -107,6 +119,7 @@ export function ReviewPage() {
   return (
     <section className="view" id="v-review">
       <LinkBanner projectId={projectId!} analysisId={a.analysisId} />
+      <LayerChangeNotice a={a} />
       <div className="rv3" data-m={mtab}>
         <div className="rbar">
           <label className="row mut12">계통
