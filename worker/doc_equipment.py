@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import doc_compare as compare, doc_pipeline as pipeline
+from . import doc_compare as compare, doc_pipeline as pipeline, model_match
 from .roles.l3_spec.reader import read_spec
 
 log = logging.getLogger("worker")
@@ -194,10 +194,15 @@ def _targets(group, row):
 
 def _consistent(unit, row):
     source = unit["row"]
+    way = _first(_WAY, source.type_text) if source else None
+    model = unit.get("model")
+    if (row.way and not way and model and unit["kind"] == "INDOOR_UNIT"
+            and (not row.model or compare.normalize_model(model) == compare.normalize_model(row.model))):
+        way = _first(_WAY, model_match.indoor_type_name(model))
     return not (
         (source and source.ambiguous)
         or (row.form and (not source or row.form not in (source.type_text or "").replace(" ", "")))
-        or (row.way and (not source or row.way != _first(_WAY, source.type_text)))
+        or (row.way and row.way != way)
         or (row.cooling and (not unit["capacityKw"] or not compare._same_capacity(row.cooling, unit["capacityKw"])))
         or (row.heating and (not source or not source.heating_kw or not compare._same_capacity(row.heating, source.heating_kw)))
     )
@@ -229,6 +234,7 @@ def _link(unit, row, confirmed, info, role, uncertain):
         return
     current = unit.get("model") or state.get("model")
     if current and compare.normalize_model(current) != compare.normalize_model(row.model):
+        state["modelConflict"] = True
         _note(state, role, row.ref, f"모델 충돌 {current} / {row.model}", True)
     elif not state.get("hold"):
         state["model"] = row.model

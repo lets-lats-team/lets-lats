@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-12 s9-4 doc2 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-12 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -306,8 +306,11 @@ def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
                 req = v.setdefault("requirements", {"ambiguous": False})
                 req["documentNotes"] = info["notes"]
                 item["documentRefs"] = info["refs"]
-                if info.get("hold"):
+                req["modelConflict"] = bool(info.get("modelConflict"))
+                if req["modelConflict"]:
                     fit["candidates"] = []
+                elif info.get("hold"):
+                    fit["candidates"] = [c for c in fit["candidates"] if v["model"] and c["reason"] == "EXACT_MODEL"]
                 elif specified := info.get("model"):
                     req["documentModel"] = specified
                     if not v["model"]:
@@ -325,7 +328,7 @@ def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
             # 고른 형식에 맞는 용량이 없으면 다른 형식을 대신 내지 않고 비운다
             models = [c | {"aiType": name, "aiAgreed": agreed} for name in names
                       for c in model_match.candidates(v["elementKind"], name, fit["capacityKw"], requirements=row)]
-        if info and info.get("limits"):
+        if info and info.get("limits") and not v["model"]:
             models = [c for c in models if doc_equipment.meets_limits(info, c.get("coolingKw"))]
         v.update(capacityKw=fit["capacityKw"], typeText=fit["typeText"], modelCandidates=models)
 
