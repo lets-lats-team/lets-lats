@@ -321,7 +321,7 @@ class OpenApiContractTest {
                 Set.of("itemId", "targetKey", "kind", "status", "original", "shdRequired", "sourceRefs"),
                 Set.of("systemKey", "elementId", "verdict", "adopted", "holdCode", "holdReason", "lastRevision", "typeText", "requirements", "modelCandidates"));
         assertShape("EquipmentRequirements", Set.of("ambiguous"),
-                Set.of("heatingKw", "powerSupply", "refrigerant", "documentModel", "documentNotes"));
+                Set.of("heatingKw", "powerSupply", "refrigerant", "documentModel", "documentNotes", "modelConflict"));
         assertShape("ModelCandidate", Set.of("model", "reason"), Set.of("name", "coolingKw", "aiType", "aiAgreed"));
         assertShape("ExportView",
                 Set.of("exportId", "analysisId", "format", "state", "systemKey", "reviewVersion", "createdAt", "latsChecks"),
@@ -331,7 +331,7 @@ class OpenApiContractTest {
                 Set.of("externalRef"));
         assertShape("AnalysisInput",
                 Set.of("drawingId", "documentIds", "scope", "pipingMode"),
-                Set.of("unit", "scale", "floorCount", "floorHeightM", "layerRoles", "topologyHints"));
+                Set.of("unit", "scale", "floorCount", "floorHeightM", "layerRoles", "topologyHints", "comparisonSystemKeys"));
         assertShape("TopologyView",
                 Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments"),
                 Set.of());
@@ -351,7 +351,7 @@ class OpenApiContractTest {
         assertShape("SystemSummary",
                 Set.of("systemKey", "indoorUnitCount", "segmentCount", "lengthSummaries", "pendingCount", "heldCount",
                         "shdRequiredUnconfirmedCount"),
-                Set.of("outdoorUnitTag", "maxActualLengthM"));
+                Set.of("outdoorUnitTag", "maxActualLengthM", "comparisonKey"));
         assertShape("ExportSummary",
                 Set.of("exportId", "format", "state", "systemKey", "reviewVersion", "createdAt"),
                 Set.of("targetVersion", "sha256", "errorCode", "latestLatsCheckResult"));

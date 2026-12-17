@@ -16,6 +16,7 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
   /** 공사 방식. undefined면 지금 분석의 값을 다시 보낸다 */
   pipingMode?: PipingMode;
   topologyHints?: TopologyHints | null;
+  comparisonSystemKeys?: string[] | null;
 }): StartAnalysisBody {
   const i = a.input;
   const pick = <T,>(v: T | null | undefined, cur: T | null | undefined) => (v === undefined ? cur ?? undefined : v ?? undefined);
@@ -31,6 +32,7 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
     floorCount: pick(change.floorCount, i.floorCount),
     floorHeightM: pick(change.floorHeightM, i.floorHeightM),
     layerRoles: roles,
+    comparisonSystemKeys: pick(change.comparisonSystemKeys, i.comparisonSystemKeys),
     ...(hints && (hints.links.length || hints.units.length) ? { topologyHints: hints } : {}),
     requestId: newRequestId(),
   };

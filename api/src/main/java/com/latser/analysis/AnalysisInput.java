@@ -22,5 +22,6 @@ public record AnalysisInput(
         @Nullable
         Map<String, LayerRole> layerRoles,
         @Nullable
-        TopologyHints topologyHints) {
+        TopologyHints topologyHints,
+        @Schema(example = "[\"" + Examples.SHA256 + "\"]") @Nullable List<String> comparisonSystemKeys) {
 }

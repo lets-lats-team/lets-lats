@@ -264,6 +264,33 @@ class TopologyTest {
         }
     }
 
+    @Test
+    void comparisonScopeUsesDrawingAndEquipmentHandles() throws Exception {
+        UUID id = insertAnalysis("REVIEW", null, null);
+        insertGraph(id, "ODU-1", """
+                {"root":{"type":"INDOOR"}, "nodes":[{"kind":"INDOOR","handle":"I"},{"kind":"OUTDOOR","handle":"O"}]}""");
+        insertGraph(id, "PIPE-1", "{}");
+        String key = com.latser.common.Skeleton.sha256Hex(drawingId + "|O|I");
+        mvc.perform(get("/api/analyses/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.systems[0].comparisonKey").value(key))
+                .andExpect(jsonPath("$.systems[1].comparisonKey").value(nullValue()));
+        UUID boq = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO document (id, project_id, role, object_key, file_name, file_size, request_id, request_hash)
+                VALUES (?, ?, 'BOQ', ?, 'b.pdf', 10, ?, 'h')""", boq, projectId, boq.toString(), UUID.randomUUID());
+        String body = """
+                {"drawingId":"%s","documentIds":["%s"],"layerRoles":{"PIPE":"REFRIGERANT_PIPE"},
+                 "requestId":"%s","comparisonSystemKeys":%s}""";
+        for (String bad : new String[]{"[]", "[null]", "[\"bad\"]", "[\"" + key + "\",\"" + key + "\"]"}) {
+            postAnalysis(body.formatted(drawingId, boq, UUID.randomUUID(), bad)).andExpect(status().isBadRequest());
+        }
+        String accepted = postAnalysis(body.formatted(drawingId, boq, UUID.randomUUID(), "[\"" + key + "\"]"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        mvc.perform(get("/api/analyses/{id}", JSON.readTree(accepted).get("analysisId").asString()))
+                .andExpect(jsonPath("$.input.comparisonSystemKeys[0]").value(key));
+    }
+
     private org.springframework.test.web.servlet.ResultActions postAnalysis(String body) throws Exception {
         return mvc.perform(post("/api/projects/{id}/analyses", projectId)
                 .contentType(MediaType.APPLICATION_JSON).content(body));

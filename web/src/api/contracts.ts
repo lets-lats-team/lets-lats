@@ -142,6 +142,7 @@ export interface SystemSummary {
   name: string;
   segmentCount: number;
   indoorCount: number;
+  comparisonKey?: string | null;
   /** 확정하지 않은 SHD 필수 항목 수(A04). 0이어야 SHD를 요청할 수 있다. 모르면 undefined */
   shdRequiredUnconfirmedCount?: number;
 }
@@ -185,6 +186,7 @@ export interface ValueItem {
   typeText?: string | null;
   requirements?: {
     heatingKw?: number | null; powerSupply?: string | null; refrigerant?: string | null; ambiguous: boolean;
+    modelConflict?: boolean | null;
     documentModel?: string | null; documentNotes?: string[] | null;
   } | null;
   /** 마지막으로 고친 사람 · 시각 · 이유 */
@@ -310,6 +312,7 @@ export interface AnalysisInputValues {
   floorHeightM: number | null;
   drawingId?: string;
   documentIds?: string[];
+  comparisonSystemKeys?: string[] | null;
   scope?: AnalysisScope | null;
   unit?: string | null;
   scale?: number | null;
@@ -370,6 +373,7 @@ export type DocumentCreated = components['schemas']['DocumentCreated'];
 export interface StartAnalysisBody {
   drawingId: string;
   documentIds: string[];
+  comparisonSystemKeys?: string[];
   floor?: string;
   unit?: string | null;
   scope?: AnalysisScope | null;

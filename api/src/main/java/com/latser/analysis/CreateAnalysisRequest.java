@@ -4,6 +4,8 @@ import com.latser.common.Nullable;
 import com.latser.common.Examples;
 import com.latser.common.Scope;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
@@ -30,6 +32,8 @@ public record CreateAnalysisRequest(
         @Schema(description = "층고(m)", example = "3.6") @Nullable
         @DecimalMin(value = "0", inclusive = false) Double floorHeightM,
         @Nullable Map<@NotBlank String, @NotNull LayerRole> layerRoles,
+        @Schema(description = "문서와 대조할 계통 식별값. 생략하면 도면 전체를 대조한다", example = "[\"" + Examples.SHA256 + "\"]") @Nullable @Size(min = 1)
+        List<@NotNull @Pattern(regexp = "[a-f0-9]{64}") String> comparisonSystemKeys,
         @Nullable @Valid TopologyHintsInput topologyHints,
         @Schema(example = Examples.REQUEST_ID) @NotNull UUID requestId) {
 }

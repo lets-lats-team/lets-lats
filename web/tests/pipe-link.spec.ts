@@ -104,7 +104,7 @@ test.describe('같은 층 연결 후보', () => {
   test.use({ baseURL: 'http://localhost:5175' });
   test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 시험');
 
-  async function show(page: Page, topology: Topology, topologyHints: TopologyHints | null = null) {
+  async function show(page: Page, topology: Topology, topologyHints: TopologyHints | null = null, compare: boolean | 'duplicate' | 'missing' = false) {
     const posted: unknown[] = [];
     await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
       const req = route.request();
@@ -122,15 +122,57 @@ test.describe('같은 층 연결 후보', () => {
       } });
       if (path.endsWith('/analyses/an-1')) return route.fulfill({ json: {
         analysisId: 'an-1', projectId: 'pr-1', state: 'REVIEW', stage: null, layers: analysis.layers,
-        input: { ...analysis.input, topologyHints }, systems: [], reviewItems: [],
+        input: { ...analysis.input, topologyHints,
+          comparisonSystemKeys: compare === 'duplicate' ? ['1'.repeat(64), '2'.repeat(64)]
+            : compare === 'missing' ? ['1'.repeat(64), '3'.repeat(64)] : null },
+        systems: compare ? [1, 2, 3].map(i => ({
+          systemKey: 'ODU-' + i, comparisonKey: i === 3 ? null : String(compare === 'duplicate' ? 1 : i).repeat(64), indoorUnitCount: i, segmentCount: 2,
+        })) : [], reviewItems: [],
       } });
       return route.fulfill({ status: 404, json: {} });
     });
-    await page.goto('/#link?p=pr-1');
+    await page.goto(compare ? '/#compare?p=pr-1' : '/#link?p=pr-1');
     const guide = page.getByRole('button', { name: '사용 가이드 닫기' });
     if (await guide.count()) await guide.click();
     return posted;
   }
+
+  test('사라진 계통을 빼고 남은 계통과 새로 선택한 계통으로 다시 대조한다', async ({ page }) => {
+    const posted = await show(page, brokenTopology(), null, 'missing');
+    await expect(page.getByText(/계통 구성이 달라져 보류/)).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: /ODU-1/ })).toBeChecked();
+    await page.getByRole('checkbox', { name: /ODU-2/ }).check();
+    await expect(page.getByRole('button', { name: '다시 대조' })).toBeEnabled({ timeout: 3000 });
+    await page.getByRole('button', { name: '다시 대조' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ comparisonSystemKeys: ['1'.repeat(64), '2'.repeat(64)] });
+  });
+
+  test('선택한 두 계통 중 하나가 사라지고 다른 하나가 중복되면 대조를 보류한다', async ({ page }) => {
+    const posted = await show(page, brokenTopology(), null, 'duplicate');
+    await expect(page.getByText(/계통 구성이 달라져 보류/)).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: /ODU-/ })).toHaveCount(0);
+    await page.getByRole('button', { name: '도면 전체', exact: true }).click();
+    await page.getByRole('button', { name: '다시 대조' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).not.toHaveProperty('comparisonSystemKeys');
+  });
+
+  test('문서 대조에서 선택한 계통만 새 분석에 보내고 배관 지정을 유지한다', async ({ page }) => {
+    const posted = await show(page, brokenTopology(), analysis.input.topologyHints, true);
+    const submit = page.getByRole('button', { name: '다시 대조' });
+    await expect(submit).toBeDisabled();
+    await expect(page.getByRole('checkbox', { name: /ODU-3/ })).toHaveCount(0);
+    await page.getByRole('checkbox', { name: /ODU-2/ }).check();
+    await expect(page.getByText(/선택한 계통 1개.*실내기 2대/)).toBeVisible();
+    expect(posted).toHaveLength(0);
+    await submit.click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ ...analysis.input, comparisonSystemKeys: ['2'.repeat(64)] });
+    const scoped = { ...analysis, input: { ...analysis.input, comparisonSystemKeys: ['2'.repeat(64)] } };
+    expect(reanalysisBody(scoped, project, {}).comparisonSystemKeys).toEqual(['2'.repeat(64)]);
+    expect(reanalysisBody(scoped, project, { comparisonSystemKeys: null }).comparisonSystemKeys).toBeUndefined();
+  });
 
   test('장비 접속 의심점은 표시만 하고 이웃한 열린 끝은 선택할 수 있다', async ({ page }) => {
     const t = brokenTopology();

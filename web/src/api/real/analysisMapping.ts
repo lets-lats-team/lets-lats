@@ -54,6 +54,7 @@ export function toLayer(l: Schemas['Layer']): Layer {
 
 function toSystem(s: Schemas['SystemSummary']): SystemSummary {
   return {
+    comparisonKey: s.comparisonKey,
     systemId: s.systemKey, name: s.outdoorUnitTag || s.systemKey, segmentCount: s.segmentCount, indoorCount: s.indoorUnitCount,
     shdRequiredUnconfirmedCount: s.shdRequiredUnconfirmedCount,
   };
@@ -206,6 +207,7 @@ function toInput(i: View['input'] | undefined): Analysis['input'] {
     floorHeightM: i?.floorHeightM ?? null,
     drawingId: i?.drawingId,
     documentIds: i?.documentIds ?? [],
+    comparisonSystemKeys: i?.comparisonSystemKeys,
     scope: i?.scope ?? null,
     unit: i?.unit ?? null,
     scale: i?.scale ?? null,

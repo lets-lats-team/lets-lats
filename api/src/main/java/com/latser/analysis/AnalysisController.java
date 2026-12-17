@@ -10,6 +10,7 @@ import com.latser.common.InvalidRequestException;
 import com.latser.common.NotFoundException;
 import com.latser.common.ObjectStorage;
 import com.latser.common.Scope;
+import com.latser.common.Nullable;
 import com.latser.common.Skeleton;
 import com.latser.review.ReviewItem;
 import com.latser.review.ReviewRepository;
@@ -92,6 +93,11 @@ class AnalysisController {
                                     @Valid @RequestBody CreateAnalysisRequest request,
                                     @AuthenticationPrincipal LoginUser user) {
         access.requireProjectOwner(projectId, user);
+        var keys = request.comparisonSystemKeys();
+        if (keys != null && (request.documentIds() == null || request.documentIds().isEmpty()
+                || request.layerRoles() == null || request.layerRoles().isEmpty() || Set.copyOf(keys).size() != keys.size())) {
+            throw new InvalidRequestException("comparisonSystemKeys", "문서와 레이어 역할을 지정하고 대조할 계통을 중복 없이 선택하세요.");
+        }
         if (request.topologyHints() != null) {
             request.topologyHints().requireFiniteCoordinates();
             if (request.layerRoles() == null && request.topologyHints().hasAny()) {
@@ -111,7 +117,7 @@ class AnalysisController {
                 request.scope() == null ? new Scope(null, null) : request.scope(),
                 request.unit(), request.scale(),
                 request.pipingMode() == null ? PipingMode.NEW_ROUTE : request.pipingMode(),
-                request.floorCount(), request.floorHeightM(), request.layerRoles(), topologyHints);
+                request.floorCount(), request.floorHeightM(), request.layerRoles(), topologyHints, keys);
         analyses.insertIfAbsent(projectId, request.drawingId(), documentIds, json.writeValueAsString(input),
                 request.requestId(), requestHash);
         // 같은 requestId가 동시에 들어와 INSERT가 밀렸어도 해시를 다시 비교한다. 행이 없으면 그 사이 프로젝트가 지워졌다
@@ -177,9 +183,10 @@ class AnalysisController {
         SuggestedInputs suggested = row.suggestedInputsJson() == null ? null
                 : json.readValue(row.suggestedInputsJson(), SuggestedInputs.class);
         boolean first = after == null;
+        AnalysisInput input = json.readValue(row.inputJson(), AnalysisInput.class);
         return new AnalysisView(row.id(), row.projectId(), row.state(), row.stage(), row.errorCode(), row.attemptNo(),
-                MAX_ATTEMPTS, row.reviewVersion(), row.compareVersion(), json.readValue(row.inputJson(), AnalysisInput.class),
-                first ? layers(analysisId) : List.of(), suggested, first ? systems(analysisId) : List.of(), page, next,
+                MAX_ATTEMPTS, row.reviewVersion(), row.compareVersion(), input,
+                first ? layers(analysisId) : List.of(), suggested, first ? systems(analysisId, input.drawingId()) : List.of(), page, next,
                 first ? preview : null);
     }
 
@@ -204,11 +211,11 @@ class AnalysisController {
                 .toList();
     }
 
-    private List<SystemSummary> systems(UUID analysisId) {
+    private List<SystemSummary> systems(UUID analysisId, UUID drawingId) {
         var lengths = analyses.lengths(analysisId);
         return analyses.systems(analysisId).stream()
                 .sorted(Comparator.comparing(AnalysisRepository.SystemRow::systemKey, NaturalOrder.INSTANCE))
-                .map(s -> summarize(s, lengths.getOrDefault(s.systemKey(), List.of())))
+                .map(s -> summarize(s, drawingId, lengths.getOrDefault(s.systemKey(), List.of())))
                 .toList();
     }
 
@@ -268,12 +275,29 @@ class AnalysisController {
     };
 
     /** 계통 스냅샷(worker/export/shd_tree.py 입력 모양)의 노드마다 부모에서 오는 구간이 하나씩 있다 */
-    private SystemSummary summarize(AnalysisRepository.SystemRow s, List<SystemSummary.LengthSummary> lengths) {
+    private SystemSummary summarize(AnalysisRepository.SystemRow s, UUID drawingId, List<SystemSummary.LengthSummary> lengths) {
         int[] counts = new int[2];
         JsonNode root = json.readTree(s.rootJson());
         count(root, counts);
-        return new SystemSummary(s.systemKey(), s.outdoorTag(), root.isNull() ? s.candidateIndoor() : counts[0], counts[1], lengths, null, s.pending(), s.held(),
+        return new SystemSummary(s.systemKey(), s.outdoorTag(), comparisonKey(drawingId, s.equipment(), counts[0]),
+                root.isNull() ? s.candidateIndoor() : counts[0], counts[1], lengths, null, s.pending(), s.held(),
                 s.unconfirmed());
+    }
+
+    private @Nullable String comparisonKey(UUID drawingId, String equipment, int indoorCount) {
+        if (indoorCount == 0 || drawingId == null) return null;
+        String outdoor = null;
+        var indoors = new java.util.TreeSet<String>();
+        for (JsonNode node : json.readTree(equipment)) {
+            String handle = node.path("handle").asString("");
+            if (handle.isBlank() || handle.contains("|")) return null;
+            if ("OUTDOOR".equals(node.path("kind").asString())) {
+                if (outdoor != null) return null;
+                outdoor = handle;
+            } else if (!indoors.add(handle)) return null;
+        }
+        if (outdoor == null || indoors.contains(outdoor) || indoors.size() != indoorCount) return null;
+        return Skeleton.sha256Hex(drawingId + "|" + outdoor + "|" + String.join("|", indoors));
     }
 
     private static void count(JsonNode node, int[] counts) {

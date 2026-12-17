@@ -58,6 +58,46 @@ def test_catalog_way_only_fills_missing_drawing_direction(monkeypatch):
         assert bool(v["requirements"].get("documentModel")) == (form != "1WAY")
 
 
+def test_selected_system_requires_unchanged_equipment():
+    from hashlib import sha256
+    drawing = str(uuid4())
+    key = sha256(f"{drawing}|O|I".encode()).hexdigest()
+    nodes = [{"kind": "INDOOR", "handle": "I"}, {"kind": "OUTDOOR", "handle": "O"}]
+    units = [{"kind": n["kind"] + "_UNIT", "location": {"handle": n["handle"]}} for n in nodes]
+    system = {"graph": {"root": {"type": "INDOOR"}, "nodes": nodes}}
+    graph = {"systems": [system], "comparisonUnits": units + [{"kind": "INDOOR_UNIT", "location": {"handle": "X"}}]}
+    select = analysis_docs.selected_units
+    assert select(graph, drawing, [key]) == units
+    assert select(graph, drawing, []) is None
+    assert select(graph, drawing, [key, key]) is None
+    assert select(graph, str(uuid4()), [key]) is None
+    assert select(dict(graph, systems=[system, system]), drawing, [key]) is None
+    partial = {"graph": {"root": {"type": "INDOOR"}, "nodes": nodes[:1]}}
+    for systems in ([system, partial], [partial, system]):
+        assert select(dict(graph, systems=systems), drawing, [key]) is None
+    assert select(dict(graph, comparisonUnits=units[:1]), drawing, [key]) is None
+    assert select(dict(graph, comparisonUnits=units + units), drawing, [key]) is None
+    system["graph"]["root"] = {"type": "BRANCH", "children": [{"type": "INDOOR"}, {"type": "INDOOR"}]}
+    assert select(graph, drawing, [key]) is None
+    system["graph"]["root"] = {"type": "INDOOR"}
+    nodes[0]["handle"] = "X"
+    assert select(graph, drawing, [key]) is None
+
+
+def test_changed_system_does_not_compare_all_units(monkeypatch):
+    from worker import doc_pipeline
+    compare = Mock()
+    monkeypatch.setattr(doc_pipeline, "run_doc_compare", compare)
+    job = {"document_id": uuid4(), "input_json": {"comparisonSystemKeys": ["a" * 64]}}
+    graph = {"systems": []}
+    result = {"items": []}
+    analysis_docs.compare_documents(job, [], graph, [{"role": "BOQ", "fileName": "a.pdf"}],
+                                    {}, None, None, False, result)
+    assert result["items"][0]["targetKey"] == "doc-hold:systems"
+    assert graph["documentHold"]
+    compare.assert_not_called()
+
+
 def test_designated_model_keeps_drawing_blank(monkeypatch):
     v, result = run_pdf(monkeypatch, [ROW, "실내기 판넬 RBC-U32PGP-E 대 1", "Y-분기관 RBM-BY305K 개 16"])
     assert not result["optionalDocFailed"] and v["model"] is None
