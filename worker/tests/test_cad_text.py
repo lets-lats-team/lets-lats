@@ -265,6 +265,20 @@ def test_short_unusual_model_confirmed_by_schedule():
     assert plan_label.model == "Z-900"
 
 
+def test_heating_excludes_low_temperature_capacity_and_consumption():
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    xs = list(range(0, 3000, 300))
+    msp.add_text("실외기 장비일람표", height=30).set_placement((0, 700))
+    _add_row(msp, xs, 600, ["기호", "형식", "수량", "냉방능력", "난방능력", "한랭지 능력", "소비 전력", "전원", "냉매"])
+    _add_row(msp, xs, 555, ["", "", "(대)", "(kW)", "(kW)", "난방", "난방", "", ""])
+    _add_row(msp, xs, 515, ["", "", "", "", "", "(kW)", "(kW)", "", ""])
+    _add_row(msp, xs, 450, ["OC-1", "EHP", "1", "33.5", "37.5", "28.0", "7.8", "3, 4, 380, 60", "R410A"])
+    row, = equipment_schedule(labels(doc, {}))
+    assert (row.cooling_kw, row.heating_kw, row.power_supply, row.refrigerant) == (33.5, 37.5, "3/4/380/60", "R410A")
+    assert not row.ambiguous
+
+
 def test_schedule_multiline_headers_separate_units_and_cool_heat_cells():
     doc = ezdxf.new("R2018")
     msp = doc.modelspace()
@@ -322,6 +336,8 @@ def test_schedule_and_model_match_with_completely_invented_names():
     matched = for_unit("INDOOR_UNIT", "XQ7200K", rows1)
     assert matched["capacityKw"] == 7.2
     assert matched["typeText"] == "신규 천장유닛 알파"
+    assert matched["candidates"] == []
+    matched = for_unit("INDOOR_UNIT", None, [], plan_row=ScheduleRow("INDOOR_UNIT", None, None, "신규 천장유닛 알파", 7.2, 3))
     assert len(matched["candidates"]) >= 5
     assert all(c["reason"] == "TYPE_UNKNOWN" for c in matched["candidates"])
     assert all(7.2 * 0.99 <= c["coolingKw"] <= 7.2 * 1.25 for c in matched["candidates"])

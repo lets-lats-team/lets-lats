@@ -50,6 +50,10 @@ const transient = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.
  */
 export function useDocumentUpload(client: UploadClient, projectId: string | null, onUploaded?: () => void | Promise<void>) {
   const [rows, setRows] = useState<UploadRow[]>([]);
+  const [building, setBuilding] = useState('');
+  const [floors, setFloors] = useState('');
+  const floorList = floors.split(',').map(s => s.trim()).filter(Boolean);
+  const scope = building.trim() && floorList.length ? { building: building.trim(), floors: floorList } : undefined;
 
   const run = useCallback(async (row: UploadRow, extra?: Pick<RegisterDocumentBody, 'revisionLabel'>) => {
     const patch = (r: Partial<UploadRow>) => setRows((all) => all.map((x) => (x.key === row.key ? { ...x, ...r } : x)));
@@ -62,6 +66,7 @@ export function useDocumentUpload(client: UploadClient, projectId: string | null
         await client.putFile(ticket, file, (pct) => patch({ pct: Math.min(pct, 99) }));
         body = { objectKey: ticket.objectKey, fileName: file.name, role, requestId: newRequestId() };
         if (extra?.revisionLabel?.trim()) body.revisionLabel = extra.revisionLabel.trim();
+        if (scope && role !== 'DRAWING') body.scope = scope;
       }
       const { documentId } = await client.registerDocument(projectId, body);
       patch({ pct: 100, state: 'done', documentId, error: undefined, resend: undefined });
@@ -71,7 +76,7 @@ export function useDocumentUpload(client: UploadClient, projectId: string | null
       // 400 objectKey와 서명 PUT 실패는 A02A부터 새로 한다
       patch({ state: 'failed', ...describe(e), resend: body && transient(e) ? body : undefined });
     }
-  }, [client, projectId, onUploaded]);
+  }, [client, projectId, onUploaded, scope]);
 
   const upload = useCallback((file: File, role: DocumentRole, extra?: Pick<RegisterDocumentBody, 'revisionLabel'>) => {
     const problem = uploadProblem(file.name, file.size, role);
@@ -89,8 +94,8 @@ export function useDocumentUpload(client: UploadClient, projectId: string | null
   }, [rows, run]);
 
   const busy = rows.some((x) => x.state === 'uploading');
-  const clear = useCallback(() => setRows([]), []);
-  return { rows, upload, retry, busy, clear };
+  const clear = useCallback(() => { setRows([]); setBuilding(''); setFloors(''); }, []);
+  return { rows, upload, retry, busy, clear, building, setBuilding, floors, setFloors, scope };
 }
 
 export type DocumentUploader = ReturnType<typeof useDocumentUpload>;
@@ -112,6 +117,14 @@ export function DocumentUploadCard({ uploader, existing, mock, revisionLabel, di
   return (
     <div className="card pad20">
       <b>선택 문서</b> <span className="mut12">내역서 · 시방서 · 공고문 · 문서 대조에 씁니다</span>
+      <div className="grid2 g12">
+        <label className="f">대조 건물<input value={uploader.building} disabled={disabled || uploader.busy}
+          placeholder="연구동" onChange={e => uploader.setBuilding(e.target.value)} /></label>
+        <label className="f">대조 층<input value={uploader.floors} disabled={disabled || uploader.busy}
+          placeholder="2층, 3층" onChange={e => uploader.setFloors(e.target.value)} /></label>
+      </div>
+      <p className="mut12">건물과 층을 모두 입력하면 지금부터 올리는 문서와 이번 판독에 적용됩니다. 이미 등록한 문서의 범위는 바뀌지 않습니다.</p>
+      {!uploader.scope && (uploader.building || uploader.floors) && <span role="status">범위가 불완전해 문서의 모델을 장비에 지정할 수 없습니다.</span>}
       <div className="doc-role" role="radiogroup" aria-label="올릴 문서 종류">
         {DOC_ROLES.map((r) => (
           <label key={r} className={role === r ? 'on' : ''}>
@@ -156,6 +169,7 @@ export function SavedRow({ doc, mock }: { doc: DocumentMeta; mock?: boolean }) {
   return (
     <div className="file">
       <span><b>{doc.fileName}</b> <span className="mut12">· {doc.sizeBytes ? fmtMB(doc.sizeBytes) + ' · ' : ''}{ROLE_LABEL[doc.role] ?? doc.role}</span></span>
+      {doc.scope?.building && <span>{doc.scope.building} {doc.scope.floors?.join(', ')}</span>}
       <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 700 }}>{mock ? '등록됨 · 서버 미전송(Mock)' : '등록됨'}</span>
     </div>
   );

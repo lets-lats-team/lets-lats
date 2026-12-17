@@ -189,6 +189,37 @@ def _domestic_models(domestic: dict, taken: set[str], verified: set[int], report
     return new
 
 
+def _add_specs(entries, products):
+    """같은 모델의 지역별 사양이 섞이지 않게 종류와 실외기 ID까지 대조한다."""
+    by_key = {}
+    for row in products:
+        category = row.get("category")
+        if category not in ("indoor_unit", "outdoor_unit"):
+            continue
+        specs = row.get("specs") or {}
+        uid = specs.get("ID") if category == "outdoor_unit" else None
+        key = (category.upper(), row.get("model"), (row.get("type") or {}).get("code"), uid)
+        by_key.setdefault(key, []).append(row)
+    for m in entries:
+        rows = by_key.get((m["kind"], m["model"], m["typeCode"], m.get("shdUnitId")), [])
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        specs = row.get("specs") or {}
+        power = specs.get("POWER_SUPPLY")
+        if isinstance(power, str) and re.fullmatch(r"\d/\d/\d{3}/\d{2}", power):
+            m["powerSupply"] = power
+        if specs.get("REFRIGERANT") == 2:
+            m["refrigerant"] = "R410A"
+        heat = specs.get("HEATING_CAPACITY")
+        if _positive(heat) and specs.get("TYPE_RUNNING") != 0:
+            # 원본 냉난방 능력은 Btu/h다. 소비전력과 구분한다.
+            m["heatingKw"] = round(heat / 3412.14, 3)
+        count = specs.get("NUM_IDU")
+        if m["kind"] == "OUTDOOR_UNIT" and type(count) is int and count > 0:
+            m["maxIndoor"] = count
+
+
 def build(series_dir: Path, outdoor_json: dict, verified: set[int], domestic: dict | None = None,
           report: list[str] | None = None) -> dict:
     """report에는 제외한 이름을 설명하는 한국어 줄을 더한다."""
@@ -239,6 +270,7 @@ def build(series_dir: Path, outdoor_json: dict, verified: set[int], domestic: di
                                report if report is not None else [])
         indoor += [m for m in new if m["kind"] == "INDOOR_UNIT"]
         outdoor += [m for m in new if m["kind"] == "OUTDOOR_UNIT"]
+        _add_specs(indoor + outdoor, domestic["products"])
 
     # 한 시리즈 안에도 LATS 종류 코드가 여럿이라(MULTI V i 147, 164) LATS에서 열어 본 단위는 종류 코드다
     unknown = verified - {m.get("typeCode") for m in outdoor}

@@ -280,6 +280,23 @@ def _series_rank(m: dict) -> int:
     return _SERIES_ORDER.index(m["series"]) if m.get("series") in _SERIES_ORDER else len(_SERIES_ORDER)
 
 
+def _compatible(m: dict, row: ScheduleRow | None) -> bool:
+    if not row:
+        return True
+    if row.ambiguous or (row.power_supply and row.power_supply != m.get("powerSupply")):
+        return False
+    if row.refrigerant and row.refrigerant != m.get("refrigerant"):
+        return False
+    if row.heating_kw and (m.get("heatingKw") or 0) < row.heating_kw:
+        return False
+    if row.cooling_kw and m["coolingKw"] < row.cooling_kw:
+        return False
+    way = re.search(r"([124])\s*-?\s*(?:WAY|방향)", row.type_text or "", re.I)
+    if way and not re.search(way[1] + r"\s*-?\s*(?:WAY|방향)", m["name"] + " " + m["typeName"], re.I):
+        return False
+    return True
+
+
 def candidates(
     kind: str,
     type_text: str | None,
@@ -288,6 +305,7 @@ def candidates(
     *,
     model: str | None = None,
     hp: float | None = None,
+    requirements: ScheduleRow | None = None,
 ) -> list[dict]:
     """카탈로그에서 같은 종류와 형식의 용량 후보를 골라 돌려준다."""
     norm_kind = _norm_kind(kind)
@@ -300,6 +318,8 @@ def candidates(
     exact, excluded_exact = _find_exact_model(norm_kind, model, catalog)
     if excluded_exact:
         return []
+    if model and exact is None:
+        return []
     if exact is None:
         exact, excluded_exact = _find_exact_model(norm_kind, type_text, catalog)
         if excluded_exact:
@@ -309,7 +329,10 @@ def candidates(
 
     if norm_kind == "OUTDOOR_UNIT":
         scope = _series_scope(model, type_text)
-        outdoors = [m for m in _suggestable() if m.get("kind") == "OUTDOOR_UNIT" and m.get("series") in scope]
+        outdoors = [m for m in _suggestable() if m.get("kind") == "OUTDOOR_UNIT" and m.get("series") in scope
+                    and ("GEO" not in m["typeName"].upper() or "SUPER IV GEO" in scope)
+                    and "냉방전용" not in m["typeName"].replace(" ", "")
+                    and _compatible(m, requirements)]
         if cooling_kw is not None and math.isfinite(cooling_kw) and cooling_kw > 0:
             ranked = []
             for m in outdoors:
@@ -342,6 +365,8 @@ def candidates(
     if matched_tc is not None:
         ranked = []
         for m in index["groups"][matched_tc]:
+            if not _compatible(m, requirements):
+                continue
             reason = _capacity_reason(float(m["coolingKw"]), float(cooling_kw))
             if reason is not None:
                 nrank = _name_rank(m, type_text)
@@ -354,6 +379,8 @@ def candidates(
     for tc, items in sorted(index["groups"].items()):
         best = None
         for m in items:
+            if not _compatible(m, requirements):
+                continue
             reason = _capacity_reason(float(m["coolingKw"]), float(cooling_kw))
             if reason is None:
                 continue
@@ -386,9 +413,8 @@ def _rows_conflict(rows: list[ScheduleRow]) -> bool:
         if any(abs(c - base) > tol for c in caps[1:]):
             return True
     types = {_norm_model(r.type_text) for r in rows if r.type_text and r.type_text.strip()}
-    if len(types) > 1:
-        return True
-    return False
+    return len(types) > 1 or any(len({getattr(r, field) for r in rows if getattr(r, field) is not None}) > 1
+                                for field in ("heating_kw", "power_supply", "refrigerant"))
 
 
 def for_unit(
@@ -396,15 +422,24 @@ def for_unit(
     model: str | None,
     schedule: list[ScheduleRow],
     capacity_kw: float | None = None,
+    *, plan_row: ScheduleRow | None = None,
 ) -> dict:
     """도면 모델명으로 일람표 행을 찾아 용량과 형식, LG 모델 후보를 돌려준다."""
     norm_kind = _norm_kind(kind)
+    if plan_row and not model:
+        model = plan_row.model
     target_key = _norm_model(model)
     matched_rows = [
         r for r in (schedule or [])
         if target_key and _norm_model(r.model) == target_key
     ]
 
+    if plan_row and target_key and _norm_model(plan_row.model) != target_key:
+        if _norm_model(plan_row.model) and not matched_rows:
+            return {"capacityKw": None, "typeText": None, "candidates": []}
+        plan_row = None
+    if plan_row and plan_row not in matched_rows:
+        matched_rows.append(plan_row)
     if matched_rows and _rows_conflict(matched_rows):
         return {"capacityKw": None, "typeText": None, "candidates": []}
 
@@ -423,12 +458,13 @@ def for_unit(
             return {"capacityKw": None, "typeText": None, "candidates": []}
     eff_cap = sched_cap if sched_cap is not None else capacity_kw
 
-    cands = candidates(norm_kind or "", type_text, eff_cap, model=model)
-    # 모델명은 같은데 용량이 5% 넘게 다르면 어느 쪽이 맞는지 모른다
+    cands = candidates(norm_kind or "", type_text, eff_cap, model=model, requirements=plan_row)
+    # 지정 모델의 용량 차이가 크면 일람표 규격을 남겨 담당자가 대조할 수 있게 한다.
     if eff_cap and cands and cands[0]["reason"] == "EXACT_MODEL" and abs(cands[0]["coolingKw"] - eff_cap) > 0.05 * eff_cap:
-        return {"capacityKw": None, "typeText": None, "candidates": []}
+        cands = []
     return {
         "capacityKw": eff_cap,
         "typeText": type_text,
         "candidates": cands,
+        "row": plan_row or (matched_rows[0] if matched_rows else None),
     }

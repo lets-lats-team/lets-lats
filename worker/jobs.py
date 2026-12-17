@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import analysis_docs, cad_background, cad_graph, model_match
+from . import analysis_docs, cad_background, cad_graph, doc_equipment, model_match
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-10 s9-3 doc1 ezdxf {ezdxf.__version__}"   # 판을 올리면 재사용 키가 바뀐다
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-10 s9-4 doc2 ezdxf {ezdxf.__version__}"   # 판을 올리면 재사용 키가 바뀐다
 MODULE_VERSION = "shd-s8 2"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -266,20 +266,47 @@ def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
     for item in (i for s in graph["systems"] for i in s["items"]):
         v = item["original"]
         if v["valueType"] == "EQUIPMENT":
-            fit = model_match.for_unit(v["elementKind"], v["model"], graph["schedule"])
+            handle = (item.get("evidence") or {}).get("handle")
+            row = graph.get("planEquipment", {}).get(handle)
+            fit = model_match.for_unit(v["elementKind"], v["model"], graph["schedule"], plan_row=row)
+            if not v["model"] and row and row.model:
+                v["model"] = row.model
+            if "row" not in fit:
+                v["requirements"] = {"ambiguous": True}
+            row = fit.get("row")
+            if row:
+                v["requirements"] = {"heatingKw": row.heating_kw, "powerSupply": row.power_supply,
+                                     "refrigerant": row.refrigerant, "ambiguous": row.ambiguous}
+            info = graph.get("documentEquipment", {}).get(handle)
+            if graph.get("documentHold"):
+                info = info or {"notes": [], "refs": []}
+                info["hold"] = True
+                info["notes"].append(graph["documentHold"])
+            if info:
+                req = v.setdefault("requirements", {"ambiguous": False})
+                req["documentNotes"] = info["notes"]
+                item["documentRefs"] = info["refs"]
+                if info.get("hold"):
+                    fit["candidates"] = []
+                elif specified := info.get("model"):
+                    req["documentModel"] = specified
+                    if not v["model"]:
+                        fit["candidates"] = model_match.candidates(v["elementKind"], None, fit["capacityKw"], model=specified)
             # 같은 형식 글자를 쓰더라도 실외기와 모델이 정해진 실내기는 AI에 묻지 않는다
             ask = fit["typeText"] and fit["candidates"] and all(c["reason"] == "TYPE_UNKNOWN" for c in fit["candidates"])
-            units.append((v, fit, ask))
-    unknown = sorted({fit["typeText"] for _, fit, ask in units if ask})
+            units.append((v, fit, ask, row, info))
+    unknown = sorted({fit["typeText"] for _, fit, ask, _, _ in units if ask})
     options = {"budget": budget} if budget is not None else {}
     types = suggest_types(job, unknown, *plan, **options) if plan and unknown else {}
-    for v, fit, ask in units:
+    for v, fit, ask, row, info in units:
         models = fit["candidates"]
         if ask and (found := types.get(normalize_text(fit["typeText"]))):
             names, agreed = found
             # 고른 형식에 맞는 용량이 없으면 다른 형식을 대신 내지 않고 비운다
             models = [c | {"aiType": name, "aiAgreed": agreed} for name in names
-                      for c in model_match.candidates(v["elementKind"], name, fit["capacityKw"])]
+                      for c in model_match.candidates(v["elementKind"], name, fit["capacityKw"], requirements=row)]
+        if info and info.get("limits"):
+            models = [c for c in models if doc_equipment.meets_limits(info, c.get("coolingKw"))]
         v.update(capacityKw=fit["capacityKw"], typeText=fit["typeText"], modelCandidates=models)
 
 
@@ -325,7 +352,8 @@ def handle_analysis(db, storage, job: dict) -> None:
         ai_role = "L1" if roles is None else "L4"
         plan = ai_plan(job["ai_enabled"], ai_role)
         selected, documents = analysis_docs.select_documents(db, job, roles is None)
-        doc_plans = {role: prepared for role in sorted({analysis_docs.ROLE_BY_DOCUMENT[row["role"]] for row in selected})
+        doc_plans = {role: prepared for role in sorted({analysis_docs.ROLE_BY_DOCUMENT[row["role"]] for row in selected
+                                                       if not analysis_docs.pdf_boq(row)})
                      if (prepared := ai_plan(True, role)) is not None}
         if "L2" in doc_plans and (e1 := ai_plan(True, "E1", sheet_kind.MODULE)) is not None:
             doc_plans["E1"] = e1      # E1 모듈은 L2 패키지 안이라 registry가 찾지 않는다
@@ -350,7 +378,7 @@ def handle_analysis(db, storage, job: dict) -> None:
         graph = SKELETON_GRAPH
         if roles is not None:
             started = time.perf_counter()
-            graph = cad_graph.build(doc, roles, inp, collect_units=bool(doc_plans))
+            graph = cad_graph.build(doc, roles, inp, collect_units=bool(selected))
             log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], (time.perf_counter() - started) * 1000)
 
         def checkpoint():
@@ -361,7 +389,7 @@ def handle_analysis(db, storage, job: dict) -> None:
         try:
             docs = analysis_docs.download_documents(storage, selected, doc_plans, documents, Path(tmp), checkpoint, job["id"])
             budget = None
-            if plan or docs:
+            if plan or (docs and doc_plans):
                 checkpoint()  # CAD와 다운로드 뒤부터 해당 분석의 모델 예산과 lease를 계산한다.
                 budget = (plan or next(iter(doc_plans.values())))[1].budget()
             if roles is None and plan:
@@ -369,18 +397,21 @@ def handle_analysis(db, storage, job: dict) -> None:
                 if candidates:
                     hold_mixed_legend_layers(job["id"], layers, candidates)    # 냉매 배관 미리 구성이 섞인 레이어를 기호표로 읽지 않게 먼저 한다
                     drop_unreached_pipe_layers(job["id"], doc, candidates, inp)
+            if docs:
+                start_log, start_usd = (len(budget.log), budget.usd) if budget else (0, 0)
+                analysis_docs.compare_documents(job, document_layers, graph, docs, doc_plans, budget, checkpoint,
+                                                roles is None, documents)
+                if budget:
+                    log.info("analysis %s 문서 AI 호출 %s, $%.5f", job["id"], budget.log[start_log:], budget.usd - start_usd)
+                checkpoint()
             if roles is not None:
+                if documents and not docs and (documents["optionalDocFailed"] or documents["items"]):
+                    analysis_docs.hold_unread(graph)
                 try:
                     options = {"budget": budget} if budget is not None else {}
                     fit_models(job, graph, plan, **options)
                 except Exception:  # noqa: BLE001 - 모델 후보는 선택 기능이라 실패해도 계통은 저장한다
                     log.exception("analysis %s LG 모델 후보 실패, 후보 없이 진행", job["id"])
-            if docs:
-                start_log, start_usd = len(budget.log), budget.usd
-                analysis_docs.compare_documents(job, document_layers, graph, docs, doc_plans, budget, checkpoint,
-                                                roles is None, documents)
-                log.info("analysis %s 문서 AI 호출 %s, $%.5f", job["id"], budget.log[start_log:], budget.usd - start_usd)
-                checkpoint()
         except analysis_docs.AnalysisLeaseLost:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 문서 또는 AI 단계에서 멈춤", job["id"], job["attempt"])
             return
@@ -586,6 +617,7 @@ class Db:
                 for system_id, item in items:
                     ref = item["evidence"]
                     ids = [str(ref_id({"kind": "CAD", "location": ref}))] if ref else []
+                    ids.extend(str(ref_id(r)) for r in item.get("documentRefs", []))
                     review_rows.append((system_id, item, None, ids))
                 values = []
                 if documents:

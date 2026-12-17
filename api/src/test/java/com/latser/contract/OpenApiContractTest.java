@@ -313,7 +313,9 @@ class OpenApiContractTest {
                 Set.of("stage", "errorCode", "suggestedInputs", "nextCursor", "preview"));
         assertShape("ReviewItem",
                 Set.of("itemId", "targetKey", "kind", "status", "original", "shdRequired", "sourceRefs"),
-                Set.of("systemKey", "elementId", "verdict", "adopted", "holdCode", "holdReason", "lastRevision", "typeText", "modelCandidates"));
+                Set.of("systemKey", "elementId", "verdict", "adopted", "holdCode", "holdReason", "lastRevision", "typeText", "requirements", "modelCandidates"));
+        assertShape("EquipmentRequirements", Set.of("ambiguous"),
+                Set.of("heatingKw", "powerSupply", "refrigerant", "documentModel", "documentNotes"));
         assertShape("ModelCandidate", Set.of("model", "reason"), Set.of("name", "coolingKw", "aiType", "aiAgreed"));
         assertShape("ExportView",
                 Set.of("exportId", "analysisId", "format", "state", "systemKey", "reviewVersion", "createdAt", "latsChecks"),

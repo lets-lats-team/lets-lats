@@ -54,6 +54,7 @@ export interface SourceRef { handle: string; layer: string; x: number; y: number
 /** DRAWING 설비 도면, BOQ 공내역서, SPEC 시방서, NOTICE 공고문 */
 export type DocumentRole = components['schemas']['DocumentRole'];
 export interface DocumentMeta {
+  scope?: AnalysisScope | null;
   documentId: string;
   fileName: string;
   sizeBytes: number;
@@ -152,7 +153,14 @@ export type ValueType = ReviewValue['valueType'];
 export interface ModelCandidate { model: string; name?: string | null; coolingKw?: number | null; reason?: string | null }
 /** 전체 모델 목록(A17 GET /api/catalog/models) */
 export interface CatalogModel {
+  typeName?: string | null;
   model: string; name?: string | null; coolingKw?: number | null; kind?: string | null;
+  heatingKw?: number | null;
+  powerSupply?: string | null;
+  refrigerant?: string | null;
+  maxIndoor?: number | null;
+  minRatio?: number | null;
+  maxRatio?: number | null;
   /** 실외기 시리즈 이름(예: SUPER 5). 실내기는 null */
   series?: string | null;
   /** LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 SHD 출력이 SHD_MODEL_UNSUPPORTED로 막힌다 */
@@ -172,6 +180,11 @@ export interface ValueItem {
   holdReason: string;
   shdRequired: boolean;
   modelCandidates: ModelCandidate[];
+  typeText?: string | null;
+  requirements?: {
+    heatingKw?: number | null; powerSupply?: string | null; refrigerant?: string | null; ambiguous: boolean;
+    documentModel?: string | null; documentNotes?: string[] | null;
+  } | null;
   /** 마지막으로 고친 사람 · 시각 · 이유 */
   lastBy?: string;
   lastAt?: string;

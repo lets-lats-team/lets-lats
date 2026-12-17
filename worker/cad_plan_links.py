@@ -198,7 +198,7 @@ def _numbers(reader):
         level, _, hp = table[0]
         if not hp or level != levels[first] or levels[last]-level != len(group)-1:
             continue
-        yield group[last], group[first], [group[f] for f in floors[1:-1]], hp, len(group)-1
+        yield group[last], group[first], [group[f] for f in floors[1:-1]], hp, len(group)-1, number, first
 
 
 def connect(g):
@@ -209,7 +209,7 @@ def connect(g):
                 assemble(g, v)
     if not g.r.shafts:
         return
-    for source, target, through, hp, levels in _numbers(g.r):
+    for source, target, through, hp, levels, number, floor in _numbers(g.r):
         if (any(g.adj.get(v) for v in through) or any(g.kind.get(v) != "PASS" or len(g.adj[v]) != 1
                                                       for v in (source, target))):
             continue
@@ -231,4 +231,6 @@ def connect(g):
             continue
         g.r.nodes[root[1]].clues.add("OUTDOOR")
         g.kind[root] = "OUTDOOR"
-        g.auto_risers.add(g._edge(source, target, ("riser", levels)))
+        edge = g._edge(source, target, ("riser", levels))
+        g.auto_risers.add(edge)
+        g.plan_risers[root] = (edge, number, floor, hp)

@@ -110,6 +110,10 @@ class ScheduleRow:
     type_text: str | None           # 형식 원문(천장형 4WAY 카세트 등)
     cooling_kw: float | None
     quantity: int | None
+    heating_kw: float | None = None
+    power_supply: str | None = None
+    refrigerant: str | None = None
+    ambiguous: bool = False
 
 
 def _clean_text(raw: str) -> str:
@@ -1314,7 +1318,21 @@ def _infer_columns(
             type_col = j
 
     hdr_col_count = sum(1 for ch in col_headers if ch)
+    specs = defaultdict(list)
+    for j in range(n_cols):
+        own = hdr_texts(j)
+        heading = _compact("".join(own + col_super[j]))
+        if (any(t in ("난방", "난방능력", "난방용량") for t in own)
+                and ("능력" in heading or "용량" in heading)
+                and not any(w in heading for w in (*_CAP_BAD_HEAD, "한냉", "한랭", "저온"))
+                and any(_is_unit_label(s) == "kW" for s in own)):
+            specs["heat"].append(j)
+        if "전원" in own:
+            specs["power"].append(j)
+        if "냉매" in own:
+            specs["ref"].append(j)
     return {
+        "specs": specs,
         "cap_cols": cap_cols,
         "cap_unread": cap_unread,
         "model_col": model_col,
@@ -1595,7 +1613,22 @@ def _parse_data_table(tbl: dict, items: list[Label], upper_bound_y: float) -> li
             continue
         if model is None and mark is None and quantity is None and type_text in ("실내기", "실외기"):
             continue
-        out.append(ScheduleRow(table_kind, mark, model, type_text, cooling_kw, quantity))
+        values = {}
+        ambiguous = False
+        for name, indices in cols["specs"].items():
+            cells = [s for ci in indices for s in cell_texts(ci)]
+            if len(indices) != 1 or len(cells) > 1:
+                ambiguous = True
+            elif cells:
+                values[name] = _compact(cells[0]).upper()
+        heat = _parse_cooling_cell([values["heat"]], "kW", False) if "heat" in values else None
+        power = re.sub(r"[,，]", "/", values.get("power", ""))
+        ref = values.get("ref", "").replace("-", "")
+        if (("heat" in values and not heat) or (power and not re.fullmatch(r"\d/\d/\d{3}/\d{2}", power))
+                or (ref and not re.fullmatch(r"R\d{2,4}[A-Z]?", ref))):
+            ambiguous = True
+        out.append(ScheduleRow(table_kind, mark, model, type_text, cooling_kw, quantity,
+                               heat, power or None, ref or None, ambiguous))
     return out
 
 

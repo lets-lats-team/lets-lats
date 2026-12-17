@@ -3187,8 +3187,33 @@
             "description" : "냉방 용량(kW)",
             "example" : 7.2
           },
+          "heatingKw" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "난방 용량(kW)",
+            "example" : 39.2,
+            "nullable" : true
+          },
           "kind" : {
             "$ref" : "#/components/schemas/ElementKind"
+          },
+          "maxIndoor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 20,
+            "nullable" : true
+          },
+          "maxRatio" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 1.3,
+            "nullable" : true
+          },
+          "minRatio" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 0.5,
+            "nullable" : true
           },
           "model" : {
             "type" : "string",
@@ -3198,6 +3223,17 @@
             "type" : "string",
             "description" : "제품 이름. modelCandidates의 name과 같다",
             "example" : "인공지능 3.0 듀얼베인 카세트 - 일반"
+          },
+          "powerSupply" : {
+            "type" : "string",
+            "description" : "상과 선 수, 전압, 주파수",
+            "example" : "3/4/380/60",
+            "nullable" : true
+          },
+          "refrigerant" : {
+            "type" : "string",
+            "example" : "R410A",
+            "nullable" : true
           },
           "series" : {
             "type" : "string",
@@ -3209,6 +3245,12 @@
             "type" : "boolean",
             "description" : "LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 이 모델이 든 SHD 출력은 SHD_MODEL_UNSUPPORTED로 막힌다",
             "example" : true
+          },
+          "typeName" : {
+            "type" : "string",
+            "description" : "카탈로그의 제품 형식",
+            "example" : "천장형 카세트 4Way 듀얼베인",
+            "nullable" : true
           }
         },
         "required" : [
@@ -3918,6 +3960,54 @@
           "RISER"
         ],
         "example" : "PIPE_SEGMENT"
+      },
+      "EquipmentRequirements" : {
+        "type" : "object",
+        "description" : "장비일람표의 요구 규격과 첨부 문서의 지정 근거",
+        "properties" : {
+          "ambiguous" : {
+            "type" : "boolean",
+            "example" : false
+          },
+          "documentModel" : {
+            "type" : "string",
+            "description" : "도면 원문과 별도로 확인한 문서 지정 모델",
+            "example" : "RNW072QT2S",
+            "nullable" : true
+          },
+          "documentNotes" : {
+            "type" : "array",
+            "description" : "문서 출처와 장비 조건 및 확인 사유",
+            "example" : [
+              "내역서 3쪽 / 에너지 효율 1등급 충족 여부 확인 필요"
+            ],
+            "items" : {
+              "type" : "string",
+              "description" : "문서 출처와 장비 조건 및 확인 사유",
+              "example" : "내역서 3쪽 / 에너지 효율 1등급 충족 여부 확인 필요"
+            },
+            "nullable" : true
+          },
+          "heatingKw" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 37.5,
+            "nullable" : true
+          },
+          "powerSupply" : {
+            "type" : "string",
+            "example" : "3/4/380/60",
+            "nullable" : true
+          },
+          "refrigerant" : {
+            "type" : "string",
+            "example" : "R410A",
+            "nullable" : true
+          }
+        },
+        "required" : [
+          "ambiguous"
+        ]
       },
       "EquipmentValue" : {
         "type" : "object",
@@ -5451,6 +5541,20 @@
           },
           "original" : {
             "$ref" : "#/components/schemas/ReviewValue"
+          },
+          "requirements" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/EquipmentRequirements"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
           },
           "shdRequired" : {
             "type" : "boolean",

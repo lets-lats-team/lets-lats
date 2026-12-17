@@ -109,7 +109,7 @@ export function RegisterPage() {
     setErr(null);
     try {
       // 사용자의 명시적 재실행 → 새 requestId (원본 · 이전 분석 · 검토 이력은 서버에 보존)
-      await api.startAnalysis(projectId, { drawingId: p.drawing.documentId, documentIds: p.documents.map((d) => d.documentId), floor: form?.floor, unit: form?.unit, requestId: newRequestId() });
+      await api.startAnalysis(projectId, { drawingId: p.drawing.documentId, documentIds: p.documents.map((d) => d.documentId), scope: uploader.scope, floor: form?.floor, unit: form?.unit, requestId: newRequestId() });
       await refresh();
       void api.sendEvent({ name: 'analysis_started', projectId, at: new Date().toISOString() });
     } catch (e) {

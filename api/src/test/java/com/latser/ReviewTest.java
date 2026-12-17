@@ -50,6 +50,8 @@ class ReviewTest {
     /** 워커가 장비 항목의 원본에 함께 저장하는 형식 글자와 LG 모델 후보 */
     static final String INDOOR = """
             {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "tag": "실내기1", "model": "AM072", "capacityKw": 7.2,
+             "requirements": {"heatingKw": 8.1, "powerSupply": "1/2/220/60", "refrigerant": "R410A", "ambiguous": false,
+                              "documentModel": "RNW072QT2S", "documentNotes": ["내역서 3쪽 / 지정 모델 RNW072QT2S"]},
              "typeText": "4방향 천장카세트형", "modelCandidates": [
                {"model": "RNW072PA2S", "name": "천장형 카세트 4Way 듀얼베인", "coolingKw": 7.2, "reason": "TYPE_UNKNOWN",
                 "aiType": "천장형 카세트 4Way 듀얼베인", "aiAgreed": true}]}""";
@@ -183,6 +185,12 @@ class ReviewTest {
                 .andExpect(jsonPath("$.reviewItems[*].elementId", contains("idu-1", "odu", "seg-1", "seg-1", "seg-1", "seg-2", "seg-10", null, null)))
                 .andExpect(jsonPath("$.nextCursor").value(nullValue()))
                 .andExpect(jsonPath("$.reviewItems[0].typeText").value("4방향 천장카세트형"))
+                .andExpect(jsonPath("$.reviewItems[0].requirements.heatingKw").value(8.1))
+                .andExpect(jsonPath("$.reviewItems[0].requirements.powerSupply").value("1/2/220/60"))
+                .andExpect(jsonPath("$.reviewItems[0].requirements.ambiguous").value(false))
+                .andExpect(jsonPath("$.reviewItems[0].requirements.documentModel").value("RNW072QT2S"))
+                .andExpect(jsonPath("$.reviewItems[0].requirements.documentNotes[0]").value("내역서 3쪽 / 지정 모델 RNW072QT2S"))
+                .andExpect(jsonPath("$.reviewItems[0].original.requirements").doesNotExist())
                 .andExpect(jsonPath("$.reviewItems[0].modelCandidates[0].model").value("RNW072PA2S"))
                 .andExpect(jsonPath("$.reviewItems[0].modelCandidates[0].aiAgreed").value(true))
                 .andExpect(jsonPath("$.reviewItems[0].original.modelCandidates").doesNotExist())

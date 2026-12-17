@@ -387,7 +387,7 @@ export class MockApiAdapter implements ApiAdapter {
     const file = db.files[body.objectKey];
     if (!file?.uploaded || file.projectId !== projectId || file.sizeBytes < 1 || file.sizeBytes > MAX_UPLOAD_BYTES)
       throw fieldError('objectKey', '올린 파일을 찾을 수 없습니다.');
-    const doc: DocumentMeta = { documentId: newId('doc'), fileName: body.fileName, sizeBytes: file.sizeBytes, role: body.role, objectKey: body.objectKey };
+    const doc: DocumentMeta = { documentId: newId('doc'), fileName: body.fileName, sizeBytes: file.sizeBytes, role: body.role, objectKey: body.objectKey, scope: body.scope };
     if (body.role === 'DRAWING') p.drawing = doc;
     else p.documents = [...p.documents, doc];
     p.updatedAt = new Date().toISOString();

@@ -1017,11 +1017,14 @@ def test_two_models_save_agreed_or_held_candidate(dxf, two_models, second, expec
 
 # ---------- S9 LG 모델 후보와 L4 형식 (D-077, D-078) ----------
 
-def fit(two_models=None, *answers, model="XQ72", type_text="처음 보는 형식"):
-    """도면 모델 XQ72의 일람표 한 줄로 실내기 항목을 채운다. answers는 두 모델이 고른 형식 이름"""
+def fit(two_models=None, *answers, model=None, type_text="처음 보는 형식"):
+    """모델이 없는 실내기의 일람표 한 줄과 두 모델이 고른 형식 이름을 사용한다."""
     item = {"original": {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "tag": None, "model": model, "capacityKw": None}}
     graph = {"systems": [{"items": [item, {"original": {"valueType": "SEGMENT_HEIGHT", "heightDiffM": None}}]}],
-             "schedule": [ScheduleRow("INDOOR_UNIT", None, "XQ72", type_text, 7.2, 1)]}
+             "schedule": [ScheduleRow("INDOOR_UNIT", None, model, type_text, 7.2, 1)]}
+    if model is None:
+        item["evidence"] = {"handle": "1"}
+        graph["planEquipment"] = {"1": graph["schedule"][0]}
     plan = None
     if two_models:
         for provider, name in zip(two_models, answers):
@@ -1033,9 +1036,10 @@ def fit(two_models=None, *answers, model="XQ72", type_text="처음 보는 형식
 
 
 def test_models_from_schedule_keep_drawing_model(two_models):
-    value = fit(two_models, type_text="4WAY 카세트")           # 코드가 형식을 정했으니 AI에 묻지 않는다
+    value = fit(two_models, model="XQ72", type_text="4WAY 카세트")
     assert (value["model"], value["capacityKw"], value["typeText"]) == ("XQ72", 7.2, "4WAY 카세트")
-    assert value["modelCandidates"][0]["model"] == "RNW072QT2S" and two_models[0].requests == []
+    assert value["modelCandidates"] == [] and two_models[0].requests == []
+    assert fit(two_models, type_text="4WAY 카세트")["modelCandidates"][0]["model"] == "RNW072QT2S"
 
 
 def test_optional_reading_failure_still_saves_systems(dxf, monkeypatch):
@@ -1051,7 +1055,8 @@ def test_optional_reading_failure_still_saves_systems(dxf, monkeypatch):
 
 
 def test_unit_missing_from_schedule_has_no_candidates():
-    value = fit(model="없는 모델")
+    value = {"valueType": "EQUIPMENT", "elementKind": "INDOOR_UNIT", "model": "없는 모델"}
+    jobs.fit_models({}, {"systems": [{"items": [{"original": value}]}], "schedule": []}, None)
     assert (value["capacityKw"], value["modelCandidates"]) == (None, [])
 
 
@@ -1064,11 +1069,17 @@ def test_ai_type_applies_only_to_indoor_units_of_unknown_type(monkeypatch):
     kinds = {"XQ72": "INDOOR_UNIT", "XO28": "OUTDOOR_UNIT", "RNW072QT2S": "INDOOR_UNIT"}
     items = [{"original": {"valueType": "EQUIPMENT", "elementKind": k, "tag": None, "model": m, "capacityKw": None}} for m, k in kinds.items()]
     rows = [ScheduleRow(k, None, m, "시스템에어컨", 28.0 if k == "OUTDOOR_UNIT" else 7.2, 1) for m, k in kinds.items()]
+    from dataclasses import replace
+    for i in range(2):
+        items[i]["original"]["model"] = None
+        items[i]["evidence"] = {"handle": str(i)}
+        rows[i] = replace(rows[i], model=None)
     chosen = next(t for t in model_match.indoor_types() if model_match.candidates("INDOOR_UNIT", t, 7.2))
     empty = next(t for t in model_match.indoor_types() if not model_match.candidates("INDOOR_UNIT", t, 7.2))
     for name in (chosen, empty):
         monkeypatch.setattr(jobs, "suggest_types", lambda job, texts, *plan: {t: ([name], True) for t in texts})
-        jobs.fit_models({}, {"systems": [{"items": items}], "schedule": rows}, (None, None))
+        jobs.fit_models({}, {"systems": [{"items": items}], "schedule": rows,
+                             "planEquipment": {"0": rows[0], "1": rows[1]}}, (None, None))
         unknown, outdoor, exact = [i["original"]["modelCandidates"] for i in items]
         assert {c["aiType"] for c in unknown} == ({chosen} if name == chosen else set())   # 맞는 용량이 없으면 비운다
         assert outdoor and all("aiType" not in c for c in outdoor)

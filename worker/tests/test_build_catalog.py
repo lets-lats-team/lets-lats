@@ -148,14 +148,15 @@ def test_build_with_domestic_adds_new_models_with_fixed_key_order(tmp_path):
     out = _build(tmp_path, *SERIES_FILES, verified=(132, 150), domestic=[odu, _didu(), _ddu("DISCARD1", visible=0)])
     new_odu = next(m for m in out["models"] if m["model"] == "RPUW081X9H")
     assert list(new_odu) == ["model", "kind", "name", "typeCode", "typeName", "coolingKw", "hp", "combination",
-                             "minRatio", "maxRatio", "series", "shdUnitId", "shdVerified", "suggest"]
+                             "minRatio", "maxRatio", "series", "shdUnitId", "shdVerified", "suggest", "refrigerant"]
     assert new_odu == {"model": "RPUW081X9H", "kind": "OUTDOOR_UNIT", "name": "고효율 한랭지", "typeCode": 132,
                        "typeName": TYPE_NAME, "coolingKw": 23.3, "hp": 8, "combination": "A,B", "minRatio": 0.5,
-                       "maxRatio": 1.3, "series": "SUPER 5", "shdUnitId": "MODU_5001", "shdVerified": True, "suggest": False}
+                       "maxRatio": 1.3, "series": "SUPER 5", "shdUnitId": "MODU_5001", "shdVerified": True, "suggest": False,
+                       "refrigerant": "R410A"}
     new_idu = next(m for m in out["models"] if m["model"] == "RNW090XX2S")
-    assert list(new_idu) == ["model", "kind", "name", "typeCode", "typeName", "coolingKw", "shdVerified", "suggest"]
+    assert list(new_idu) == ["model", "kind", "name", "typeCode", "typeName", "coolingKw", "shdVerified", "suggest", "refrigerant"]
     assert new_idu == {"model": "RNW090XX2S", "kind": "INDOOR_UNIT", "name": "신형 실내기", "typeCode": 3,
-                       "typeName": "벽걸이형", "coolingKw": 9.0, "shdVerified": False, "suggest": False}
+                       "typeName": "벽걸이형", "coolingKw": 9.0, "shdVerified": False, "suggest": False, "refrigerant": "R410A"}
     assert "DISCARD1" not in {m["model"] for m in out["models"]}
     assert len(out["models"]) == 3 + 2
 

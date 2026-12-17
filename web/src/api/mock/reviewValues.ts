@@ -13,7 +13,7 @@ import { buildPlan } from './data';
 /** 전체 모델 목록(GET /api/catalog/models 초안). 실제는 955개(실외기 724개, 실내기 231개). 실외기만 series가 있다 */
 export const MOCK_MODELS: CatalogModel[] = [
   { model: 'RNW072QT2S', name: '천장형 카세트 4Way', coolingKw: 7.2, kind: 'INDOOR_UNIT', shdVerified: true },
-  { model: 'RNW052QT2S', name: '천장형 카세트 4Way', coolingKw: 5.2, kind: 'INDOOR_UNIT', shdVerified: true },
+  { model: 'RNW052QT2S', name: '천장형 카세트', typeName: '천장형 카세트 4Way', coolingKw: 5.2, kind: 'INDOOR_UNIT', shdVerified: true },
   { model: 'RNW036QT2S', name: '천장형 카세트 4Way', coolingKw: 3.6, kind: 'INDOOR_UNIT', shdVerified: true },
   { model: 'RNW028QT2S', name: '천장형 카세트 4Way', coolingKw: 2.8, kind: 'INDOOR_UNIT', shdVerified: true },
   { model: 'RNW072BE2S', name: '천장형 카세트 1Way', coolingKw: 7.2, kind: 'INDOOR_UNIT', shdVerified: true },
