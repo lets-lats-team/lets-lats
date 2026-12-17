@@ -26,6 +26,58 @@ def _dir(tmp_path, *files):
     return tmp_path
 
 
+def test_multiv_tables_supply_both_units_without_overwriting_on_bad_data(tmp_path):
+    _dir(tmp_path, ("SUPER 5", [INDOOR, {**ODU, "coolingKw": 81.2}]))
+    raw = tmp_path / "LATS_MultiV.json"
+    out = tmp_path / "models.json"
+    shared = dict(VISIBLE="1", HZ="1", REFRIGERANT="2", TYPE_RUNNING="1", DESCRIPTION="일반")
+    tables = {
+        "LATS_MULTIV_CODE": {"rows": [
+            dict(ID_NAME="cODUType", CODE="147", REGION="9", CODE_NAME="60Hz/R410A/냉난방/SUPER 5"),
+            dict(ID_NAME="cIDUModelType", CODE="37", CODE_NAME="4WAY", CODE_NAME_KOR="카세트")]},
+        "LATS_MULTIV_ODU": {"rows": [
+            dict(shared, MODEL=ODU["model"], TYPE_ODU="147", ID="MODU_1 ", NOMINAL_CAPACITY="81.19999999999999",
+                 COMBINATION=ODU["model"], POWER_SUPPLY="3/4/380/60")]},
+        "LATS_MULTIV_IDU": {"rows": [
+            dict(shared, MODEL="RNW1101A2S", TYPE_IDU="37", ID="MIDU_1979", LOCATION="/1/",
+                 NOMINAL_CAPACITY="11", POWER_SUPPLY="1/2/220/60", HEATING_CAPACITY="nan",
+                 RATED_POWER="0.076", FLA="1.83", AIRFLOW_RATED_HIGH="30")]},
+    }
+    def write():
+        raw.write_text(json.dumps({"tables": tables}), encoding="utf-8")
+
+    args = [str(tmp_path), str(tmp_path), str(out), "--verified-type-codes", "147"]
+    write()
+    assert bc.main(args) == 0
+    before = out.read_bytes()
+    data = {m["model"]: m for m in json.loads(before)["models"]}
+    assert data[ODU["model"]]["shdSpecs"]["powerSupply"] == "3/4/380/60"
+    item = data["RNW1101A2S"]
+    assert item["shdDraft"] and item["suggest"] and not item["shdVerified"] and "heatingKw" not in item
+    assert item["shdSpecs"] == dict(hzType=1, powerSupply="1/2/220/60", airflow=30, ratedPowerKw=0.076, fla=1.83)
+    assert bc.main([*args, "--domestic", str(raw)]) == 1
+    series = next(tmp_path.glob("lats-*.json"))
+    original = series.read_bytes()
+    assert bc.main([*args[:2], str(series), *args[3:]]) == 1
+    assert series.read_bytes() == original
+    products = tmp_path / "products.json"
+    products.write_text(json.dumps({"products": ROWS}), encoding="utf-8")
+    mixed = tmp_path / "mixed.json"
+    mixed.write_text(json.dumps({"products": ROWS, "tables": tables}), encoding="utf-8")
+    assert bc.main([str(tmp_path), str(products), str(out), "--domestic", str(mixed)]) == 1
+    assert out.read_bytes() == before
+    row = tables["LATS_MULTIV_IDU"]["rows"][0]
+    for key, bad in [("LOCATION", "/1x/"), ("FLA", "inf"), ("TYPE_IDU", "99"), ("HZ", True)]:
+        old = row[key]
+        row[key] = bad
+        write()
+        assert bc.main(args) == 1 and out.read_bytes() == before
+        row[key] = old
+    tables["LATS_MULTIV_CODE"]["rows"].append(tables["LATS_MULTIV_CODE"]["rows"][0])
+    write()
+    assert bc.main(args) == 1 and out.read_bytes() == before
+
+
 def _build(tmp_path, *files, rows=ROWS, verified=(), domestic=None, report=None):
     folder = tmp_path / f"in{len(list(tmp_path.iterdir()))}"       # 한 시험에서 여러 번 부르면 폴더를 새로 쓴다
     folder.mkdir()

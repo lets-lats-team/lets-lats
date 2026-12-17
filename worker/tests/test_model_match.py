@@ -18,8 +18,8 @@ def test_catalog_schema_and_model_counts():
     assert len(outdoors) == 724
     assert len(indoors) == 231
     assert len(models) == 955
-    # 정리본 항목(후보 제안에 쓰는 것)은 그대로 307개다
-    assert sum(m["suggest"] for m in models) == 307
+    assert sum(m["suggest"] for m in models) == 330
+    assert all(m["suggest"] == (m["shdVerified"] or bool(m.get("shdDraft"))) for m in models)
 
     required = {"model", "kind", "name", "typeCode", "typeName", "coolingKw", "suggest", "shdVerified"}
     for item in models:
@@ -57,6 +57,26 @@ def test_non_suggest_models_are_found_by_exact_name_only(monkeypatch):
     assert [c["model"] for c in candidates("INDOOR_UNIT", "신형 카세트", 7.2)] == [c["model"] for c in candidates("INDOOR_UNIT", None, 7.2)]
     assert sorted(c["model"] for c in candidates("INDOOR_UNIT", None, 7.2)) == ["IDU-N", "IDU-S"]
     assert model_match.indoor_types() == ["벽걸이형", "스탠드형"]
+
+
+def test_draft_models_are_candidates_only_when_specs_match():
+    items = candidates("INDOOR_UNIT", "듀얼베인 4Way", 11)
+    assert [m["model"] for m in items[:2]] == ["RNW110PA2S", "RNW1101A2S"]
+    assert items[1]["reason"] == "SAME_CAPACITY"
+    assert candidates("INDOOR_UNIT", "4Way", 11)[0]["model"] == "RNW110QT2S"
+    assert candidates("INDOOR_UNIT", "1Way", 3.2)[0]["model"] == "RNW032PC2S"
+    models = [c["model"] for c in candidates("OUTDOOR_UNIT", None, None, hp=12, limit=100)]
+    assert "RPUW122X9L" in models and models[0] != "RPUW122X9L"
+
+
+def test_schedule_keeps_supply_from_other_matching_rows():
+    base = ScheduleRow("INDOOR_UNIT", None, "RNW1101A2S", "4Way", 11, 1)
+    detail = ScheduleRow(base.kind, None, base.model, None, None, 1, 12.4, "3/4/380/60", "R32")
+    for rows in ([base, detail], [detail, base]):
+        fit = for_unit(base.kind, base.model, rows, plan_row=base)
+        row = fit["row"]
+        assert (row.power_supply, row.refrigerant, row.heating_kw) == ("3/4/380/60", "R32", 12.4)
+        assert fit["candidates"][0]["reason"] == "EXACT_MODEL"
 
 
 def test_anchor_candidates_and_4way_precedence():
