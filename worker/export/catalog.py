@@ -34,14 +34,16 @@ class ExportCatalog:
     keys: frozenset[tuple[str, str]]
     outdoors: dict[str, OutdoorShd]
     indoors: dict[str, bool]        # 실내기 모델명 → LATS에서 SHD를 열어 확인했는지
+    ratings: dict[tuple[str, str], dict]
 
     def has(self, model: str, kind: str) -> bool:
         return (model, kind) in self.keys
 
     def build_kwargs(self, outdoor_model: str) -> dict:
-        """build_tree에 넘길 실외기 값. 워커와 골격 경로 시험이 같은 값을 쓴다."""
+        """워커와 골격 시험에 같은 실외기 정보와 모델별 정격값을 넘긴다."""
         o = self.outdoors[outdoor_model]
-        return {"outdoor_combination": o.combination, "outdoor_unit_id": o.unit_id, "type_code": o.type_code}
+        return {"outdoor_combination": o.combination, "outdoor_unit_id": o.unit_id, "type_code": o.type_code,
+                "ratings": self.ratings}
 
 
 # 성공한 카탈로그만 파일 메타데이터(수정 시각, 크기)와 함께 캐시한다. 실패는 캐시하지 않는다.
@@ -73,6 +75,7 @@ def load_export_catalog(path: Path | None = None) -> ExportCatalog:
     keys: set[tuple[str, str]] = set()
     outdoors: dict[str, OutdoorShd] = {}
     indoors: dict[str, bool] = {}
+    ratings = {}
     for idx, entry in enumerate(models):
         if not isinstance(entry, dict):
             raise RuntimeError(f"카탈로그 models[{idx}]가 객체가 아님: {target}")
@@ -92,10 +95,39 @@ def load_export_catalog(path: Path | None = None) -> ExportCatalog:
             raise RuntimeError(f"카탈로그 models[{idx}].shdVerified가 올바르지 않음: {target}")
         else:
             indoors[model] = entry["shdVerified"]
+        if "shdSpecs" in entry:
+            ratings[key] = model_ratings(entry, f"models[{idx}].shdSpecs")
 
-    catalog = ExportCatalog(lats_version=lats_version, keys=frozenset(keys), outdoors=outdoors, indoors=indoors)
+    catalog = ExportCatalog(lats_version=lats_version, keys=frozenset(keys), outdoors=outdoors, indoors=indoors,
+                            ratings=ratings)
     _cache[target] = (st.st_mtime_ns, st.st_size, catalog)
     return catalog
+
+
+def model_ratings(entry: dict, where: str) -> dict:
+    """카탈로그를 만들 때와 읽을 때 같은 기준으로 한 모델의 정격값 전체를 검사한다."""
+    specs = entry["shdSpecs"]
+    indoor = entry["kind"] == "INDOOR_UNIT"
+    fields = {"ratedPowerKw": "m_fRatedPower", "fla": "m_fFLA", "airflow": "m_fAIRFLOW_RATED"} if indoor else {}
+    if not isinstance(specs, dict) or specs.keys() != {"hzType", "powerSupply"} | fields.keys():
+        raise RuntimeError(f"{where} 항목이 올바르지 않음")
+    hz, power = specs.get("hzType"), specs.get("powerSupply")
+    if (type(hz) is not int or hz != 1 or power not in ("1/2/220/60", "3/4/380/60")
+            or entry.get("powerSupply", power) != power):
+        raise RuntimeError(f"{where} 전원 또는 주파수 코드가 올바르지 않음")
+
+    def number(value, name):
+        if type(value) not in (float, int) or not 2**-149 <= value <= shd_tree.F32_MAX / 4:
+            raise RuntimeError(f"{where}.{name} 값이 올바르지 않음")
+        return value
+
+    capacity = number(entry.get("coolingKw"), "coolingKw")
+    result = {"m_fNominalCapa": capacity, "m_iHzType": hz, "m_strPower": power}
+    if not indoor:
+        result["m_fNominalCapaForBTU"] = capacity * 3.41214
+    for key, field in fields.items():
+        result[field] = number(specs[key], key)
+    return result
 
 
 def _outdoor_shd(entry: dict, where: str, target: Path) -> OutdoorShd:

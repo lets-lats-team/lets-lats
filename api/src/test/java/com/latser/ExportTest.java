@@ -177,6 +177,29 @@ class ExportTest {
     }
 
     @Test
+    void heightAloneBlocksExport() throws Exception {
+        jdbc.update("""
+                UPDATE review_item SET status = 'HELD', hold_code = 'USER_HELD', adopted_json = NULL
+                WHERE analysis_id = ? AND target_key = 'ODU-1:seg-2:height'""", analysis);
+        ResultActions result = export();
+        blocked(result, 422, "SHD_REQUIRED_UNCONFIRMED");
+        result.andExpect(jsonPath("$.items[*].targetKey", contains("ODU-1:seg-2:height")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"6.1,0", "10.1,4", "0.4,-5.7"})
+    void indoorHeightsAccumulateIndependently(double delta, double expected) throws Exception {
+        jdbc.update("""
+                UPDATE review_item SET adopted_json = jsonb_set(adopted_json, '{heightDiffM}', to_jsonb(?::numeric))
+                WHERE analysis_id = ? AND target_key = 'ODU-1:seg-2:height'""", delta, analysis);
+        String id = exportId(export().andExpect(status().isAccepted()));
+        JsonNode children = JSON.readTree(jdbc.queryForObject("SELECT snapshot_json FROM export_run WHERE id = ?",
+                String.class, UUID.fromString(id))).path("root").path("children");
+        assertThat(children.get(0).path("height_diff_m").asDouble()).isEqualTo(-6.3);
+        assertThat(children.get(1).get("height_diff_m").asDouble()).isEqualTo(expected);
+    }
+
+    @Test
     void unconfirmedRequiredItemsAreListed() throws Exception {
         jdbc.update("UPDATE review_item SET status = 'HELD', hold_code = 'USER_HELD' WHERE analysis_id = ? AND target_key = 'ODU-1:seg-2:length'", analysis);
         item("seg-10:length", true, "PENDING", null);

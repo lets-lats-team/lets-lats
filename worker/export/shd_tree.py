@@ -46,7 +46,7 @@ def equivalent_length(real_m: float, elbows: int, liquid_mm: float | None, into_
 
 
 def build_tree(snap: dict, *, outdoor_combination: str | None = None, outdoor_unit_id: str | None = None,
-               type_code: int | None = None) -> dict:
+               type_code: int | None = None, ratings: dict[tuple[str, str], dict] | None = None) -> dict:
     """스냅샷 → 중간 트리. 어긋나면 SnapshotError. 실외기 값은 카탈로그에서 받는다(시리즈마다 다르다)."""
     if not isinstance(snap, dict) or not isinstance(snap.get("outdoor"), dict):
         raise SnapshotError("스냅샷과 outdoor는 객체여야 함")
@@ -59,11 +59,17 @@ def build_tree(snap: dict, *, outdoor_combination: str | None = None, outdoor_un
     system["m_sSystemName"] = system_name
 
     odu = _node("OUTDOOR", model)
+    ratings = ratings or {}
+    odu.update(ratings.get((model, "OUTDOOR_UNIT"), {}))
     odu.update(m_sCOMBINATION=outdoor_combination or model, m_sSystemName=system_name, m_dDepth=0, m_dChildNum=0,
                m_dChildCount=OUTDOOR_CHILD_COUNT)
     tags = itertools.count(1)                         # 실내기 태그 "1", "2", ... (트리 순서)
+    powers = []
     first = _build(snap.get("root"), depth=1, child_num=0, tags=tags, branches=itertools.count(1), path="root",
-                   level=1)
+                   level=1, ratings=ratings, powers=powers)
+    # 템플릿의 전력값이 섞이지 않도록 모든 실내기의 정격 전력을 알 때만 합계를 갱신한다.
+    if None not in powers:
+        system["m_fTotalIndoorPower"] = _number(math.fsum(powers), "m_fTotalIndoorPower")
     odu["Child"] = {f"0_{first['m_strUnitID']}": first}
     if outdoor_unit_id is not None:
         odu["m_strUnitID"] = outdoor_unit_id
@@ -74,7 +80,7 @@ def build_tree(snap: dict, *, outdoor_combination: str | None = None, outdoor_un
     return {"ProjectInfo": project, f"000_{system_name}": system}
 
 
-def _build(n: Any, depth: int, child_num: int, tags, branches, path: str, level: int) -> dict:
+def _build(n: Any, depth: int, child_num: int, tags, branches, path: str, level: int, ratings: dict, powers: list) -> dict:
     """level은 실외기 아래 몇 번째 단인지다. 방 노드가 level + 1이므로 역읽기 깊이 한도 안에 들어야 한다."""
     if not isinstance(n, dict):
         raise SnapshotError(f"{path}: 노드가 없음 (모든 실내기는 배관으로 실외기에 이어져야 함)")
@@ -92,7 +98,11 @@ def _build(n: Any, depth: int, child_num: int, tags, branches, path: str, level:
     elif kind == "INDOOR":
         if children:
             raise SnapshotError(f"{path}: 실내기 아래에 다른 장비를 둘 수 없음")
-        node = _node("INDOOR", _text(n.get("model"), f"{path}.model"))
+        model = _text(n.get("model"), f"{path}.model")
+        node = _node("INDOOR", model)
+        specs = ratings.get((model, "INDOOR_UNIT"), {})
+        node.update(specs)
+        powers.append(_number(specs["m_fRatedPower"], f"{path}.m_fRatedPower") if "m_fRatedPower" in specs else None)
         tag = str(next(tags))
         node.update(m_sUserTag=tag, m_strSubstitute=tag, m_strUnitID=f"MIDU_{tag}")
     else:
@@ -121,12 +131,16 @@ def _build(n: Any, depth: int, child_num: int, tags, branches, path: str, level:
 
     if kind == "BRANCH":
         # 가이드 9장: 분기관의 k번째 자식 깊이 = 분기관 깊이 + 1 + k
-        kids = [_build(c, depth + 1 + k, k, tags, branches, f"{path}.children[{k}]", level + 1)
+        kids = [_build(c, depth + 1 + k, k, tags, branches, f"{path}.children[{k}]", level + 1, ratings, powers)
                 for k, c in enumerate(children)]
         node["Child"] = {f"{k}_{c['m_strUnitID']}": c for k, c in enumerate(kids)}
     else:
         room = _node("ROOM", "Room")
         room.update(m_dDepth=depth, m_dChildNum=0, m_dChildCount=0, m_fHeightDiff=node["m_fHeightDiff"])
+        # 실내기만 실외기 기준 거리를 방향과 나눠 쓴다. 방은 기존 높이를 유지한다.
+        if n.get("height_diff_m") is not None:
+            height = node["m_fHeightDiff"]
+            node.update(m_fHeightDiff=abs(height), m_iHeightDiv=int(height > 0))
         node["Child"] = {"0_": room}                    # 실내기마다 방 노드 정확히 1개
     return node
 

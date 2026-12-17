@@ -176,6 +176,98 @@ def _balanced_snapshot() -> dict:
     }
 
 
+def test_single_indoor_power_for_supported_models():
+    cat = export_catalog.load_export_catalog()
+    missing = {"PRLK048A0", "PRLK096A0", "PRLK396A0", "PRLK594A0", "RNW250PY2S", "RNW320PW2S", "RNW520PW2S"}
+    supported = {model for model, verified in cat.indoors.items() if verified}
+    assert len(supported - missing) == 54
+    assert {m for m in supported if (m, "INDOOR_UNIT") not in cat.ratings} == missing
+    for model in sorted(supported):
+        data = jobs.render_export(_single_indoor_snapshot(idu=model))
+        system = shd_archive.read_shd(data)["000_ODU-1"]
+        specs = cat.ratings.get((model, "INDOOR_UNIT"))
+        expected = specs["m_fRatedPower"] if specs else shd_tree.TEMPLATE["System"]["m_fTotalIndoorPower"]
+        assert system["m_fTotalIndoorPower"] == pytest.approx(expected), model
+
+
+def test_indoor_power_counts_each_unit_and_never_uses_partial_sum():
+    snap = _balanced_snapshot()
+    system = shd_archive.read_shd(jobs.render_export(snap))["000_ODU-BAL"]
+    assert system["m_fTotalIndoorPower"] == pytest.approx(2 * (0.047 + 0.069))
+    assert system["m_fTotalFLA"] == shd_tree.TEMPLATE["System"]["m_fTotalFLA"]
+    snap["root"]["children"][1]["children"][1]["model"] = "RNW250PY2S"
+    mixed = shd_archive.read_shd(jobs.render_export(snap))["000_ODU-BAL"]
+    assert mixed["m_fTotalIndoorPower"] == pytest.approx(shd_tree.TEMPLATE["System"]["m_fTotalIndoorPower"])
+
+
+@pytest.mark.parametrize("power", [-1, float("nan"), float("inf"), shd_tree.F32_MAX / 3])
+def test_invalid_indoor_power_or_sum(power):
+    ratings = {(model, "INDOOR_UNIT"): {"m_fRatedPower": power} for model in ("RNW072PA2S", "RNW100PA2S")}
+    with pytest.raises(shd_tree.SnapshotError):
+        shd_tree.build_tree(_balanced_snapshot(), ratings=ratings)
+
+
+def test_export_uses_independent_model_ratings_for_each_unit():
+    snap = _balanced_snapshot()
+    snap["outdoor"]["model"] = "RPUW202X9V"
+    left, right = snap["root"]["children"]
+    left["children"][0]["model"] = "RNW072QT2S"
+    right["children"][0]["model"] = "RNW052QB2S"
+    original = copy.deepcopy(shd_tree.TEMPLATE)
+    tree = shd_archive.read_shd(jobs.render_export(snap))
+    outdoor = tree["000_ODU-BAL"]["UnitObject"]
+    assert outdoor["m_fNominalCapa"] == 57
+    assert outdoor["m_fNominalCapaForBTU"] == pytest.approx(194.49198)
+    assert outdoor["m_strPower"] == "3/4/380/60"
+    first = next(iter(outdoor["Child"].values()))
+    units = [leaf for branch in first["Child"].values() for leaf in branch["Child"].values()]
+    fields = ("m_fNominalCapa", "m_fRatedPower", "m_fFLA", "m_fAIRFLOW_RATED", "m_iHzType")
+    for unit, expected in zip(units, [(7.2, 0.124, 0.56, 18, 1), (10, 0.069, 1.83, 28, 1),
+                                      (5.2, 0.09, 1.6, 17, 1), (10, 0.069, 1.83, 28, 1)], strict=True):
+        assert [unit[k] for k in fields] == pytest.approx(expected)
+        assert unit["m_strPower"] == "1/2/220/60"
+    for field in ("m_fESP", "m_fESPSettingValue"):
+        assert units[2][field] == units[3][field] == original["INDOOR"][field]
+    assert shd_tree.TEMPLATE == original
+
+
+@pytest.mark.parametrize("field,value", [("ratedPowerKw", -1), ("fla", True), ("airflow", float("nan")),
+                                         ("hzType", 60), ("powerSupply", "bad"), ("m_dUnitType", 0),
+                                         ("airflow", 1e-50), ("powerSupply", "-")])
+def test_catalog_rejects_invalid_shd_specs(tmp_path, field, value):
+    payload = json.loads(export_catalog.CATALOG_PATH.read_bytes())
+    row = next(m for m in payload["models"] if m["model"] == "RNW072QT2S")
+    row["shdSpecs"][field] = value
+    if field == "powerSupply":
+        row.pop("powerSupply", None)
+    with pytest.raises(RuntimeError, match="shdSpecs"):
+        export_catalog.load_export_catalog(_write_catalog(tmp_path / "bad.json", payload))
+
+
+def test_incomplete_ratings_keep_legacy_export_without_partial_updates(tmp_path):
+    cat = export_catalog.load_export_catalog()
+    assert cat.indoors["RNW250PY2S"] and cat.indoors["PRLK048A0"]
+    assert ("RNW250PY2S", "INDOOR_UNIT") not in cat.ratings
+    assert ("PRLK048A0", "INDOOR_UNIT") not in cat.ratings
+    snap = _single_indoor_snapshot("GPUW161C2S+RPUW082X9V", "RNW250PY2S")
+    legacy = cat.build_kwargs(snap["outdoor"]["model"])
+    legacy.pop("ratings")
+    assert jobs.render_export(snap) == shd_archive.write_shd(shd_tree.build_tree(snap, **legacy))
+    payload = json.loads(export_catalog.CATALOG_PATH.read_bytes())
+    row = next(m for m in payload["models"] if m["model"] == "RNW072QT2S")
+    del row["shdSpecs"]["airflow"]
+    with pytest.raises(RuntimeError, match="shdSpecs"):
+        export_catalog.load_export_catalog(_write_catalog(tmp_path / "bad.json", payload))
+
+
+def test_catalog_rejects_conflicting_outdoor_power(tmp_path):
+    payload = json.loads(export_catalog.CATALOG_PATH.read_bytes())
+    row = next(m for m in payload["models"] if m["model"] == "RPUW202X9V")
+    row["powerSupply"] = "1/2/220/60"
+    with pytest.raises(RuntimeError, match="shdSpecs"):
+        export_catalog.load_export_catalog(_write_catalog(tmp_path / "bad.json", payload))
+
+
 def test_model_validation_accepts_cascade_balanced_and_single_indoor_without_children():
     cat = export_catalog.load_export_catalog()
     balanced = _balanced_snapshot()
@@ -353,7 +445,7 @@ def test_verify_tree_roundtrip_handles_room_without_child_and_default_fields():
 
 
 def _mutated_bytes(mutate_tree):
-    other = shd_tree.build_tree(skeleton.SNAPSHOT)
+    other = shd_tree.build_tree(skeleton.SNAPSHOT, **export_catalog.load_export_catalog().build_kwargs("RPUW082X9V"))
     mutate_tree(other)
     return shd_archive.write_shd(other)
 
@@ -366,12 +458,15 @@ def _mutated_bytes(mutate_tree):
     lambda t: next(iter(t["000_Multi V 1"]["UnitObject"]["Child"].values()))["Pipe"].update(m_fRealPipeLength=99.5),
     lambda t: next(iter(t["000_Multi V 1"]["UnitObject"]["Child"].values()))["Pipe"].update(m_dElbowCount=9),
     lambda t: next(iter(t["000_Multi V 1"]["UnitObject"]["Child"].values())).update(m_fHeightDiff=-7.5),
+    lambda t: next(iter(next(iter(t["000_Multi V 1"]["UnitObject"]["Child"].values()))["Child"].values())).update(
+        m_iHeightDiv=1),
     lambda t: next(iter(t["000_Multi V 1"]["UnitObject"]["Child"].values())).update(m_strLiquidDiameter="12.70"),
     lambda t: next(iter(t["000_Multi V 1"]["UnitObject"]["Child"].values())).update(m_strGasDiameter="22.20"),
     lambda t: t["000_Multi V 1"].update(m_sSystemName="Other"),
+    lambda t: t["000_Multi V 1"].update(m_fTotalIndoorPower=0.138),
     lambda t: t["000_Multi V 1"]["UnitObject"].update(_f544=9.9),
-], ids=["pjt_path", "odu_model", "idu_model", "real_m", "elbows", "height_diff",
-        "liquid_dia", "gas_dia", "system_name", "default_f544"])
+], ids=["pjt_path", "odu_model", "idu_model", "real_m", "elbows", "height_diff", "indoor_direction",
+        "liquid_dia", "gas_dia", "system_name", "indoor_power", "default_f544"])
 def test_render_export_rejects_mismatched_values_with_value_stage(monkeypatch, mutate):
     different_shd = _mutated_bytes(mutate)
     monkeypatch.setattr(jobs, "write_shd", lambda tree: different_shd)
@@ -383,7 +478,7 @@ def test_render_export_rejects_mismatched_values_with_value_stage(monkeypatch, m
 
 def test_render_export_rejects_child_count_difference(monkeypatch):
     # 1) 유효한 .shd에서 ProjectInfo와 계통과 상위 유닛은 같고 첫 분기관의 자식 하나만 줄어든 경우
-    fewer = shd_tree.build_tree(skeleton.SNAPSHOT)
+    fewer = shd_archive.read_shd(jobs.render_export(skeleton.SNAPSHOT))
     first_branch = next(iter(fewer["000_Multi V 1"]["UnitObject"]["Child"].values()))
     last_child_key = sorted(first_branch["Child"], key=lambda k: int(k.split("_", 1)[0]))[-1]
     del first_branch["Child"][last_child_key]

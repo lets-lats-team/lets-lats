@@ -308,7 +308,11 @@ def shd_units(graph):
     def walk(parent, n, restored):
         key = parent, n["targetKey"]
         actual[key] = value(restored)
-        assert restored["m_fHeightDiff"] == pytest.approx(n["height_diff_m"])
+        height = n["height_diff_m"]
+        if n["type"] == "INDOOR":
+            assert restored["m_iHeightDiv"] == int(height > 0)
+            height = abs(height)
+        assert restored["m_fHeightDiff"] == pytest.approx(height)
         for source, target in (("liquid_mm", "m_strLiquidDiameter"), ("gas_mm", "m_strGasDiameter")):
             if n["pipe"][source] is not None:
                 assert float(restored[target]) == pytest.approx(n["pipe"][source]), key
