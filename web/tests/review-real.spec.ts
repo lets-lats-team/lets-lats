@@ -490,6 +490,7 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     test.skip(isMobile, '데스크톱 시험');
     await login(page);
     await page.goto('/#exports?p=p_done');
+    await expect(page.getByText(/SHD 초안에는 장비 부속품과 수량이 포함되지 않습니다/)).toBeVisible({ timeout: 4000 });
     await page.getByRole('button', { name: /출력 생성/ }).click();
     await expect(page.getByText('준비 완료')).toBeVisible({ timeout: 15_000 });
     const exportId = (await page.locator('dt:has-text("exportId") + dd').textContent())!.trim();
@@ -515,6 +516,7 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     await page.getByLabel('출력 ID').fill(exportId);
     await page.getByRole('button', { name: '열기', exact: true }).click();
     await expect(page.locator('.verbox').getByRole('link', { name: '내려받기' })).toHaveAttribute('href', '/verify.shd');
+    await expect(page.getByText(/부속품 수량은 LATS 실물 검증 대상에서 제외됩니다/)).toBeVisible();
     await page.getByRole('button', { name: '결과 등록' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: /등록/ }).click();

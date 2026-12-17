@@ -24,6 +24,13 @@ const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], [
 /** 작업ID:계통키별 마지막 exportId (새로고침하거나 계통을 바꿔도 그 계통의 출력 상태 복원) */
 const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {});
 
+const accessoryNotice = (
+  <Info kind="warn">
+    <b>SHD 초안에는 장비 부속품과 수량이 포함되지 않습니다.</b>{' '}
+    부속품 수량은 LATS 실물 검증 대상에서 제외됩니다. 견적을 작성할 때는 도면과 내역서에서 따로 확인하세요.
+  </Info>
+);
+
 export function ExportsPage() {
   const { projectId, project, a, block } = useReviewReady();
   const { select, notify } = useUi();
@@ -117,6 +124,7 @@ export function ExportsPage() {
       <section className="view">
         <Guide view="exports" />
         {block}
+        {role === 'VERIFIER' && verification?.format === 'SHD' && accessoryNotice}
         {role === 'VERIFIER' && <div style={{ marginTop: 14 }}>{latsCard}</div>}
         {deleteZone}
         {role === 'VERIFIER' && verifyModal}
@@ -180,6 +188,7 @@ export function ExportsPage() {
         <span className="sp" />
         <span className="mut13">{role === 'VERIFIER' ? '검증 담당' : '일반 사용자'}</span>
       </div>
+      {fmt === 'SHD' && accessoryNotice}
       <div className="grid2">
         <div className="card pad20 stack16">
           <label className="f">계통<SystemSelect a={a} compact /></label>
