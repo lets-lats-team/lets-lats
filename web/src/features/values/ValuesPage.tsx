@@ -95,7 +95,7 @@ function Values({ a }: { a: Analysis }) {
         </div>
       )}
       {equip.filter(show).length > 0 && (
-        <EquipmentSection items={equip.filter(show)} all={equip} busy={busy} submit={submit} />
+        <EquipmentSection key={a.analysisId} items={equip.filter(show)} all={equip} busy={busy} submit={submit} />
       )}
       {height.filter(show).length > 0 && (
         <div className="card pad20 vals-sec">
@@ -237,7 +237,7 @@ function equipmentWarnings(v: ValueItem, model: CatalogModel, indoor: (CatalogMo
   const warnings: string[] = [];
   const { capacityKw: kw, model: original } = v.original as Of<'EQUIPMENT'>;
   const specified = modelKey(model.kind, original || req?.documentModel) === modelKey(model.kind, model.model);
-  if (!model.shdVerified) warnings.push('SHD 출력 미지원');
+  if (!model.shdVerified) warnings.push('LATSER에서 SHD 출력 보류 (검증 미완료)');
   if (kw && ((model.coolingKw ?? 0) < kw || (specified && (model.coolingKw ?? 0) > kw * 1.05))) {
     warnings.push('냉방 용량 확인 필요');
   }
@@ -267,14 +267,37 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
   const [catalogFor, setCatalogFor] = useState<ValueItem | null>(null);
   const catalog = useQuery({ queryKey: ['catalog-models'], queryFn: () => api.listModels(), enabled: all.length > 0, staleTime: 10 * 60_000 });
   const byModel = useMemo(() => new Map(catalog.data?.map(m => [modelKey(m.kind, m.model), m])), [catalog.data]);
+  const conflict = (v: ValueItem) => v.requirements?.modelConflict
+    || v.requirements?.documentNotes?.some(note => note.includes('모델 충돌'));
+  const choice = (v: ValueItem): Pick | undefined => {
+    if (picked[v.itemId]) return picked[v.itemId];
+    if (v.adopted) {
+      const cur = valueOf<'EQUIPMENT'>(v);
+      return cur.model ? { model: cur.model, kw: cur.capacityKw } : undefined;
+    }
+    if (conflict(v) || v.requirements?.ambiguous) return;
+    const orig = v.original as Of<'EQUIPMENT'>;
+    const name = orig.model || v.requirements?.documentModel;
+    if (!name) return;
+    const key = modelKey(orig.elementKind, name);
+    const exact = v.modelCandidates.filter(c => c.reason === 'EXACT_MODEL' && modelKey(orig.elementKind, c.model) === key);
+    if (exact.length === 1) return { model: exact[0].model, kw: exact[0].coolingKw };
+    // 이전 분석은 문서 대조를 보류할 때 도면 지정 후보도 비웠다.
+    if (orig.model && !v.modelCandidates.length && v.requirements?.documentNotes?.length && v.requirements.modelConflict == null) {
+      const match = byModel.get(key);
+      if (!match || ['EEV KIT', '시스템 보일러'].includes(match.typeName?.trim().toUpperCase() ?? '')) return;
+      if (orig.capacityKw && (!match.coolingKw || Math.abs(match.coolingKw - orig.capacityKw) > orig.capacityKw * 0.05)) return;
+      return { model: match.model, kw: match.coolingKw };
+    }
+  };
   const selected = (v: ValueItem) => {
     const cur = valueOf<'EQUIPMENT'>(v);
-    return byModel.get(modelKey(cur.elementKind, picked[v.itemId]?.model ?? cur.model ?? v.requirements?.documentModel));
+    return byModel.get(modelKey(cur.elementKind, choice(v)?.model ?? cur.model ?? v.requirements?.documentModel));
   };
   const pick = (v: ValueItem, model: string, kw?: number | null) => setPicked((p) => ({ ...p, [v.itemId]: { model, kw } }));
   const ops = (vs: ValueItem[]): ReviewAction[] => vs.map((v) => {
     const cur = valueOf<'EQUIPMENT'>(v);
-    const p = picked[v.itemId];
+    const p = choice(v);
     const model = p?.model ?? cur.model ?? null;
     const changed = model !== (v.original as Of<'EQUIPMENT'>).model;
     // 용량: 후보에 있으면 후보 값, 전체 목록에서 골랐으면 그 목록 값. 모델을 바꾸지 않았을 때만 지금 값을 쓴다
@@ -283,15 +306,16 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
       ?? (p && p.model !== cur.model ? null : cur.capacityKw ?? null);
     return { itemId: v.itemId, action: 'CONFIRM', reason: changed ? 'LG 모델로 변경' : '확인', full: { valueType: 'EQUIPMENT', elementKind: cur.elementKind, model, capacityKw: kw, tag: cur.tag ?? null } };
   });
-  const pending = items.filter((v) => picked[v.itemId] && v.status !== 'CONFIRMED' && !redirected(v));
+  const canGroup = (v: ValueItem) => v.status === 'PENDING' && !redirected(v) && !conflict(v);
+  const pending = items.filter(v => picked[v.itemId] && canGroup(v));
   const confirm = async (vs: ValueItem[], what: string) => {
     if (await submit(ops(vs), what)) setPicked((p) => Object.fromEntries(Object.entries(p).filter(([k]) => !vs.some((v) => v.itemId === k))));
   };
   const sameUnits = (v: ValueItem) => {
     const src = v.original as Of<'EQUIPMENT'>;
-    return src.model && !v.requirements?.documentNotes?.length ? all.filter(x => {
+    return src.model && canGroup(v) && !v.requirements?.documentNotes?.length ? all.filter(x => {
       const unit = x.original as Of<'EQUIPMENT'>;
-      return x.status !== 'CONFIRMED' && !x.requirements?.documentNotes?.length && unit.elementKind === src.elementKind && unit.model === src.model;
+      return canGroup(x) && !x.requirements?.documentNotes?.length && unit.elementKind === src.elementKind && unit.model === src.model;
     }) : [];
   };
   const pickSame = (v: ValueItem, model: string) => {
@@ -301,16 +325,15 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
   return (
     <div className="card pad20 vals-sec">
       <div className="row">
-        <h2>장비 모델<br /><span className="mut12">추천 후보는 참고용입니다. 직접 확정한 모델만 SHD에 반영됩니다.</span></h2>
+        <h2>장비 모델<br /><span className="mut12">지정 모델은 미리 선택됩니다. 추천 후보는 참고용입니다. 일괄 확정은 직접 고른 항목에만 적용됩니다.</span></h2>
         <span className="sp" />
         <button type="button" className="btn b-pri sm" disabled={busy || !pending.length} onClick={() => confirm(pending, `장비 ${pending.length}개 확정`)}>
           {busy ? <BusyLabel>저장 중</BusyLabel> : `고른 ${pending.length}개 확정`}
         </button>
       </div>
       {items.map((v) => {
-        const cur = valueOf<'EQUIPMENT'>(v);
         const orig = v.original as Of<'EQUIPMENT'>;
-        const chosen = picked[v.itemId]?.model ?? (v.adopted ? cur.model : null);
+        const chosen = choice(v)?.model;
         const same = sameUnits(v).length;
         const model = selected(v);
         const indoor = orig.elementKind === 'OUTDOOR_UNIT' ? all.filter(x => x.systemKey === v.systemKey
@@ -368,7 +391,7 @@ function CatalogPicker({ item, onClose, onPick }: { item: ValueItem | null; onCl
   // 실외기는 시리즈별로 묶는다(실내기는 모든 시리즈에 같아 묶지 않는다)
   const groups = kind === 'OUTDOOR_UNIT' ? bySeries(list) : [{ series: null, models: list }];
   const row = (m: CatalogModel) => (
-    <li key={m.model}><button type="button" onClick={() => onPick(m)}><b>{m.model}</b><span className="mut12">{m.name} {m.coolingKw != null ? `냉방 ${m.coolingKw} kW` : ''} {m.heatingKw ? `난방 ${m.heatingKw} kW` : ''} {m.powerSupply} {m.refrigerant} {m.shdVerified ? '' : 'SHD 출력 미지원'}</span></button></li>
+    <li key={m.model}><button type="button" onClick={() => onPick(m)}><b>{m.model}</b><span className="mut12">{m.name} {m.coolingKw != null ? `냉방 ${m.coolingKw} kW` : ''} {m.heatingKw ? `난방 ${m.heatingKw} kW` : ''} {m.powerSupply} {m.refrigerant} {m.shdVerified ? '' : 'LATSER에서 SHD 출력 보류 (검증 미완료)'}</span></button></li>
   );
   return (
     <Modal open onClose={onClose} label="모델 목록">
