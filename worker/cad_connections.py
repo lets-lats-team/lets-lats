@@ -146,15 +146,87 @@ def _source(g, group):
     return any(g.kind[x] == "OUTDOOR" or x[0] == "n" and x[1] in g.r.shafts for x in group)
 
 
+def short_path(g, verts, edges):
+    """원본 선 한두 개로 이뤄진 독립 경로의 두 끝을 찾는다."""
+    if len(edges) != len(verts)-1 or not g.ambiguous_contacts.isdisjoint(verts):
+        return ()
+    tips = []
+    for v in verts:
+        if len(g.adj[v]) == 1 and g.kind[v] in ("OPEN", "PENDING_UNIT"):
+            tips.append(v)
+        elif len(g.adj[v]) != 2 or g.kind[v] != "JOIN":
+            return ()
+    if len(tips) != 2 or any(g.edges[e][2][0] != "pipe" for e in edges):
+        return ()
+    pipes = [g.r.pipes[g.edges[e][2][1]] for e in edges]
+    if (any(p.bad for p in pipes) or len({p.source for p in pipes}) > 2
+            or len({p.group for p in pipes}) != 1):
+        return ()
+    if g.r.frames and not any(all(contains([frame], *g.at[v]) for v in verts) for frame in g.r.frames):
+        return ()
+    return tips
+
+
+def recoverable(g, fragments, visible):
+    """장비 쪽을 보호한 경로나 양쪽 상대가 분명한 중간 배관만 표시한다."""
+    radius = 500*g.port_tol
+    owners = visible.copy()
+    for i, (_, _, verts, _) in enumerate(fragments, 1):
+        owners.update((v, -i) for v in verts)
+    index = geo.BoxIndex(radius)
+    scope = {}
+    for v, kind in g.kind.items():
+        if kind not in ("OPEN", "PENDING_UNIT", "PASS") or len(g.adj[v]) != 1:
+            continue
+        _, _, (what, i) = g.edges[g.adj[v][0]]
+        if what != "pipe":
+            continue
+        p = g.at[v]
+        scope[v] = g.r.pipes[i].group, tuple(f for f in g.r.frames if contains([f], *p))
+        index.add((*p, *p), v)
+
+    def neighbors(v):
+        return {w for w in index.near(g.at[v], radius) if owners.get(w) != owners[v] and scope[w] == scope[v]}
+
+    def partner(v):
+        near = neighbors(v)
+        if len(near) != 1:
+            return None
+        w, = near
+        if w not in visible or neighbors(w) != {v}:
+            return None
+        p, q = g.at[v], g.at[w]
+        if math.dist(p, q) <= g.port_tol:
+            return None
+        for tip, target in ((v, q), (w, p)):
+            end = _end(g, tip, g.adj[tip][0])
+            if not end or _direction(end, target) != "forward":
+                return None
+        return w
+
+    for row in fragments:
+        tips = short_path(g, *row[2:])
+        if not tips:
+            continue
+        a, b = tips
+        if g.kind[a] != g.kind[b]:
+            yield row
+        elif g.kind[a] == "OPEN":
+            x, y = partner(a), partner(b)
+            if (x is not None and y is not None and visible[x] != visible[y]
+                    and not _blocked(g, g.at[a], g.at[x]) and not _blocked(g, g.at[b], g.at[y])):
+                yield row
+
+
 def gaps(g):
-    """서로 유일한 두 끝 중 한쪽만 실외기나 입상으로 이어져야 한다."""
+    """두 배관 끝이 서로의 유일한 연결 후보인지 확인한다. 한쪽만 실외기나 입상에 이어져 있어야 한다."""
     if not g.r.frames:
         return
     radius = 500*g.port_tol
     index = geo.BoxIndex(radius)
     scope = {}
     for v, kind in g.kind.items():
-        if kind == "OPEN" and len(g.adj[v]) == 1:
+        if kind in ("OPEN", "PENDING_UNIT") and len(g.adj[v]) == 1:
             what, i = g.edges[g.adj[v][0]][2]
             frames = [f for f in g.r.frames if contains([f], *g.at[v])]
             if what != "pipe" or len(frames) != 1:
@@ -171,7 +243,7 @@ def gaps(g):
         if len(near) != 1:
             continue
         w, = near
-        if w <= v or neighbors(w) != {v}:
+        if w <= v or g.kind[v] != "OPEN" or g.kind[w] != "OPEN" or neighbors(w) != {v}:
             continue
         p, q = g.at[v], g.at[w]
         if math.dist(p, q) <= g.port_tol:
@@ -191,7 +263,7 @@ def gaps(g):
             continue
         tail = right if supply else left
         # 장비 쪽에 열린 끝이 더 있으면 서로 다른 실외기를 잇는 경로가 될 수 있다.
-        if (sum(g.kind[x] == "OPEN" for x in tail) != 1
+        if (sum(g.kind[x] in ("OPEN", "PENDING_UNIT") for x in tail) != 1
                 or not any(g.kind[x] in ("INDOOR", "UNIT") for x in tail)
                 or any(x[0] == "n" and x[1] in g.r.hp_units for x in tail)
                 or any(min(math.dist(pt, p), math.dist(pt, q)) <= g.port_tol for pt in g.r.manual_points)

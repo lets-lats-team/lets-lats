@@ -33,7 +33,7 @@ public record TopologyView(
             @Size(min = 2) List<@Size(min = 2, max = 2) List<Double>> points) {
     }
 
-    @Schema(name = "TopologyTerminal", description = "배관 끝점(mm). kind는 OPEN, INDOOR, OUTDOOR, UNIT")
+    @Schema(name = "TopologyTerminal", description = "배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다.")
     public record Terminal(
             @Schema(example = "1200.0") double x,
             @Schema(example = "3400.0") double y,

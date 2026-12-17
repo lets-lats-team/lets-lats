@@ -99,6 +99,8 @@ export interface LayerAiCandidate {
   evidenceSamples: string[];
   /** 서버가 null로 주면(이 필드가 생기기 전 분석) SURE로 둔다 */
   status: AiCandidateStatus;
+  /** 신뢰도 기록이 없어 이전 화면과 같은 기본값을 쓴 경우 */
+  statusInferred?: boolean;
   /** AI가 쓴 판단 이유 한 문장. 없으면 null */
   reason: string | null;
   /** HELD일 때 보류 코드(AI_NO_EVIDENCE, AI_OUT_OF_DOMAIN, CAD_NO_INDOOR_LINK, CAD_NO_OUTDOOR_LINK, CAD_MIXED_LAYER). 그 밖에는 null */
@@ -323,8 +325,8 @@ export interface AnalysisScope { building?: string | null; floors?: string[] | n
 /* ---------- 배관 잇기 (A04B GET /api/analyses/{id}/topology, A03 topologyHints) ----------
    좌표는 mm, y가 위쪽(A04 preview와 같다) */
 export type Point = [number, number];
-/** 끝: OPEN(이을 수 있는 열린 끝) · INDOOR(실내기가 닿음) · OUTDOOR · UNIT(종류 모름) */
-export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
+/** OPEN만 이을 수 있다. PENDING_UNIT은 장비 접속이 의심되는 위치다. */
+export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | 'PENDING_UNIT' | (string & {});
 export type UnitKind = 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
 export interface TopologyTerminal { x: number; y: number; kind: TerminalKind }
 export interface TopologyUnit { x: number; y: number; kind: UnitKind }

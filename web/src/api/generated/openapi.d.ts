@@ -1295,6 +1295,33 @@ export interface components {
             role: components["schemas"]["LayerRole"];
             status?: components["schemas"]["AiCandidateStatus"] | (null);
         };
+        /** @description 레이어 역할 하나를 바꿔 비교한 완성 계통 수와 그 계통에 연결된 실내기 수 */
+        LayerChange: {
+            /**
+             * Format: int32
+             * @example 23
+             */
+            afterIndoor: number;
+            /**
+             * Format: int32
+             * @example 2
+             */
+            afterTrees: number;
+            /**
+             * Format: int32
+             * @example 0
+             */
+            beforeIndoor: number;
+            /**
+             * Format: int32
+             * @example 0
+             */
+            beforeTrees: number;
+            fromRole: components["schemas"]["LayerRole"];
+            /** @example IDU */
+            layer: string;
+            role: components["schemas"]["LayerRole"];
+        };
         /**
          * @description 레이어 역할 12종
          * @example REFRIGERANT_PIPE
@@ -1931,9 +1958,10 @@ export interface components {
         };
         /** @description 근거 위치. kind로 구분한다 */
         SourceRef: components["schemas"]["CadSourceRef"] | components["schemas"]["PdfSourceRef"] | components["schemas"]["XlsxSourceRef"] | components["schemas"]["HwpSourceRef"] | components["schemas"]["AiSourceRef"] | components["schemas"]["ManualSourceRef"];
-        /** @description 첫 분석이 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다 */
+        /** @description 분석에서 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다 */
         SuggestedInputs: {
             floorCount?: components["schemas"]["FloorCountSuggestion"] | (null);
+            layerChange?: components["schemas"]["LayerChange"] | (null);
             pipingMode?: components["schemas"]["PipingModeSuggestion"] | (null);
         };
         /** @description 실외기 계통 요약. lengthSummaries는 길이 종류별 합계다(종류가 다른 길이는 합치지 않는다) */
@@ -2054,7 +2082,7 @@ export interface components {
              */
             points: number[][];
         };
-        /** @description 배관 끝점(mm). kind는 OPEN, INDOOR, OUTDOOR, UNIT */
+        /** @description 배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다. */
         TopologyTerminal: {
             /** @example OPEN */
             kind: string;

@@ -76,16 +76,19 @@ test('A04 레이어: aiCandidate(L1 후보)와 시도 번호를 넘긴다', () =
         aiCandidate: { role: 'UNKNOWN', evidenceSamples: [], status: 'UNSURE', reason: ' 이름이 숫자이고 글자가 없음 ', holdCode: null } },
       { name: 'P-TXT', entityCounts: { TEXT: 9 }, textSamples: ['L=4.2'], role: null,
         aiCandidate: { role: 'UNKNOWN', evidenceSamples: ['L=4.2m'], status: 'HELD', reason: '', holdCode: 'AI_NO_EVIDENCE' } },
+      { name: 'PIPE', entityCounts: { LINE: 2 }, textSamples: [], role: null,
+        aiCandidate: { role: 'REFRIGERANT_PIPE', evidenceSamples: [], status: 'SURE' } },
     ],
   });
   expect(a.attemptNo).toBe(2);
   expect(a.maxAttempts).toBe(3);
   expect(a.layers[0].role).toBeNull();
-  // status가 없는(이 필드가 생기기 전) 분석은 SURE로 다룬다
-  expect(a.layers[0].aiCandidate).toEqual({ role: 'REFRIGERANT_PIPE', evidenceSamples: ['ø9.52'], status: 'SURE', reason: null, holdCode: null, disagreedRoles: null });
+  // 과거 응답에서 보충한 SURE는 역할 변경 경고의 기준으로 쓰지 않는다.
+  expect(a.layers[0].aiCandidate).toEqual({ role: 'REFRIGERANT_PIPE', evidenceSamples: ['ø9.52'], status: 'SURE', statusInferred: true, reason: null, holdCode: null, disagreedRoles: null });
   expect(a.layers[1].aiCandidate).toBeNull();
   expect(a.layers[2].aiCandidate).toEqual({ role: 'UNKNOWN', evidenceSamples: [], status: 'UNSURE', reason: '이름이 숫자이고 글자가 없음', holdCode: null, disagreedRoles: null });
   expect(a.layers[3].aiCandidate).toMatchObject({ role: 'UNKNOWN', status: 'HELD', reason: null, holdCode: 'AI_NO_EVIDENCE' });
+  expect(a.layers[4].aiCandidate).toEqual({ role: 'REFRIGERANT_PIPE', evidenceSamples: [], status: 'SURE', reason: null, holdCode: null, disagreedRoles: null });
 });
 
 test('A04 입력과 제안: input 전부(다시 분석할 때 그대로 보낸다)와 suggestedInputs를 넘긴다', () => {

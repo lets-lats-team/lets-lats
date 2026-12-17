@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import analysis_docs, cad_background, cad_graph, doc_equipment, model_match
+from . import analysis_docs, cad_background, cad_graph, doc_equipment, model_match, role_check
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-10 s9-4 doc2 ezdxf {ezdxf.__version__}"   # 판을 올리면 재사용 키가 바뀐다
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-11 s9-4 doc2 ezdxf {ezdxf.__version__}"   # 판을 올리면 재사용 키가 바뀐다
 MODULE_VERSION = "shd-s8 2"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -370,7 +370,8 @@ def handle_analysis(db, storage, job: dict) -> None:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 멈춤", job["id"], job["attempt"])
             return
         doc = read_dxf(to_dxf(src, Path(tmp)))     # 변환 300초가 lease 10분 안에 끝난다
-        layers = layer_summary(doc, equipment=roles is None and plan is not None)
+        check_roles = role_check.eligible(inp)
+        layers = layer_summary(doc, equipment=(roles is None and plan is not None) or check_roles)
         document_layers = [row.get("_original", row) for row in layers]
         if not sum(sum(l["entityCounts"].values()) for l in layers):
             raise JobError("DXF_READ_FAILED", "도면에서 읽은 개체가 0개")
@@ -378,7 +379,8 @@ def handle_analysis(db, storage, job: dict) -> None:
         graph = SKELETON_GRAPH
         if roles is not None:
             started = time.perf_counter()
-            graph = cad_graph.build(doc, roles, inp, collect_units=bool(selected))
+            bounds_cache = {} if check_roles else None
+            graph = cad_graph.build(doc, roles, inp, collect_units=bool(selected), bounds_cache=bounds_cache)
             log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], (time.perf_counter() - started) * 1000)
 
         def checkpoint():
@@ -387,6 +389,11 @@ def handle_analysis(db, storage, job: dict) -> None:
 
         candidates = None
         try:
+            if roles is not None:
+                if change := role_check.suggest(doc, layers, inp, graph, checkpoint, bounds_cache=bounds_cache):
+                    suggested = {**(suggested or {}), "layerChange": change}
+                del bounds_cache
+                layers = document_layers
             docs = analysis_docs.download_documents(storage, selected, doc_plans, documents, Path(tmp), checkpoint, job["id"])
             budget = None
             if plan or (docs and doc_plans):

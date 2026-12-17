@@ -11,6 +11,7 @@ from . import cad_geometry as geo
 
 _TITLE = re.compile(r"(지하\d+층|(?:지상)?\d+층|옥상층?)냉난방배관(철거)?평면도")
 _OTHER_PLANS = ("제어평면도", "코아평면도", "보양작업평면도", "임시시설평면도", "가스배관철거평면도", "장비기초평면도")
+MAX_CACHED_BOUNDS = 120_000
 
 
 def contains(frames, x, y):
@@ -22,7 +23,21 @@ def contains_box(frames, box):
     return any(a <= x <= xx <= c and b <= y <= yy <= d for a, b, c, d in frames)
 
 
-def includes(frames, borders, entity, matrix, block_bounds):
+def _local_bounds(key, entities, cache):
+    # 같은 원본도 삽입 위치마다 다른 평면도에 놓이므로 변환 전 범위만 공유한다.
+    if cache is not None and key in cache:
+        return cache[key]
+    extent = bbox.extents(entities, fast=True)
+    if not extent.has_data:
+        raise ValueError("도형의 범위를 알 수 없음")
+    if not all(math.isfinite(v) for v in (*extent.extmin, *extent.extmax)):
+        raise ValueError("도형 좌표가 유효하지 않음")
+    if cache is not None and len(cache) < MAX_CACHED_BOUNDS:
+        cache[key] = extent
+    return extent
+
+
+def includes(frames, borders, entity, matrix, block_bounds, bounds_cache=None):
     """삽입점은 장비에서 멀 수 있어 블록 안의 실제 도형 범위를 사용한다."""
     if entity.dxftype() == "INSERT":
         if entity.mcount != 1:
@@ -35,10 +50,7 @@ def includes(frames, borders, entity, matrix, block_bounds):
             if _border(block):
                 block_bounds[name] = None
             else:
-                extent = bbox.extents(block, fast=True)
-                if not extent.has_data:
-                    raise ValueError("장비 범위를 알 수 없음")
-                block_bounds[name] = extent.cube_vertices()
+                block_bounds[name] = _local_bounds(block.block_record, block, bounds_cache).cube_vertices()
         corners = block_bounds[name]
         if corners is None:
             return False
@@ -46,10 +58,7 @@ def includes(frames, borders, entity, matrix, block_bounds):
     elif entity.dxftype() == "LINE":
         corners = (entity.dxf.start, entity.dxf.end)
     else:
-        extent = bbox.extents([entity], fast=True)
-        if not extent.has_data:
-            raise ValueError("도형의 범위를 알 수 없음")
-        corners = extent.cube_vertices()
+        corners = _local_bounds(entity, [entity], bounds_cache).cube_vertices()
     points = [(v.x, v.y) for v in matrix.transform_vertices(corners)]
     if not all(math.isfinite(v) for p in points for v in p):
         raise ValueError("도형 좌표가 유효하지 않음")
