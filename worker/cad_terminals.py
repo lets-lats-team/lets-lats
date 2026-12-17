@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 import math
 
 from . import cad_geometry as geo
+from . import cad_sheets
 
 
 def fitting_ports(block, transform):
@@ -510,6 +511,29 @@ def unique_strokes(pipes):
             seen[key] = pipe
         result.append(pipe)
     return result
+
+
+def pending_contacts(shapes, free, contacts, frames, unit):
+    """반복되는 장비 외곽의 실제 선에 닿을 때만 접촉으로 센다."""
+    index = geo.BoxIndex(5000 / unit)
+    ends = {k: p for k, group, p in free if not group}
+    ambiguous = set()
+    for k, p in ends.items():
+        index.add((*p, *p), k)
+    for _, layer, _, bounds, paths, _ in outlines(shapes, [("", p) for p in ends.values()], unit):
+        if not cad_sheets.contains_box(frames, bounds):
+            continue
+        a, b, c, d = bounds
+        hits = [k for k in index.near(((a+c)/2, (b+d)/2), 5000/unit)
+                if geo.box_distance(ends[k], bounds) <= 1/unit
+                and geo.outline_distance(ends[k], paths, False) <= 1/unit]
+        if len(hits) == 1:
+            contacts[hits[0]].append((layer, *sorted((round((c-a)*unit), round((d-b)*unit)))))
+        else:
+            ambiguous.update(hits)
+    for k in ambiguous:
+        contacts.pop(k, None)
+    return ambiguous
 
 
 def outlines(shapes, terminals, unit):

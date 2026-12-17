@@ -25,6 +25,121 @@ def graph(doc, floor="2층", scale=1):
     return cg._Graph(cg._Reader(doc, ROLES, {FRAME: floor}, (FRAME,)), scale)
 
 
+@pytest.mark.parametrize("scale", [1, 1000])
+def test_pending_unit_blocks_stale_hints_but_keeps_adjacent_open_end(scale):
+    doc = ezdxf.new()
+    m = doc.modelspace()
+    block = doc.blocks.new("device")
+    block.add_point((100/scale, 0))
+    unit = m.add_blockref("device", (0, -100/scale), dxfattribs={"layer": "X", "rotation": 90})
+    unit.set_xdata("DVM", [(1000, "OBJECT_TYPE"), (1000, "INDOOR")])
+    pipe(m, (-1500/scale, 0), (0, 0))
+    pipe(m, (300/scale, 0), (1800/scale, 0))
+    roles = {**ROLES, "X": "UNKNOWN"}
+    g = cg._Graph(cg._Reader(doc, roles, protect_units=True), scale)
+    pending, = [v for v in g.kind if g.kind[v] == "PENDING_UNIT"]
+    component = g.component(pending)
+    assert cg._hold_reason(g, *component) == "DISCONNECTED"
+    assert {t["kind"] for t in cg._geometry(g, *component)["terminals"]} == {"OPEN", "PENDING_UNIT"}
+    for x in (0, 150):
+        assert cg._unit_hints(g, [{"x": x, "y": 0, "kind": "INDOOR"}], 500/scale, scale) == 1
+        assert cg._link_hints(g, [{"from": [x, 0], "to": [-1500, 0]}], 500/scale, scale) == 1
+    assert cg._link_hints(g, [{"from": [300, 0], "to": [-1500, 0]}], 500/scale, scale) == 0
+
+
+@pytest.mark.parametrize("mode,role,other,expected", [
+    ("NEW_ROUTE", "UNKNOWN", "", 1), ("NEW_ROUTE", "ANNOTATION", "", 0),
+    ("REUSE_PIPE", "UNKNOWN", "", 0), ("NEW_ROUTE", "UNKNOWN", "LATS_ODUTEMPERATURE", 0),
+])
+def test_pending_unit_requires_unassigned_role_and_no_conflict(mode, role, other, expected):
+    doc = ezdxf.new()
+    doc.header["$INSUNITS"] = 4
+    m = doc.modelspace()
+    doc.blocks.new("device").add_point((0, 0))
+    unit = m.add_blockref("device", (0, 0), dxfattribs={"layer": "X"})
+    unit.set_xdata("LATS_IDUEXDATA", [(1070, 1)])
+    if other:
+        unit.set_xdata(other, [(1070, 1)])
+    for x in (0, 1000, 2000):
+        pipe(m, (x, 0), (x+1000, 0))
+    roles = {**ROLES, "X": role}
+    result = cg.build(doc, roles, {"layerRoles": roles, "pipingMode": mode})
+    kinds = [t["kind"] for s in result["systems"] for t in s["graph"]["terminals"]]
+    assert kinds.count("PENDING_UNIT") == expected
+    assert kinds.count("OPEN") == 2-expected
+
+
+def test_nested_pending_contact():
+    doc = ezdxf.new()
+    doc.blocks.new("device").add_point((50, 0))
+    unit = doc.blocks.new("wrapper").add_blockref("device", (50, 0), dxfattribs={"layer": "X"})
+    unit.set_xdata("DVM", [(1000, "OBJECT_TYPE"), (1000, "INDOOR")])
+    doc.modelspace().add_blockref("wrapper", (900, 0))
+    pipe(doc.modelspace(), (0, 0), (1000, 0))
+    g = cg._Graph(cg._Reader(doc, ROLES, protect_units=True), 1)
+    assert [g.at[v] for v in g.kind if g.kind[v] == "PENDING_UNIT"] == [(1000, 0)]
+
+
+def test_short_fragment_protects_single_outline_before_manual_link(monkeypatch):
+    doc = ezdxf.new()
+    m = doc.modelspace()
+    roles = {**ROLES, "X": "UNKNOWN"}
+    inp = {"pipingMode": "NEW_ROUTE", "layerRoles": roles, "unit": "MM"}
+    monkeypatch.setattr(cg.cad_sheets, "select_plans", lambda *_: ({FRAME: "1층"}, (FRAME,)))
+    for symbol in ("4WAY", "20HP"):
+        doc.blocks.new(symbol).add_circle((0, 0), 50)
+        m.add_blockref(symbol, (3000, 3000), dxfattribs={"layer": "X"})
+    for y, size in ((-2000, 900), (0, 900), (2000, 160)):
+        m.add_lwpolyline([(0,y), (size,y), (size,y+size), (0,y+size)], close=True, dxfattribs={"layer": "X"})
+        pipe(m, (-1500, y+size/2), (0, y+size/2))
+    doc.blocks.new("ODU").add_point((0, 0))
+    m.add_blockref("ODU", (-4000, 2080), dxfattribs={"layer": "U"})
+    pipe(m, (-4000, 2080), (-1860, 2080))
+    before = cg.build(doc, roles, inp)
+    assert len(before["systems"]) == 4
+    for x, unmatched in ((0, 1), (-1500, 0)):
+        hints = {"links": [{"from": [-1860, 2080], "to": [x, 2080], "floors": 0}]}
+        after = cg.build(doc, roles, dict(inp, topologyHints=hints))
+        assert after["stats"]["unmatchedLinkHints"] == unmatched and not after["stats"]["trees"]
+        assert [t["kind"] for s in after["systems"] for t in s["graph"]["terminals"]
+                if t["x"] == 0 and t["y"] == 2080] == ["PENDING_UNIT"]
+    for size in (200, 240):
+        m.add_lwpolyline([(-1500, 1980), (-1500-size, 1980), (-1500-size, 1980+size), (-1500, 1980+size)],
+                         close=True, dxfattribs={"layer": "X"})
+    ambiguous = cg.build(doc, roles, inp)
+    assert len(ambiguous["systems"]) == 3
+    assert not any(t["x"] == -1500 and t["y"] == 2080 for s in ambiguous["systems"] for t in s["graph"]["terminals"])
+
+
+@pytest.mark.parametrize("name,offset,expected", [
+    ("4WAY", 1, 2), ("4WAY", 1.1, 0), ("4WAY", -200, 0), ("4WAY 밸브", 0, 0), ("기호", 0, 0),
+    ("outside", 0, 0), ("4WAY 20HP", 0, 0), ("overlap", 0, 0),
+    ("single", 0, 0), ("multiple", 0, 2),
+])
+def test_pending_outlines_need_equipment_clues_and_repeated_edge_contact(name, offset, expected):
+    doc = ezdxf.new()
+    m = doc.modelspace()
+    pos = (7000, 7000) if name == "outside" else (3000, 3000)
+    form = "4WAY" if name in ("outside", "overlap", "single", "multiple") else name
+    symbols = [form, "IDU" if name == "4WAY 20HP" else "20HP"]
+    if name == "multiple":
+        symbols.append("12HP")
+    for symbol in symbols:
+        doc.blocks.new(symbol).add_circle((0, 0), 50)
+        at = (7000, 7000) if symbol == form and name in ("single", "multiple") else pos
+        m.add_blockref(symbol, at, dxfattribs={"layer": "X"})
+    if name == "overlap":
+        m.add_lwpolyline([(0,300), (600,300), (600,1500), (0,1500)], close=True, dxfattribs={"layer": "X"})
+        pipe(m, (-1500, 1300), (0, 1300))
+    for y in (0, 2000):
+        m.add_lwpolyline([(0,y), (900,y), (900,y+900), (0,y+900)], close=True, dxfattribs={"layer": "X"})
+        pipe(m, (-1500, y+450), (-offset, y+450))
+    reader = cg._Reader(doc, {**ROLES, "X": "UNKNOWN"}, {FRAME: "1층"}, (FRAME,), protect_units=True)
+    g = cg._Graph(reader, 1)
+    assert list(g.kind.values()).count("PENDING_UNIT") == expected
+    assert list(g.kind.values()).count("OPEN") == (6 if name == "overlap" else 4)-expected
+
+
 @pytest.mark.parametrize("floor", ["옥상", "2층"])
 @pytest.mark.parametrize("angle,flip,scale", [(0, 1, 1), (1.1, -1, 1), (2.5, 1, 1000)])
 def test_branch_preserves_lengths_in_both_directions(floor, angle, flip, scale):
@@ -225,7 +340,7 @@ def test_floor_gap_preserves_original_pipes(gap, offered):
 
 @pytest.mark.parametrize("case,expected", [
     ("clear", 1), ("two_sources", 0), ("obstacle", 0), ("other_layer", 1), ("crossing", 0),
-    ("ambiguous", 0), ("reverse", 0),
+    ("ambiguous", 0), ("pending", 0), ("reverse", 0),
 ])
 def test_only_unambiguous_gap_between_equipment_and_supply(case, expected):
     doc = ezdxf.new()
@@ -243,17 +358,23 @@ def test_only_unambiguous_gap_between_equipment_and_supply(case, expected):
     if case == "obstacle":
         doc.blocks.new("12HP").add_lwpolyline([(-80, -80), (80, -80), (80, 80), (-80, 80)], close=True)
         m.add_blockref("12HP", (780, 0), dxfattribs={"layer": "U"})
-    if case in ("other_layer", "ambiguous", "crossing"):
+    if case in ("other_layer", "ambiguous", "crossing", "pending"):
         e = pipe(m, (780, -800 if case == "crossing" else 260), (780, 1000))
         if case == "other_layer":
             e.dxf.layer = "P2"
+        if case == "pending":
+            doc.blocks.new("device").add_point((0, 0))
+            unit = m.add_blockref("device", (780, 260), dxfattribs={"layer": "X"})
+            unit.set_xdata("DVM", [(1000, "OBJECT_TYPE"), (1000, "INDOOR")])
     if case == "reverse":
         m.query("LINE").first.dxf.start = (800, 0)
         pipe(m, (0, 0), (0, -800))
         pipe(m, (0, -800), (800, -800))
         pipe(m, (800, -800), (800, 0))
-    reader = cg._Reader(doc, {**ROLES, "P2": "REFRIGERANT_PIPE"}, {FRAME: "1층"}, (FRAME,))
+    reader = cg._Reader(doc, {**ROLES, "P2": "REFRIGERANT_PIPE"}, {FRAME: "1층"}, (FRAME,), protect_units=True)
     g = cg._Graph(reader, 1)
+    if case == "pending":
+        assert "PENDING_UNIT" in g.kind.values()
     cg.cad_connections.gaps(g)
     assert len(g.suggestions) == expected
 

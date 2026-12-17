@@ -6,10 +6,22 @@ import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.UUID;
 
-@Schema(description = "첫 분석이 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다")
+@Schema(description = "분석에서 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다")
 public record SuggestedInputs(
         @Nullable PipingModeSuggestion pipingMode,
-        @Nullable FloorCountSuggestion floorCount) {
+        @Nullable FloorCountSuggestion floorCount,
+        @Nullable LayerChange layerChange) {
+
+    @Schema(description = "레이어 역할 하나를 바꿔 비교한 완성 계통 수와 그 계통에 연결된 실내기 수")
+    public record LayerChange(
+            @Schema(example = "IDU") String layer,
+            @Schema(example = "UNKNOWN") LayerRole fromRole,
+            @Schema(example = "UNIT_LABEL") LayerRole role,
+            @Schema(example = "0") int beforeTrees,
+            @Schema(example = "2") int afterTrees,
+            @Schema(example = "0") int beforeIndoor,
+            @Schema(example = "23") int afterIndoor) {
+    }
 
     public record PipingModeSuggestion(
             PipingMode value,

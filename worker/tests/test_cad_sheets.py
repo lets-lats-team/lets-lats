@@ -4,7 +4,7 @@ import json
 import ezdxf
 import pytest
 
-from worker import cad_background, cad_graph, jobs
+from worker import cad_background, cad_graph, cad_sheets, jobs
 
 from .test_skeleton_worker import FakeDb, FakeStorage
 
@@ -28,6 +28,65 @@ def plans():
         m.add_line((400, y+600), (700, y+600), dxfattribs={"layer": "BG"})
         m.add_text("회의실", dxfattribs={"layer": "BG"}).set_placement((550, y+650))
     return doc
+
+
+def test_bounds_are_local_to_the_shape_not_the_placement(monkeypatch):
+    from ezdxf.math import Matrix44
+
+    docs = [ezdxf.new(), ezdxf.new()]
+    cache = {}
+    frame = ((0, 0, 100, 100),)
+    original = cad_sheets.bbox.extents
+    calls = []
+
+    def measure(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cad_sheets.bbox, "extents", measure)
+    for doc, x in zip(docs, (10, 200)):
+        block = doc.blocks.new("same")
+        circle = block.add_circle((x, 10), 2)
+        ref = doc.modelspace().add_blockref("same", (0, 0))
+        for shape in (circle, ref):
+            assert cad_sheets.includes(frame, frame, shape, Matrix44(), {}, cache) == (x == 10)
+            assert not cad_sheets.includes(frame, frame, shape, Matrix44.z_rotate(3.14), {}, cache)
+            assert not cad_sheets.includes(frame, frame, shape, Matrix44.translate(200, 0, 0), {}, cache)
+    assert len(cache) == len(calls) == 4
+
+
+def test_bounds_limit_and_failed_measurement(monkeypatch):
+    from ezdxf.math import Matrix44
+
+    doc = ezdxf.new()
+    frame = ((0, 0, 100, 100),)
+    cache = {}
+    monkeypatch.setattr(cad_sheets, "MAX_CACHED_BOUNDS", 1)
+    path = doc.modelspace().add_lwpolyline([])
+    with pytest.raises(ValueError):
+        cad_sheets.includes(frame, frame, path, Matrix44(), {}, cache)
+    assert not cache
+    path.append_points([(5, 5), (float("inf"), 10)])
+    with pytest.raises(ValueError):
+        cad_sheets.includes(frame, frame, path, Matrix44(), {}, cache)
+    assert not cache
+    path.clear()
+    path.append_points([(5, 5), (10, 10)])
+    assert cad_sheets.includes(frame, frame, path, Matrix44(), {}, cache)
+    other = doc.modelspace().add_circle((150, 50), 5)
+    assert not cad_sheets.includes(frame, frame, other, Matrix44(), {}, cache)
+    assert len(cache) == 1
+
+
+def test_shared_bounds_do_not_share_roles():
+    doc = plans()
+    doc.modelspace().add_lwpolyline([(800, 500), (950, 500)], dxfattribs={"layer": "ALT"})
+    cache = {}
+    for role in ("UNKNOWN", "REFRIGERANT_PIPE", "BRANCH_FITTING", "UNKNOWN"):
+        roles = dict(ROLES, ALT=role)
+        inp = dict(NEW, layerRoles=roles)
+        assert cad_graph.build(doc, roles, inp, bounds_cache=cache) == cad_graph.build(doc, roles, inp)
+    assert cache
 
 
 def test_new_graph_and_background_share_transformed_frames():

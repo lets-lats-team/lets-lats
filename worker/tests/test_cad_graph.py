@@ -431,6 +431,125 @@ def line(layout, *points):
     layout.add_lwpolyline([(*p, 0) for p in points], format="xyb", dxfattribs={"layer": "PIPE"})
 
 
+def middle_gap(count=1, scale=1, gap=400):
+    doc = blank()
+    doc.blocks.get("UNITB").query("CIRCLE").first.dxf.radius /= scale
+    doc.layers.add("middle")
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (5200/scale, 0))
+    line(m, (0, 0), (1200/scale, 0))
+    line(m, (4000/scale, 0), (5200/scale, 0))
+    xs = [(1200 + gap + i*(2800-2*gap)/count)/scale for i in range(count+1)]
+    for x, y in zip(xs, xs[1:]):
+        m.add_line((x, 0), (y, 0), dxfattribs={"layer": "middle"})
+    roles = dict(ROLES, middle="REFRIGERANT_PIPE")
+    return doc, roles, {"pipingMode": "NEW_ROUTE", "layerRoles": roles, "unit": "MM" if scale == 1 else "M"}
+
+
+def open_ends(result, scale=1):
+    return sorted(round(t["x"]*scale) for s in result["systems"] for t in s["graph"]["terminals"] if t["kind"] == "OPEN")
+
+
+@pytest.mark.parametrize("count,scale,offset", [(1, 1, 0), (2, 1, 0), (1, 1000, 0), (3, 1, 0), (1, 1, 10)])
+def test_middle_gap_both_orders_and_unknown_length(count, scale, offset):
+    doc, roles, inp = middle_gap(count, scale)
+    before = cg.build(doc, roles, inp)
+    assert open_ends(before, scale) == [1200, 1600, 3600, 4000]
+    assert not before["stats"]["trees"] and all(not s["graph"].get("suggestions") for s in before["systems"])
+    links = [{"from": [x, offset], "to": [y, offset], "floors": 0} for x, y in ((1200, 1600), (3600, 4000))]
+    for order in (links, links[::-1]):
+        first = cg.build(doc, roles, dict(inp, topologyHints={"links": order[:1]}))
+        assert open_ends(first, scale) == [order[1]["from"][0], order[1]["to"][0]]
+        done = cg.build(doc, roles, dict(inp, topologyHints={"links": order}))
+        assert done["stats"]["trees"] == 1 and done["stats"]["unmatchedLinkHints"] == 0
+        segment, = done["systems"][0]["graph"]["segments"]
+        assert segment["lengthM"] is None and segment["lengthKind"] == "FIELD_INPUT" and segment["connectionGap"]
+        assert any(item["holdCode"] == "CAD_UNREADABLE" and item["targetKey"].endswith(":length")
+                   for item in done["systems"][0]["items"])
+
+
+@pytest.mark.parametrize("case", ["distant", "crossing", "ambiguous", "angled", "reuse", "missing"])
+def test_middle_gap_does_not_expose_unrelated_lines(case):
+    doc, roles, inp = middle_gap(gap=501 if case == "distant" else 400)
+    m = doc.modelspace()
+    if case == "crossing":
+        line(m, (1400, -800), (1400, 800))
+    if case == "ambiguous":
+        line(m, (1550, 150), (1550, 1000))
+    if case == "angled":
+        m.query("LINE").first.dxf.end = (3600, 50)
+    if case == "reuse":
+        inp["pipingMode"] = "REUSE_PIPE"
+    if case == "missing":
+        roles["middle"] = "UNKNOWN"
+    assert open_ends(cg.build(doc, roles, inp)) == [1200, 4000]
+
+
+@pytest.mark.parametrize("existing", [49, 50])
+def test_middle_gap_respects_fragment_limit(existing):
+    doc, roles, inp = middle_gap()
+    m = doc.modelspace()
+    for i in range(existing-1):
+        unit(m, (0, 5000+i*1200))
+        line(m, (0, 5000+i*1200), (1000, 5000+i*1200))
+    original = cg.build(doc, roles, dict(inp, pipingMode="REUSE_PIPE"))
+    current = cg.build(doc, roles, inp)
+    assert len(current["systems"]) == 51
+    assert current["systems"][:existing+1] == original["systems"]
+    assert (1600 in open_ends(current)) == (existing == 49)
+
+
+def test_middle_gap_not_across_frames(monkeypatch):
+    doc, roles, inp = middle_gap()
+    frames = {(-100, -500, 1300, 500): "1층", (1500, -500, 5400, 500): "2층"}
+    monkeypatch.setattr(cg.cad_sheets, "select_plans", lambda *_: (frames, tuple(frames)))
+    assert open_ends(cg.build(doc, roles, inp)) == [1200, 4000]
+
+
+@pytest.mark.parametrize("length", [400, 500, 501])
+def test_middle_gap_excludes_own_opposite_end(length):
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (4000, 0))
+    line(m, (0, 0), (1200, 0))
+    line(m, (1600, 0), (1600+length, 0))
+    line(m, (2000+length, 0), (4000, 0))
+    result = cg.build(doc, ROLES, {"pipingMode": "NEW_ROUTE", "layerRoles": ROLES})
+    assert open_ends(result) == [1200, 1600, 1600+length, 2000+length]
+
+
+@pytest.mark.parametrize("start,floors,mode", [(0, 0, "NEW_ROUTE"), (1200, 1, "NEW_ROUTE"), (1200, 0, "REUSE_PIPE")])
+def test_middle_gap_preserves_outdoor_floor_and_reuse_links(start, floors, mode):
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (3000, 0))
+    line(m, (0, 0), (1200, 0))
+    line(m, (1600, 0), (3000, 0))
+    link = {"from": [start, 0], "to": [1600, 0], "floors": floors}
+    inp = {"pipingMode": mode, "layerRoles": ROLES, "floorHeightM": 3, "topologyHints": {"links": [link]}}
+    result = cg.build(doc, ROLES, inp)
+    seg, = result["systems"][0]["graph"]["segments"]
+    assert seg["lengthM"] == 2.6 + 3*floors and not seg.get("connectionGap")
+
+
+def test_middle_gap_manual_path_survives_full_list():
+    doc = blank()
+    m = doc.modelspace()
+    for i in range(50):
+        for j in range(3):
+            line(m, (j*1000, i*1000), ((j+1)*1000, i*1000))
+    line(m, (0, -5000), (1200, -5000))
+    line(m, (1600, -5000), (3000, -5000))
+    link = {"from": [1200, -5000], "to": [1600, -5000], "floors": 0}
+    inp = {"pipingMode": "NEW_ROUTE", "layerRoles": ROLES, "topologyHints": {"links": [link]}}
+    result = cg.build(doc, ROLES, inp)
+    assert len(result["systems"]) == 50
+    assert len([t for s in result["systems"] for t in s["graph"]["terminals"] if t["y"] == -5000]) == 2
+
+
 def test_1_keys_never_repeat():
     systems = [{"no": n, "at": (i, 0), "graph": {}} for i, n in enumerate(("1", "1", "1-2", None))]
     systems.append({"no": "x1", "at": (9, 0), "graph": {}})

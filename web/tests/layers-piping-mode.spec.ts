@@ -17,6 +17,26 @@ const analysis = (input: object, suggested: object | null) => ({
 });
 const suggest = (value: string) => ({ pipingMode: { value, evidenceText: EVIDENCE, sourceRefId: null } });
 
+test('역할 제안은 편집만 하고 확정 후에 한 레이어만 바꾼다', async ({ page }) => {
+  const layerChange = { layer: 'IDU', fromRole: 'UNKNOWN', role: 'UNIT_LABEL', beforeTrees: 0, afterTrees: 2, beforeIndoor: 0, afterIndoor: 23 };
+  const layerRoles = { PIPE: 'REFRIGERANT_PIPE', IDU: 'UNKNOWN' };
+  const posted = await intercept(page, {
+    ...analysis({ pipingMode: 'NEW_ROUTE', layerRoles }, { layerChange, floorCount: { value: 3, evidenceText: '3층' } }), stage: null,
+    layers: Object.entries(layerRoles).map(([name, role]) => ({ name, role, entityCounts: { INSERT: 1 }, textSamples: [] })),
+  });
+  await page.goto('/#review?p=pr-1');
+  await page.getByRole('button', { name: '레이어 수정 제안 보기' }).click();
+  await expect(page.getByText(/연결 실내기 0대 → 23대/)).toBeVisible();
+  await page.getByRole('button', { name: '제안 적용' }).click();
+  await expect(page.getByRole('button', { name: '제안 적용' })).toHaveCount(0);
+  expect(posted).toHaveLength(0);
+  await page.getByRole('button', { name: '역할 확정 · 새 분석 만들기' }).click();
+  await page.getByRole('button', { name: '새 분석 생성' }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0].layerRoles).toEqual({ ...layerRoles, IDU: 'UNIT_LABEL' });
+  expect(posted[0]).not.toHaveProperty('floorCount');
+});
+
 /** A11 · A04를 가로채고 A03 본문과 A04 요청 횟수를 모은다. 분석은 n번째 요청(1부터)에 맞는 응답을 돌려줄 수 있다 */
 async function intercept(page: Page, a: object | ((n: number) => object)) {
   const posted: Record<string, unknown>[] = [];
@@ -37,6 +57,113 @@ const closeGuide = async (page: Page) => {
   const guide = page.getByRole('button', { name: '사용 가이드 닫기' });
   if (await guide.count()) await guide.click();
 };
+
+const roleDialog = async (page: Page) => {
+  await page.getByRole('button', { name: /역할 확정/ }).click();
+  return page.getByRole('dialog');
+};
+
+test('다른 배관이 남아도 빠진 확정 역할을 알리고 제출은 직접 선택한다', async ({ page }) => {
+  const layerRoles = { MAIN: 'REFRIGERANT_PIPE', AUX: 'REFRIGERANT_PIPE', EQ: 'UNIT_LABEL', OLD: 'UNKNOWN' };
+  const topologyHints = { units: [], links: [{ from: [0, 0], to: [4, 0], floors: 0 }] };
+  const posted = await intercept(page, {
+    ...analysis({ pipingMode: 'NEW_ROUTE', layerRoles, topologyHints }, null), stage: null,
+    layers: Object.entries({ ...layerRoles, UNSET: null }).map(([name, role]) => ({ name, role, entityCounts: { LINE: 2 },
+      aiCandidate: { role: 'BRANCH_FITTING', status: 'SURE' } })),
+  });
+  await page.goto('/#layers?p=pr-1');
+  await closeGuide(page);
+  const main = page.getByRole('combobox', { name: 'MAIN 역할' });
+  await page.getByRole('combobox', { name: 'UNSET 역할' }).selectOption('UNKNOWN');
+  await main.selectOption('UNKNOWN');
+  const modal = await roleDialog(page);
+  await expect(modal).toContainText('MAIN');
+  await expect(modal).toContainText('냉매 배관 → 해당 없음');
+  await expect(modal).not.toContainText(/OLD|UNSET/);
+  await expect(modal).not.toContainText('냉매 배관 역할 레이어가 없습니다');
+  await modal.getByText('취소').click();
+  await main.selectOption('REFRIGERANT_PIPE');
+  await expect(await roleDialog(page)).not.toContainText('MAIN');
+  await modal.getByText('취소').click();
+  await main.selectOption('BRANCH_FITTING');
+  await expect(await roleDialog(page)).toContainText('냉매 배관 → 분기 이음');
+  expect(posted).toHaveLength(0);
+  await modal.getByText('새 분석 생성').click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0].layerRoles).toEqual({ ...layerRoles, MAIN: 'BRANCH_FITTING', UNSET: 'UNKNOWN' });
+  expect(posted[0].topologyHints).toEqual(topologyHints);
+});
+
+test('첫 분석은 명시된 SURE만 비교하고 숨긴 장비를 복원하면 경고를 지운다', async ({ page }) => {
+  const layers = ['EQ', 'WEAK', 'LEGACY', 'EMPTY'].map((name) => ({
+    name, role: null, entityCounts: { INSERT: name === 'EMPTY' ? 0 : 2 },
+    aiCandidate: { role: 'UNIT_LABEL', status: name === 'WEAK' ? 'UNSURE' : name === 'LEGACY' ? null : 'SURE' },
+  }));
+  await page.addInitScript(() => localStorage.setItem('letslats-trash', JSON.stringify({
+    state: { layers: { 'pr-1': ['EQ', 'WEAK', 'LEGACY', 'EMPTY'] }, projects: {} }, version: 0,
+  })));
+  await intercept(page, { ...analysis({ pipingMode: 'NEW_ROUTE' }, null), layers });
+  await page.goto('/#layers?p=pr-1');
+  await closeGuide(page);
+  const modal = await roleDialog(page);
+  await expect(modal).toContainText('추천');
+  await expect(modal).toContainText('EQ');
+  await expect(modal).toContainText('목록에서 숨김');
+  await expect(modal).toContainText('장비 라벨 역할');
+  await expect(modal).toContainText('연결된 계통을 구성하기 어렵습니다');
+  await expect(modal).not.toContainText(/WEAK|LEGACY|EMPTY/);
+  await modal.getByText('취소').click();
+  await page.getByLabel('지운 레이어 4개 보기').click();
+  await page.getByLabel('EQ 되돌리기', { exact: true }).click();
+  await expect(await roleDialog(page)).not.toContainText(/EQ|장비 라벨 역할/);
+});
+
+test('누락 목록이 길어도 마지막 레이어와 확정 버튼에 접근할 수 있다', async ({ page }) => {
+  const names = Array.from({ length: 30 }, (_, i) => '긴레이어'.repeat(15) + i);
+  await page.addInitScript((hidden) => localStorage.setItem('letslats-trash', JSON.stringify({
+    state: { layers: { 'pr-1': hidden }, projects: {} }, version: 0,
+  })), names);
+  const posted = await intercept(page, {
+    ...analysis({ pipingMode: 'NEW_ROUTE' }, null), stage: null,
+    layers: names.map((name) => ({ name, role: 'BRANCH_FITTING', entityCounts: { INSERT: 1 } })),
+  });
+  await page.goto('/#layers?p=pr-1');
+  await closeGuide(page);
+  const modal = await roleDialog(page);
+  const list = modal.getByRole('list', { name: '변경된 주요 레이어' });
+  await expect(list.getByRole('listitem')).toHaveCount(30);
+  await list.getByRole('listitem').last().scrollIntoViewIfNeeded();
+  expect(await list.evaluate((el) => el.scrollTop > 0 && el.scrollWidth <= el.clientWidth)).toBe(true);
+  await modal.getByRole('button', { name: '새 분석 생성' }).click();
+  await expect.poll(() => posted.length).toBe(1);
+});
+
+test('검증한 제안을 그대로 적용한 경우에만 해당 변경 경고를 생략한다', async ({ page }) => {
+  const layerRoles = { FIX: 'REFRIGERANT_PIPE', KEEP: 'REFRIGERANT_PIPE' };
+  const layerChange = { layer: 'FIX', fromRole: layerRoles.FIX, role: 'UNIT_LABEL', beforeTrees: 0, afterTrees: 1, beforeIndoor: 0, afterIndoor: 2 };
+  await intercept(page, {
+    ...analysis({ pipingMode: 'NEW_ROUTE', layerRoles }, { layerChange }), stage: null,
+    layers: Object.entries(layerRoles).map(([name, role]) => ({ name, role, entityCounts: { INSERT: 1 } })),
+  });
+  await page.goto('/#layers?p=pr-1');
+  await closeGuide(page);
+  await page.getByRole('button', { name: '제안 적용' }).click();
+  const modal = await roleDialog(page);
+  await expect(modal).not.toContainText('FIX');
+  await modal.getByText('취소').click();
+  await page.getByRole('spinbutton', { name: '층고 (m)' }).fill('3.6');
+  await expect(await roleDialog(page)).toContainText('FIX');
+  await modal.getByText('취소').click();
+  await page.getByRole('combobox', { name: 'KEEP 역할' }).selectOption('UNKNOWN');
+  await expect(await roleDialog(page)).toContainText('KEEP');
+  await expect(modal).toContainText('FIX');
+  await modal.getByText('취소').click();
+  await page.getByRole('combobox', { name: 'FIX 역할' }).selectOption('BRANCH_FITTING');
+  await expect(await roleDialog(page)).toContainText('냉매 배관 → 분기 이음');
+  await modal.getByText('취소').click();
+  await page.locator('label', { hasText: '공사 방식' }).locator('select').selectOption('REUSE_PIPE');
+  await expect(await roleDialog(page)).not.toContainText(/KEEP|FIX|장비 라벨 역할/);
+});
 
 test('첫 분석: 문서에서 찾은 공사 방식으로 시작하고, 다른 값을 고르면 [적용]이 보이며, 고른 값을 A03으로 보낸다', async ({ page }) => {
   const posted = await intercept(page, analysis({ pipingMode: 'NEW_ROUTE' }, suggest('REUSE_PIPE')));

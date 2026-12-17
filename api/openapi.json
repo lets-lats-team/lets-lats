@@ -4714,6 +4714,51 @@
           "role"
         ]
       },
+      "LayerChange" : {
+        "type" : "object",
+        "description" : "레이어 역할 하나를 바꿔 비교한 완성 계통 수와 그 계통에 연결된 실내기 수",
+        "properties" : {
+          "afterIndoor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 23
+          },
+          "afterTrees" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 2
+          },
+          "beforeIndoor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 0
+          },
+          "beforeTrees" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 0
+          },
+          "fromRole" : {
+            "$ref" : "#/components/schemas/LayerRole"
+          },
+          "layer" : {
+            "type" : "string",
+            "example" : "IDU"
+          },
+          "role" : {
+            "$ref" : "#/components/schemas/LayerRole"
+          }
+        },
+        "required" : [
+          "afterIndoor",
+          "afterTrees",
+          "beforeIndoor",
+          "beforeTrees",
+          "fromRole",
+          "layer",
+          "role"
+        ]
+      },
       "LayerRole" : {
         "type" : "string",
         "description" : "레이어 역할 12종",
@@ -6008,12 +6053,26 @@
       },
       "SuggestedInputs" : {
         "type" : "object",
-        "description" : "첫 분석이 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다",
+        "description" : "분석에서 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다",
         "properties" : {
           "floorCount" : {
             "oneOf" : [
               {
                 "$ref" : "#/components/schemas/FloorCountSuggestion"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
+          },
+          "layerChange" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/LayerChange"
               },
               {
                 "type" : "string",
@@ -6308,7 +6367,7 @@
       },
       "TopologyTerminal" : {
         "type" : "object",
-        "description" : "배관 끝점(mm). kind는 OPEN, INDOOR, OUTDOOR, UNIT",
+        "description" : "배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다.",
         "properties" : {
           "kind" : {
             "type" : "string",
