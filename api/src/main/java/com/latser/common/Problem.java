@@ -12,7 +12,7 @@ import java.util.UUID;
  * 확장 필드는 해당 code일 때만 있다.
  */
 @Schema(description = "오류 응답. 화면은 code로 분기한다. 확장 필드는 해당 code일 때만 있다. errors는 VALIDATION_FAILED의 잘못된 필드, "
-        + "items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이나 SHD_MODEL_UNSUPPORTED의 모델을 다시 골라야 하는 장비 항목이다.")
+        + "items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이나 SHD_MODEL_UNSUPPORTED의 출력 불가 장비 또는 SHD_DRAFT_CONFIRMATION_REQUIRED의 초안 확인 대상이다.")
 public record Problem(
         @Schema(description = "오류 종류 URI", example = "about:blank") String type,
         @Schema(description = "상태 코드 이름", example = "Conflict") String title,

@@ -28,6 +28,7 @@ export const MOCK_MODELS: CatalogModel[] = [
   { model: 'RPUG200G2S', name: 'GHP 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'GHP', shdVerified: true },
   { model: 'RPUG200H2S', name: 'GHP HYBRID 실외기 20HP', coolingKw: 56, kind: 'OUTDOOR_UNIT', series: 'GHP HYBRID', shdVerified: true },
   { model: 'RPUW160G4E', name: 'SUPER IV GEO 실외기 16HP', coolingKw: 45, kind: 'OUTDOOR_UNIT', series: 'SUPER IV GEO', shdVerified: true },
+  { model: 'RNW1101A2S', name: '듀얼베인 카세트', coolingKw: 11, kind: 'INDOOR_UNIT', shdVerified: false, shdDraft: true },
   { model: 'RPUW100G2E', name: 'SUPER II GEO 실외기 10HP', coolingKw: 28, kind: 'OUTDOOR_UNIT', series: 'SUPER II GEO', shdVerified: true },
 ];
 

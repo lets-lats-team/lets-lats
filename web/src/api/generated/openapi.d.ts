@@ -666,7 +666,12 @@ export interface components {
              */
             series?: string | null;
             /**
-             * @description LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 이 모델이 든 SHD 출력은 SHD_MODEL_UNSUPPORTED로 막힌다
+             * @description 사용자 동의 후 SHD 초안으로 출력할 수 있는 모델
+             * @example true
+             */
+            shdDraft?: boolean | null;
+            /**
+             * @description 추가 동의 없이 SHD로 출력할 수 있는 검증 완료 모델
              * @example true
              */
             shdVerified: boolean;
@@ -860,7 +865,7 @@ export interface components {
             role: components["schemas"]["DocumentRole"];
             scope?: components["schemas"]["Scope"] | (null);
         };
-        /** @description A06 출력 요청. format으로 구분한다. SHD는 그 계통의 SHD 필수 항목이 모두 CONFIRMED여야 하고 아니면 422 SHD_REQUIRED_UNCONFIRMED. 장비 모델은 A17 목록에 있고 종류가 같아야 하며 아니면 422 SHD_MODEL_UNSUPPORTED. 같은 requestId에 같은 입력이면 기존 출력을 돌려준다 */
+        /** @description A06 출력 요청. format으로 구분한다. SHD는 그 계통의 SHD 필수 항목이 모두 CONFIRMED여야 하고 아니면 422 SHD_REQUIRED_UNCONFIRMED. 초안 모델이 있으면 동의 전 422 SHD_DRAFT_CONFIRMATION_REQUIRED. 출력 불가 장비가 있으면 422 SHD_MODEL_UNSUPPORTED. 같은 requestId에 같은 입력이면 기존 출력을 돌려준다 */
         CreateExportRequest: components["schemas"]["ShdExportRequest"] | components["schemas"]["CsvExportRequest"] | components["schemas"]["PdfExportRequest"];
         /** @description A08 LATS 실물 검증 기록(VERIFIER). SHD 출력이 READY여야 한다 */
         CreateLatsCheckRequest: {
@@ -1179,6 +1184,11 @@ export interface components {
             downloadExpiresAt?: string | null;
             /** @example https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE */
             downloadUrl?: string | null;
+            /**
+             * @description 개별 정격값을 확인해야 하는 SHD 초안
+             * @example false
+             */
+            draft: boolean;
             /**
              * @description 실패 코드. 알려진 값: RETRY_EXHAUSTED(시도 소진), WORKER_ERROR(서버 처리 오류. RUNNING이면 다시 돌리는 중이고 3회를 다 쓰면 이 코드로 FAILED), SHD_MODEL_UNSUPPORTED(스냅샷의 장비 모델이 카탈로그에 없거나 종류가 다르거나 계열이 섞임), SHD_INVALID_SNAPSHOT(스냅샷 구조나 값이 SHD 생성 조건에 어긋남), SHD_READBACK_MISMATCH(생성한 SHD 형식 확인이나 역읽기 값이 다름), TARGET_VERSION_MISMATCH(출력 대상 LATS 버전이 워커 지원 버전과 다름), UNSUPPORTED_EXPORT_FORMAT(지원하지 않는 출력 형식). 새 값이 더해질 수 있다
              * @example SHD_READBACK_MISMATCH
@@ -1715,7 +1725,7 @@ export interface components {
              */
             toNodeId?: string | null;
         };
-        /** @description 오류 응답. 화면은 code로 분기한다. 확장 필드는 해당 code일 때만 있다. errors는 VALIDATION_FAILED의 잘못된 필드, items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이나 SHD_MODEL_UNSUPPORTED의 모델을 다시 골라야 하는 장비 항목이다. */
+        /** @description 오류 응답. 화면은 code로 분기한다. 확장 필드는 해당 code일 때만 있다. errors는 VALIDATION_FAILED의 잘못된 필드, items는 SHD_REQUIRED_UNCONFIRMED의 확정하지 않은 SHD 필수 항목이나 SHD_MODEL_UNSUPPORTED의 출력 불가 장비 또는 SHD_DRAFT_CONFIRMATION_REQUIRED의 초안 확인 대상이다. */
         Problem: {
             /**
              * @description UNSUPPORTED_MEDIA_TYPE: 허용 확장자
@@ -1726,7 +1736,7 @@ export interface components {
              */
             allowedExtensions?: string[] | null;
             /**
-             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, DOCUMENT_IN_USE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.
+             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, DOCUMENT_IN_USE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, SHD_DRAFT_CONFIRMATION_REQUIRED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.
              * @example REVIEW_VERSION_CONFLICT
              */
             code: string;
@@ -2020,6 +2030,11 @@ export interface components {
         };
         /** @description LATS용 SHD 출력 */
         ShdExportRequest: {
+            /**
+             * @description 전력과 전류 확인이 필요한 SHD 초안 출력에 동의
+             * @example true
+             */
+            draftAcknowledged?: boolean | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}

@@ -39,6 +39,9 @@ export function ExportsPage() {
   const [tv, setTv] = useState('1.9.14.0');
   const sys = a ? currentSystem(a) : undefined;
   const memoKey = projectId && sys ? `${projectId}:${sys.systemId}` : null;
+  const scope = JSON.stringify([memoKey, a?.analysisId, a?.reviewVersion, tv.trim(), fmt]);
+  const [draft, setDraft] = useState<{ scope: string; items: MissingRequiredItem[] } | null>(null);
+  useEffect(() => setDraft(null), [scope]);
   const [exportId, setExportId] = useState<string | null>(null);
   const [missing422, setMissing422] = useState<MissingRequiredItem[] | null>(null);
   /** 422 SHD_MODEL_UNSUPPORTED: 서버 detail을 제목으로, 다시 골라야 하는 장비 항목 */
@@ -54,8 +57,8 @@ export function ExportsPage() {
   const job = useExportJob(exportId);
   const opened = useExportJob(openedId);
   /** 출력 요청 응답이 늦게 와도 지금 계통인지 가리려는 현재 키 */
-  const memoKeyRef = useRef(memoKey);
-  memoKeyRef.current = memoKey;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   /** 마지막으로 불러온 계통 키. 작업을 처음 불러올 때(null에서 바뀔 때)는 [열기]로 연 출력을 두려고 따로 기억한다 */
   const shownKey = useRef<string | null>(null);
   // 계통을 바꾸면 그 계통의 마지막 출력을 불러오고 앞 계통의 422 안내를 지운다. 예전 저장 형식은 작업 ID만 키로 썼다
@@ -104,6 +107,7 @@ export function ExportsPage() {
               onChange={(ev) => setOpenId(ev.target.value)} onKeyDown={(ev) => { if (ev.key === 'Enter') openExport(); }} />
             <button className="btn b-ghost sm" disabled={!openId.trim()} onClick={openExport}>열기</button>
           </div>
+          {verification?.draft && <Info kind="warn">SHD 초안입니다. 실내기별 전력과 전류를 원본 정격값과 대조하세요.</Info>}
           {verification && <div className="row fs13"><span className="num" style={{ flex: 1 }}>{verification.exportId} · {verification.systemId} · {verification.format} · v{verification.reviewVersion}</span><Badge s={verification.state} />
             {verification.state === 'READY' && verification.downloadUrl && <a className="btn b-ghost sm" style={{ minHeight: 30 }} href={verification.downloadUrl}><Icon name="i-down" />내려받기</a>}
             <button className="btn b-ghost sm" style={{ minHeight: 30 }} disabled={verification.state !== 'READY' || !verification.sha256} onClick={() => { setVerKey((n) => n + 1); setVerOpen(true); }}>결과 등록</button></div>}
@@ -141,7 +145,9 @@ export function ExportsPage() {
   const blockers = shdBlockers(a);
   const running = !!e && ['QUEUED', 'RUNNING'].includes(e.state);
 
-  const gen = async () => {
+  const gen = async (acknowledged = false) => {
+    if (acknowledged && draft?.scope !== scope) return;
+    setDraft(null);
     if (!tv.trim()) return notify('targetVersion이 필요합니다 (400)');
     if (!sys) return notify('출력할 계통이 없습니다.');
     setBusy(true);
@@ -149,9 +155,10 @@ export function ExportsPage() {
     setModel422(null);
     // 응답을 기다리는 동안 계통을 바꿀 수 있어 요청한 때의 키를 기억한다
     const reqKey = memoKey!;
-    const same = () => memoKeyRef.current === reqKey;
+    const same = () => scopeRef.current === scope;
     try {
-      const r = await api.createExport(a.analysisId, { systemKey: sys.systemId, reviewVersion: a.reviewVersion, format: fmt, targetVersion: tv.trim(), requestId: newRequestId() });
+      const r = await api.createExport(a.analysisId, { systemKey: sys.systemId, reviewVersion: a.reviewVersion, format: fmt, targetVersion: tv.trim(),
+        requestId: newRequestId(), ...(acknowledged ? { draftAcknowledged: true } : {}) });
       if (same()) {
         setExportId(r.exportId);
         setOpenedId(null);
@@ -159,9 +166,10 @@ export function ExportsPage() {
       lastExport.set({ ...lastExport.get(), [reqKey]: r.exportId });
       void api.sendEvent({ name: 'export_requested', projectId: projectId!, analysisId: a.analysisId, at: new Date().toISOString(), props: { format: fmt } });
     } catch (err) {
-      // 422는 code로 나눈다: 미확정 필수 항목 · 목록에 없는(종류가 다른) 장비 모델
       if (!same()) return;
-      if (err instanceof ApiError && err.status === 422 && err.code === 'SHD_MODEL_UNSUPPORTED') setModel422({ title: err.message, items: err.details?.missing ?? [] });
+      if (err instanceof ApiError && err.status === 422 && err.code === 'SHD_DRAFT_CONFIRMATION_REQUIRED') {
+        setDraft({ scope, items: err.details?.missing ?? [] });
+      } else if (err instanceof ApiError && err.status === 422 && err.code === 'SHD_MODEL_UNSUPPORTED') setModel422({ title: err.message, items: err.details?.missing ?? [] });
       else if (err instanceof ApiError && err.status === 422 && err.details?.missing) setMissing422(err.details.missing);
       else notify((err as Error).message);
     } finally {
@@ -226,7 +234,23 @@ export function ExportsPage() {
               <button className="btn b-sec sm" style={{ marginTop: 10 }} onClick={() => go('values', projectId)}>SHD 값 확인으로</button>
             </div>
           )}
-          <button className="btn b-pri" onClick={gen} disabled={busy || running}>{busy ? <BusyLabel>출력 요청 중</BusyLabel> : running ? <BusyLabel>출력 생성 중</BusyLabel> : '출력 생성 (A06)'}</button>
+          <Modal open={draft?.scope === scope} onClose={() => setDraft(null)} label="SHD 초안 출력 확인">
+            <h2>SHD 초안 출력 확인</h2>
+            <p>{sys?.systemId} 계통에 가져오기만 확인한 장비가 있습니다. LATS에서 다시 내보내면 실내기별 전력과 전류가 0으로 바뀔 수 있습니다.</p>
+            <ul style={{ maxHeight: '25vh', overflow: 'auto' }}>
+              {draft?.items.map(item => {
+                const v = a.valueItems?.find(v => v.itemId === item.itemId);
+                const unit = v?.adopted ?? v?.original;
+                return <li key={item.itemId}>{label(item)} {unit?.valueType === 'EQUIPMENT' && unit.model}</li>;
+              })}
+            </ul>
+            <p>설계에 사용하기 전에 장비별 정격값을 원본과 대조하고 LATS 시스템 검사 결과를 확인하세요.</p>
+            <div className="row" style={{ flexWrap: 'wrap' }}>
+              <button type="button" className="btn b-sec" onClick={() => setDraft(null)}>취소</button>
+              <button type="button" className="btn b-pri" disabled={busy} onClick={() => gen(true)}>동의하고 초안 출력</button>
+            </div>
+          </Modal>
+          <button className="btn b-pri" onClick={() => gen()} disabled={busy || running}>{busy ? <BusyLabel>출력 요청 중</BusyLabel> : running ? <BusyLabel>출력 생성 중</BusyLabel> : '출력 생성 (A06)'}</button>
         </div>
         <div className="stack14">
           <div className="card pad20">
@@ -234,6 +258,7 @@ export function ExportsPage() {
             {exportId && !e && job.isLoading && <Loading label="출력 상태 불러오는 중" />}
             {e ? (
               <>
+                {e.draft && <Info kind="warn"><b>SHD 초안</b> 파일입니다. 실내기별 전력과 전류를 원본과 대조하세요.</Info>}
                 {running && <div style={{ marginBottom: 12 }}><Loading label={e.state === 'QUEUED' ? '대기열에서 순서 기다리는 중' : `${e.format} 파일 만드는 중`} hint="완료되면 내려받기 버튼이 나타납니다" /></div>}
                 <dl className="kv">
                   <dt>exportId</dt><dd>{e.exportId}</dd>

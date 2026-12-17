@@ -18,5 +18,6 @@ public record CatalogModel(
         @Schema(example = "0.5") @Nullable Double minRatio,
         @Schema(example = "1.3") @Nullable Double maxRatio,
         @Schema(description = "LATS 제품 시리즈. 실외기만 있고 실내기는 시리즈가 없어 null이다", example = "SUPER 5") @Nullable String series,
-        @Schema(description = "LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 이 모델이 든 SHD 출력은 SHD_MODEL_UNSUPPORTED로 막힌다", example = "true") boolean shdVerified) {
+        @Schema(description = "사용자 동의 후 SHD 초안으로 출력할 수 있는 모델", example = "true") @Nullable Boolean shdDraft,
+        @Schema(description = "추가 동의 없이 SHD로 출력할 수 있는 검증 완료 모델", example = "true") boolean shdVerified) {
 }

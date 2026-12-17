@@ -30,7 +30,7 @@ import java.util.stream.Stream;
 class ExportRepository {
 
     record Row(UUID id, UUID analysisId, ExportFormat format, ExportState state, String systemKey, int reviewVersion,
-               String targetVersion, String objectKey, String sha256, String errorCode, Instant createdAt) {
+               String targetVersion, boolean draft, String objectKey, String sha256, String errorCode, Instant createdAt) {
     }
 
     private final JdbcClient jdbc;
@@ -81,10 +81,19 @@ class ExportRepository {
         // 실외기부터 이어지지 않은 계통(root 없음)은 A05가 확정을 막는다. 이미 확정되어 있어도 SHD로 만들 수 없어 다시 본다
         boolean traced = system.graph().path("root").isObject();
         block(ErrorCode.SHD_REQUIRED_UNCONFIRMED, items.stream().filter(i -> i.shdRequired() && !(traced && i.confirmed())));
-        block(ErrorCode.SHD_MODEL_UNSUPPORTED, items.stream().filter(i -> i.confirmed() && !supported(i.adopted())));
+        List<Item> unverified = items.stream().filter(i -> i.confirmed() && !supported(i.adopted())).toList();
+        block(ErrorCode.SHD_MODEL_UNSUPPORTED, unverified.stream().filter(i -> !catalog.draft(
+                i.adopted().path("model").asString(""), ElementKind.valueOf(i.adopted().path("elementKind").asString()))));
+        if (!Boolean.TRUE.equals(request.draftAcknowledged())) {
+            block(ErrorCode.SHD_DRAFT_CONFIRMATION_REQUIRED, unverified.stream());
+        }
 
         Map<String, JsonNode> confirmed = items.stream().filter(Item::confirmed)
                 .collect(Collectors.toMap(i -> i.problem().targetKey().substring(request.systemKey().length() + 1), Item::adopted));
+        var snapshot = ShdSnapshot.of(system.graph(), confirmed);
+        if (!unverified.isEmpty()) {
+            snapshot.put("draftAcknowledged", true);
+        }
         // 같은 requestId의 동시 요청은 UNIQUE 충돌이라 넣지 않고 먼저 들어간 출력을 찾는다
         jdbc.sql("""
                 INSERT INTO export_run (id, analysis_id, system_graph_id, review_version, request_id, request_hash,
@@ -92,7 +101,7 @@ class ExportRepository {
                 VALUES (?, ?, ?, ?, ?, ?, 'SHD', 'QUEUED', ?::jsonb, ?)
                 ON CONFLICT (analysis_id, request_id) DO NOTHING""")
                 .params(UUID.randomUUID(), analysisId, system.id(), now.reviewVersion(), request.requestId(), requestHash,
-                        json.writeValueAsString(ShdSnapshot.of(system.graph(), confirmed)), request.targetVersion())
+                        json.writeValueAsString(snapshot), request.targetVersion())
                 .update();
         return findByRequest(analysisId, request.requestId(), requestHash).orElseThrow();
     }
@@ -159,6 +168,7 @@ class ExportRepository {
     Optional<Row> find(UUID id) {
         return jdbc.sql("""
                 SELECT e.id, e.analysis_id, e.format, e.state, g.system_key, e.review_version, e.target_version,
+                       e.snapshot_json -> 'draftAcknowledged' = 'true'::jsonb AS draft,
                        e.object_key, e.checksum_sha256, e.error_code, e.created_at
                 FROM export_run e JOIN system_graph g ON g.id = e.system_graph_id
                 WHERE e.id = ?""")
@@ -166,7 +176,7 @@ class ExportRepository {
                 .query((rs, n) -> new Row(rs.getObject("id", UUID.class), rs.getObject("analysis_id", UUID.class),
                         ExportFormat.valueOf(rs.getString("format")), ExportState.valueOf(rs.getString("state")),
                         rs.getString("system_key"), rs.getInt("review_version"), rs.getString("target_version"),
-                        rs.getString("object_key"), rs.getString("checksum_sha256"), rs.getString("error_code"),
+                        rs.getBoolean("draft"), rs.getString("object_key"), rs.getString("checksum_sha256"), rs.getString("error_code"),
                         rs.getTimestamp("created_at").toInstant()))
                 .optional();
     }

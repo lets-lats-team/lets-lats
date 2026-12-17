@@ -186,7 +186,7 @@ export const worker = setupWorker(
     const exportId = body.requestId;
     if (!exports.has(exportId)) exports.set(exportId, {
       exportId, analysisId, format: body.format, reviewVersion: body.reviewVersion, systemKey,
-      targetVersion: body.targetVersion, state: 'QUEUED', createdAt: new Date().toISOString(), latsChecks: [],
+      targetVersion: body.targetVersion, draft: false, state: 'QUEUED', createdAt: new Date().toISOString(), latsChecks: [],
     });
     return HttpResponse.json<S['ExportAccepted']>({ exportId, state: 'QUEUED' }, { status: 202 });
   }),

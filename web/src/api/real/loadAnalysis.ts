@@ -29,5 +29,6 @@ export async function loadAnalysis(get: (path: string) => Promise<View>, analysi
 
 /** A06 본문. 계약은 systemKey로 받고, 시연에서는 SHD만 보낸다 */
 export const shdExportBody = (b: CreateExportBody): components['schemas']['ShdExportRequest'] => ({
+  ...(b.draftAcknowledged === true ? { draftAcknowledged: true } : {}),
   format: 'SHD', requestId: b.requestId, reviewVersion: b.reviewVersion, systemKey: b.systemKey, targetVersion: b.targetVersion,
 });

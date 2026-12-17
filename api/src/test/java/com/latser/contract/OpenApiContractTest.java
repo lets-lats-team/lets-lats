@@ -160,7 +160,7 @@ class OpenApiContractTest {
                         "NOT_FOUND", "REVIEW_VERSION_CONFLICT", "ANALYSIS_NOT_READY", body, csrf)),
                 Map.entry("POST /api/analyses/{analysisId}/exports", Set.of("VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN",
                         "NOT_FOUND", "IDEMPOTENCY_CONFLICT", "REVIEW_VERSION_CONFLICT", "ANALYSIS_NOT_READY",
-                        "SHD_REQUIRED_UNCONFIRMED", "SHD_MODEL_UNSUPPORTED", body, csrf)),
+                        "SHD_REQUIRED_UNCONFIRMED", "SHD_MODEL_UNSUPPORTED", "SHD_DRAFT_CONFIRMATION_REQUIRED", body, csrf)),
                 Map.entry("GET /api/catalog/models", Set.of("UNAUTHENTICATED")),
                 Map.entry("GET /api/exports/{exportId}", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
                 Map.entry("GET /api/exports/{exportId}/comparison", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
@@ -178,6 +178,7 @@ class OpenApiContractTest {
                 "UNSUPPORTED_MEDIA_TYPE", Set.of("allowedExtensions"),
                 "TARGET_VERSION_MISMATCH", Set.of("expectedVersion"),
                 "SHD_REQUIRED_UNCONFIRMED", Set.of("items"),
+                "SHD_DRAFT_CONFIRMATION_REQUIRED", Set.of("items"),
                 "SHD_MODEL_UNSUPPORTED", Set.of("items"));
         Set<String> base = Set.of("type", "title", "status", "detail", "instance", "code");
         // 계획 6장의 상태 코드. ErrorCode에서 읽지 않고 따로 적어 두어야 상태가 바뀐 것을 잡는다
@@ -189,6 +190,7 @@ class OpenApiContractTest {
                 Map.entry("ANALYSIS_NOT_READY", "409"), Map.entry("EXPORT_NOT_CHECKABLE", "409"),
                 Map.entry("UNSUPPORTED_MEDIA_TYPE", "415"), Map.entry("UNSUPPORTED_CONTENT_TYPE", "415"),
                 Map.entry("SHD_REQUIRED_UNCONFIRMED", "422"), Map.entry("SHD_MODEL_UNSUPPORTED", "422"),
+                Map.entry("SHD_DRAFT_CONFIRMATION_REQUIRED", "422"),
                 Map.entry("LOGIN_FAILED", "401"), Map.entry("SIGNUP_CODE_INVALID", "403"),
                 Map.entry("CSRF_TOKEN_INVALID", "403"), Map.entry("LOGIN_ID_TAKEN", "409"),
                 Map.entry("PROJECT_BUSY", "409"), Map.entry("DOCUMENT_IN_USE", "409"), Map.entry("STORAGE_DELETE_FAILED", "503"));
@@ -324,7 +326,7 @@ class OpenApiContractTest {
                 Set.of("heatingKw", "powerSupply", "refrigerant", "documentModel", "documentNotes", "modelConflict"));
         assertShape("ModelCandidate", Set.of("model", "reason"), Set.of("name", "coolingKw", "aiType", "aiAgreed"));
         assertShape("ExportView",
-                Set.of("exportId", "analysisId", "format", "state", "systemKey", "reviewVersion", "createdAt", "latsChecks"),
+                Set.of("exportId", "analysisId", "format", "state", "systemKey", "reviewVersion", "createdAt", "latsChecks", "draft"),
                 Set.of("targetVersion", "fileName", "sha256", "downloadUrl", "downloadExpiresAt", "errorCode"));
         assertShape("ProjectDetail",
                 Set.of("projectId", "name", "aiEnabled", "createdAt", "documents", "analyses"),

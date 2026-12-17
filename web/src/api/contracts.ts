@@ -166,7 +166,7 @@ export interface CatalogModel {
   maxRatio?: number | null;
   /** 실외기 시리즈 이름(예: SUPER 5). 실내기는 null */
   series?: string | null;
-  /** LATS에서 SHD를 열어 확인한 모델인지. 거짓이면 SHD 출력이 SHD_MODEL_UNSUPPORTED로 막힌다 */
+  shdDraft?: boolean | null;
   shdVerified: boolean;
 }
 /** 실외기 시리즈를 보일 순서. 여기 없는 시리즈는 뒤에 이름 순으로 붙인다 */
@@ -406,7 +406,7 @@ export interface ReviewPatchBody { reviewVersion: number; items: ReviewAction[];
 export interface ReviewSaved { reviewVersion: number }
 
 /** A06. 계약은 systemKey(화면의 SystemSummary.systemId와 같은 값)와 SHD만 받는다 */
-export interface CreateExportBody { systemKey: string; reviewVersion: number; format: ExportFormat; targetVersion: string; requestId: string } // A06
+export interface CreateExportBody { draftAcknowledged?: boolean; systemKey: string; reviewVersion: number; format: ExportFormat; targetVersion: string; requestId: string } // A06
 
 /** A08 단계 결과. 하지 않은 단계는 SKIPPED */
 export type CheckStepResult = 'PASS' | 'FAIL' | 'SKIPPED';
@@ -426,6 +426,7 @@ export interface LatsCheckRecord {
 }
 
 export interface ExportJob {
+  draft?: boolean;
   exportId: string;
   analysisId: string;
   systemId: string;

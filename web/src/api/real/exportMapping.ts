@@ -15,6 +15,7 @@ export function fromExportView(v: ExportView): ExportJob {
   const last = v.latsChecks?.[0];
   return {
     exportId: v.exportId,
+    draft: v.draft ?? false,
     analysisId: v.analysisId,
     systemId: v.systemKey,
     format: v.format,

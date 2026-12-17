@@ -94,6 +94,7 @@ class CatalogTest {
                 .andExpect(jsonPath("$[?(@.model == 'RNW072PA2S')].shdVerified", contains(true)))
                 .andExpect(jsonPath("$[?(@.model == 'RPUW081X9H')].shdVerified", contains(false)))
                 .andExpect(jsonPath("$[?(@.model == 'RPUW081X9H')].series", contains("SUPER 5")))
+                .andExpect(jsonPath("$[?(@.model == 'RNW1101A2S')].shdDraft", contains(true)))
                 .andExpect(jsonPath("$[?(@.model == 'RNW0401A2S')].shdVerified", contains(false)))
                 .andExpect(jsonPath("$[?(@.model == 'RPUW181X9H')].shdVerified", contains(false)))
                 .andExpect(jsonPath("$[?(@.model == 'RNW020PC2S')].shdVerified", contains(true)))
