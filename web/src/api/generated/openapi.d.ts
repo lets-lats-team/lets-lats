@@ -1930,6 +1930,8 @@ export interface components {
              */
             indoorUnitCount: number;
             pipes: components["schemas"]["TopologyPipe"][];
+            /** @description 같은 후보 번호의 접속을 모두 확인한 뒤 함께 적용한다. 좌표 단위는 mm다 */
+            suggestions: components["schemas"]["TopologyLinkHint"][];
             /** @example OAC-5-1 */
             systemKey: string;
             terminals: components["schemas"]["TopologyTerminal"][];
@@ -1948,9 +1950,14 @@ export interface components {
         /** @description 열린 끝과 열린 끝 또는 실외기를 잇는 지정 */
         TopologyLinkHint: {
             /**
+             * @description 도면에서 다시 확인할 같은 층 연결 후보 묶음. 직접 지정하면 생략한다
+             * @example GAP-1234567890abcdef
+             */
+            candidate?: string | null;
+            /**
              * Format: int32
              * @description 층 차이. 층(to) - 층(from)
-             * @example 2
+             * @example 0
              */
             floors: number;
             /**

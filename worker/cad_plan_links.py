@@ -4,6 +4,7 @@ import math
 import re
 
 from . import cad_geometry as geo
+from . import cad_connections
 from .cad_sheets import contains
 
 
@@ -89,11 +90,11 @@ def common_edge(g, v):
     return hits[0] if len(hits) == 1 else None
 
 
-def assemble(g, root):
+def assemble(g, root, opened=()):
     """각 접속부에서 따라간 두 배관이 Y자 가지 쪽에 닿으면 공통 쪽으로 계속한다."""
-    if len(g.adj[root]) < 2:
+    if len(g.adj[root])+len(opened) < 2:
         return False
-    pending = [(root, e) for e in g.adj[root]]
+    pending = [(v, e) for v in (root, *opened) for e in g.adj[v]]
     waiting, seen, contacts, feeds = set(), set(), [], []
     while len(pending) > 1 or waiting:
         if not pending:
@@ -104,8 +105,8 @@ def assemble(g, root):
         if kind != "pipe" or g.r.pipes[i].bad or v == root or v in seen:
             return False
         feeds.append(i)
-        if start == root:
-            p = g.r.pipes[i].points[0 if a == root else -1][:2]
+        if start == root or start in opened:
+            p = g.r.pipes[i].points[0 if a == start else -1][:2]
             if any(math.dist(p, q) <= g.port_tol for q in contacts):
                 return False
             contacts.append(p)
@@ -126,8 +127,18 @@ def assemble(g, root):
         seen.add(v)
         pending.append((v, out))
     last, outlet = pending[0]
-    if g.other(outlet, last) in seen or g.other(outlet, last) == root or g.edges[outlet][2][0] != "pipe":
+    if g.other(outlet, last) in seen or g.other(outlet, last) in (root, *opened) or g.edges[outlet][2][0] != "pipe":
         return False
+    if opened:
+        gaps = cad_connections.contacts(g, root, opened)
+        if gaps is None:
+            return False
+        if gaps:
+            if not cad_connections.confirm(g, root, "CONTACT", gaps):
+                return False
+            g.unmeasured.add(outlet)
+        for v in opened:
+            g.adj[v].clear()
     a, b, what = g.edges[outlet]
     g.module_feeds[what[1]] = (g.r.nodes[last[1]].handle, tuple(feeds))
     g.module_ports[root] = [g.at[v] for v in sorted(seen) if g.kind[v] == "BRANCH"]
@@ -212,8 +223,9 @@ def connect(g):
                 or not g.r.nodes[root[1]].clues <= {"OUTDOOR"}):
             continue
         rest = verts - {source, root}
-        if len(g.adj[root]) > 1:
-            if any(g.kind[v] not in ("JOIN", "BRANCH") for v in rest) or not assemble(g, root):
+        opened = {v for v in rest if g.kind[v] == "OPEN" and len(g.adj[v]) == 1}
+        if len(g.adj[root]) > 1 or opened:
+            if any(g.kind[v] not in ("JOIN", "BRANCH") for v in rest-opened) or not assemble(g, root, sorted(opened)):
                 continue
         elif len(edges) != len(verts)-1 or any(g.kind[v] not in ("JOIN", "BRANCH", "INDOOR") for v in rest):
             continue

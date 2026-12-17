@@ -10,7 +10,7 @@ import { qk, useTopology } from '../../hooks/queries';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { go } from '../../lib/router';
 import { reanalysisBody } from '../../lib/reanalysis';
-import { holdLabel, linkSummary } from '../../lib/topology';
+import { connectionGroups, groupSelected, holdLabel, linkSummary } from '../../lib/topology';
 import { useUi } from '../../store/uiStore';
 import { ptKey, TopologyViewer, type PickRef } from './TopologyViewer';
 import { confirmedCount } from '../../lib/names';
@@ -99,6 +99,8 @@ export function PipeLinkPage() {
   }
 
   const frags = t.fragments;
+  const groups = connectionGroups(t);
+  const cancelGroup = (key: string) => setHints({ ...hints, links: hints.links.filter((l) => l.candidate !== key) });
   const list = frags.map((fr, f) => ({ fr, f }));
   const open = list.filter(({ fr }) => fr.holdReason !== null && fr.indoorUnitCount > 0).sort((x, y) => y.fr.indoorUnitCount - x.fr.indoorUnitCount);
   const zero = list.filter(({ fr }) => fr.holdReason !== null && fr.indoorUnitCount === 0);
@@ -218,12 +220,40 @@ export function PipeLinkPage() {
 
       <div className="mtabs lk-tabs">
         {(['list', 'draw', 'hints'] as const).map((m) => (
-          <button key={m} className="chip" aria-pressed={mtab === m} onClick={() => setMtab(m)}>{{ list: `못 이은 배관 ${open.length}`, draw: '도면', hints: `지정 ${total}` }[m]}</button>
+          <button key={m} className="chip" aria-pressed={mtab === m} onClick={() => setMtab(m)}>{{ list: groups.size ? `연결 후보 ${groups.size}` : `못 이은 배관 ${open.length}`, draw: '도면', hints: `지정 ${total}` }[m]}</button>
         ))}
       </div>
 
       <div className="lk" data-m={mtab}>
         <aside className="lk-list card" aria-label="못 이은 배관 묶음">
+          {groups.size > 0 && <>
+            <b className="lk-h">연결 후보 {groups.size}묶음</b>
+            <span className="mut12">위치를 확인한 뒤 선택해 주세요. 빈 구간의 길이는 적용 후 직접 확인해야 합니다.</span>
+            {Array.from(groups, ([key, { f, links }]) => {
+              const selected = groupSelected(links, hints.links);
+              const stale = !selected && hints.links.some((l) => l.candidate === key);
+              const blocked = links.some((l) => used.has(ptKey(...l.from)) || used.has(ptKey(...l.to)));
+              return <div key={key}>
+                <button type="button" className={`lk-item ${selected ? 'on' : ''}`} onClick={() => focusOn(f)}>
+                  <b>{frags[f].systemKey} {key.startsWith('CONTACT-') ? '실외기 접속' : '배관 공백'} 보기</b>
+                  {links.map(({ from, to }) => <span className="mut12" key={ptKey(...from)}>
+                    {Math.hypot(to[0]-from[0], to[1]-from[1]).toFixed(3)} mm
+                    <br />({from.map(Math.round).join(', ')}) → ({to.map(Math.round).join(', ')})
+                  </span>)}
+                </button>
+                {stale && <p className="mut12">이전 지정이 현재 후보와 다릅니다. 지우고 다시 선택해 주세요.</p>}
+                <button type="button" className="btn b-sec sm" disabled={!selected && !stale && (blocked || hints.links.length + links.length > 500)}
+                  onClick={() => {
+                    if (selected || stale) cancelGroup(key);
+                    else setHints({ ...hints, links: [...hints.links, ...links] });
+                    setPick(null);
+                    setUnitPicks([]);
+                  }}>
+                  {stale ? '이전 지정 지우기' : selected ? '선택 취소' : links.length > 1 ? `접속 ${links.length}곳 함께 선택` : '연결 선택'}
+                </button>
+              </div>;
+            })}
+          </>}
           <b className="lk-h">이어야 할 묶음 <span className="num">{open.length}</span>개 <span className="mut12">실내기 많은 순</span></b>
           <ul>
             {open.map(({ fr, f }) => <FragmentItem key={f} fr={fr} on={focus?.f === f} used={used} onClick={() => focusOn(f)} />)}
@@ -267,8 +297,11 @@ export function PipeLinkPage() {
           <ul>
             {hints.links.map((l, i) => (
               <li key={'l' + i}>
-                <span><b>{nameOf(l.from, 'end')}</b> → {isOutdoorAt(l.to) ? nameOf(l.to, 'outdoor') : nameOf(l.to, 'end')}<small className="mut12">{floorsText(l.floors, isOutdoorAt(l.to))}</small></span>
-                <button type="button" className="btn b-ghost sm" aria-label={`잇기 ${i + 1} 지우기`} onClick={() => setHints({ ...hints, links: hints.links.filter((_, j) => j !== i) })}><Icon name="i-x" /></button>
+                {l.candidate ? <span><b>{l.candidate.startsWith('CONTACT-') ? '실외기 접속' : '배관 공백'}</b>
+                  <small>({l.from.map(Math.round).join(', ')}) → ({l.to.map(Math.round).join(', ')})</small>
+                  <small>지우면 같은 묶음의 선택도 취소됩니다.</small></span>
+                  : <span><b>{nameOf(l.from, 'end')}</b> → {isOutdoorAt(l.to) ? nameOf(l.to, 'outdoor') : nameOf(l.to, 'end')}<small className="mut12">{floorsText(l.floors, isOutdoorAt(l.to))}</small></span>}
+                <button type="button" className="btn b-ghost sm" aria-label={`잇기 ${i + 1} 지우기`} onClick={() => l.candidate ? cancelGroup(l.candidate) : setHints({ ...hints, links: hints.links.filter((_, j) => j !== i) })}><Icon name="i-x" /></button>
               </li>
             ))}
             {hints.units.map((u, i) => (

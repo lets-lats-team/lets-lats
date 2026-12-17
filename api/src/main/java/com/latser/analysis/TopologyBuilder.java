@@ -92,7 +92,17 @@ final class TopologyBuilder {
             }
 
             int indoorCount = (int) units.stream().filter(u -> "INDOOR".equals(u.kind())).count();
-            fragments.add(new TopologyView.Fragment(entry.systemKey(), holdReason, indoorCount, pipes, terminals, units));
+            List<TopologyHints.LinkHint> suggestions = new ArrayList<>();
+            // 후보 좌표는 워커에서 수동 지정과 같은 mm 단위로 저장한다.
+            for (JsonNode row : graph.path("suggestions")) {
+                List<Double> from = point(row.path("from"));
+                List<Double> to = point(row.path("to"));
+                String key = row.path("candidate").asString("");
+                if (!from.isEmpty() && !to.isEmpty() && key.matches("(CONTACT|GAP)-[0-9a-f]{16}")) {
+                    suggestions.add(new TopologyHints.LinkHint(from, to, 0, key));
+                }
+            }
+            fragments.add(new TopologyView.Fragment(entry.systemKey(), holdReason, indoorCount, pipes, terminals, units, suggestions));
         }
 
         Preview.Bounds bounds = Double.isFinite(minX)
@@ -107,6 +117,15 @@ final class TopologyBuilder {
             return Double.NaN;
         }
         return BigDecimal.valueOf(value).multiply(BigDecimal.valueOf(mmPerUnit)).doubleValue();
+    }
+
+    private static List<Double> point(JsonNode p) {
+        if (!p.isArray() || p.size() != 2 || !p.path(0).isNumber() || !p.path(1).isNumber()) {
+            return List.of();
+        }
+        double x = p.path(0).asDouble();
+        double y = p.path(1).asDouble();
+        return Double.isFinite(x) && Double.isFinite(y) ? List.of(x, y) : List.of();
     }
 
     record GraphEntry(String systemKey, JsonNode graph) {

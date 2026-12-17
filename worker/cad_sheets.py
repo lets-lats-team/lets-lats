@@ -109,6 +109,8 @@ def hint_points(hints, mm_per_unit):
     for unit in hints.get("units", []):
         yield unit["x"]/mm_per_unit, unit["y"]/mm_per_unit
     for link in hints.get("links", []):
+        if link.get("candidate") is not None:
+            continue
         for x, y in (link["from"], link["to"]):
             yield x/mm_per_unit, y/mm_per_unit
 

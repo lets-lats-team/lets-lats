@@ -11,6 +11,7 @@ from ezdxf import bbox
 from ezdxf.math import Matrix44, Vec3
 
 from . import cad_geometry as geo
+from . import cad_connections
 from . import cad_plan_links
 from . import cad_sheets
 from . import cad_terminals
@@ -576,6 +577,9 @@ class _Graph:
         self.at: dict = {}
         self.edges: list = []            # (u, v, ("pipe", i) | ("riser", 층 수))
         self.directed_risers: set[int] = set()   # 수동 배관 잇기 간선 인덱스(u -> v가 +delta)
+        self.suggestions = {}
+        self.confirmations = []
+        self.unmeasured = set()
         self.adj: dict = defaultdict(list)
         tol, self.tie = PORT_MM / scale_mm, TIE_MM / scale_mm
         self.port_tol = tol
@@ -1270,7 +1274,9 @@ def _geometry(g, verts, edges):
             else:
                 continue
             ends.append({"x": x, "y": y, "handle": p.handle, "kind": kind})
-    return {"pipes": [{"handle": h, "layer": p.layer, "points": [list(v) for v in geo.samples(p.points)]}
+    suggestions = [row for v in sorted(verts) for row in g.suggestions.get(v, ())]
+    return {**({"suggestions": suggestions} if suggestions else {}),
+            "pipes": [{"handle": h, "layer": p.layer, "points": [list(v) for v in geo.samples(p.points)]}
                       for p in pipes for h in [p.handle, *p.duplicates]],
             "terminals": ends, "candidates": candidates}
 
@@ -1327,10 +1333,15 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
             n.clues |= schedule[model.casefold()]
             if ("n", i) in g.kind:
                 g.kind["n", i] = n.kind
+    links = hints.get("links") or []
+    g.confirmations = [row for row in links if row.get("candidate") is not None]
     if frames:
         cad_plan_links.connect(g)
     g.outdoor_assemblies(PORT_MM / mm_per_unit)
-    unmatched_links = _link_hints(g, hints.get("links"), radius, mm_per_unit)
+    unmatched_links = _link_hints(g, [row for row in links if row.get("candidate") is None], radius, mm_per_unit)
+    if frames:
+        cad_connections.gaps(g)
+    unmatched_links += len(g.confirmations)
     _join_owned_fragments(g)
     _attach_tags(reader, scale, labels, g)
     systems, orphan, used = [], [], set()
@@ -1376,7 +1387,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False) -> dict:
             linked = by_owner.get(next(iter(affiliation)), [])
             if len(linked) == 1 and linked[0]["reason"]:
                 for k, values in _geometry(g, verts, edges).items():
-                    linked[0]["graph"][k].extend(values)
+                    linked[0]["graph"].setdefault(k, []).extend(values)
                 outdoor_layers.update(layers)          # 같은 계통으로 합쳐진 성분은 실외기 쪽이다
                 for name in layers:
                     layer_indoors[name]["outdoor"] += indoors
@@ -1748,6 +1759,8 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
         if reader.frames:
             for feed, k in zip(measurements, feeds):
                 feed["points"] = [list(v) for v in geo.samples(reader.pipes[k].points)]
+    if any(e in getattr(g, "unmeasured", ()) for e in path):
+        segment.update(lengthM=None, lengthKind="FIELD_INPUT", connectionGap=True)
     return segment
 
 
@@ -1934,6 +1947,8 @@ def _finish_items(s: dict, insunits: str) -> None:
                      else "NEEDS_FLOOR_HEIGHT")
         # 단위를 모르면 계산한 길이를 믿을 수 없다. 고저차는 층고로 계산해 도면 단위와 상관없다
         length_hold = missing_h if seg["lengthM"] is None else None if unit else "NEEDS_UNIT"
+        if seg.get("connectionGap"):
+            length_hold = "CAD_UNREADABLE"
         at = None
         if seg["pipes"] and seg["points"]:
             (x, y), handle = seg["points"][0], seg["pipes"][0]
