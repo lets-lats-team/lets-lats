@@ -104,11 +104,14 @@ test.describe('산출물 대조', () => {
     first.m_fRatedPower = 0;
     const select = () => pick.setInputFiles({ name: 'check.shdx', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(tree)) });
     await expect(pick).toBeAttached({ timeout: 12000 });
+    const notice = page.getByText(/SHD 초안에는 장비 부속품과 수량이 포함되지 않습니다/);
+    await expect(notice).toBeVisible({ timeout: 4000 });
     await select();
     await expect(page.getByText('1번 IDU 전력 0', { exact: true })).toBeVisible({ timeout: 4000 });
     await expect(page.getByText('check.shdx', { exact: true })).toBeVisible();
     await expect(page.getByText('PBL-3501H2', { exact: false })).toBeVisible();
     await expect(page.getByText('SHD 파일 열기미실행')).toBeVisible();
+    await expect(page.getByText(/부속품 수량은 LATS 실물 검증 대상에서 제외됩니다/)).toBeVisible();
     await page.getByRole('button', { name: '전체 항목 보기' }).click();
     await expect(page.getByText('미확인', { exact: true }).first()).toBeVisible();
     await page.locator('.shdx-list').screenshot({ path: test.info().outputPath('comparison.png'), scale: 'css' });
