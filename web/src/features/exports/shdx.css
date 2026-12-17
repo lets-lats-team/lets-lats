@@ -14,3 +14,11 @@
 .shdx-values strong { color: var(--charcoal); font-size: 14px; }
 .shdx-diff { font-weight: 700; color: var(--warn); }
 .shdx-values small { font-size: inherit; }
+.shdx-checks { margin: 16px 0; }
+.shdx-checks dl { max-height: 420px; overflow: auto; }
+.shdx-checks dl > div { display: grid; grid-template-columns: 32% 1fr; gap: 8px; border-top: 1px solid var(--line); padding: 8px 0; }
+.shdx-checks dd { margin: 0; min-width: 0; }
+.shdx-checks small { display: block; font-size: 13px; }
+@media (max-width: 520px) {
+  .shdx-checks dl > div { grid-template-columns: 1fr; gap: 2px; }
+}

@@ -1,4 +1,6 @@
 import type { components } from '../api/generated/openapi';
+import { systemChecks, type Section } from './shdxChecks';
+import { diameter } from './shdxValues';
 
 export type Comparison = components['schemas']['ExportComparison'];
 type Obj = Record<string, unknown>;
@@ -69,11 +71,6 @@ function children(unit: Obj, count: number): Obj[] {
   });
 }
 
-function diameter(value: unknown): number | null {
-  if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) value = Number(value);
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
-}
-
 export function compareShdx(text: string, ref: Comparison) {
   const data = read(text);
   requireMatch(ref.targetVersion === '1.9.14.0' && obj(data.ProjectInfo).sVer === ref.targetVersion,
@@ -87,6 +84,7 @@ export function compareShdx(text: string, ref: Comparison) {
   const outdoor = obj(system.UnitObject);
   requireMatch(outdoor.m_dUnitType === 0 && outdoor.m_strUnitModelName === ref.outdoorModel);
   const rows: ComparisonRow[] = [];
+  const sections = new Map<string, Section>();
   const warnings: string[] = [];
   requireMatch(ref.segments.length <= 2048, tooMany);
   const segments = new Map(ref.segments.map(s => [s.path, s]));
@@ -117,15 +115,18 @@ export function compareShdx(text: string, ref: Comparison) {
       rows.push({ segment, label: '분지관', source: s.branchSource, drawing: s.branchModel ?? null, confirmed: null,
         checked: typeof model === 'string' && model.trim() && model.length <= 80 ? model.trim() : null });
     }
+    const liquid = diameter(unit.m_strLiquidDiameter), gas = diameter(unit.m_strGasDiameter);
+    sections.set(path, { unit, pipe, segment, length, liquid, gas });
     rows.push(
       { segment, label: '액관', source: s.liquidSource, drawing: diameter(s.drawingLiquidMm),
-        confirmed: diameter(s.confirmedLiquidMm), checked: diameter(unit.m_strLiquidDiameter) },
+        confirmed: diameter(s.confirmedLiquidMm), checked: liquid },
       { segment, label: '가스관', source: s.gasSource, drawing: diameter(s.drawingGasMm),
-        confirmed: diameter(s.confirmedGasMm), checked: diameter(unit.m_strGasDiameter) },
+        confirmed: diameter(s.confirmedGasMm), checked: gas },
     );
     if (!indoor) children(unit, 2).forEach((child, index) => visit(child, path + index));
   }
   visit(children(outdoor, 1)[0], '0');
   requireMatch(segments.size === 0);
-  return { rows, warnings };
+  const checks = systemChecks(ref.targetVersion, outdoor, sections, warnings);
+  return { rows, warnings, checks };
 }
