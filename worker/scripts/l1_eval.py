@@ -79,7 +79,10 @@ def run_once(module, args, answers, layers, routing, provider, verifier=None) ->
     budget = routing.budget()
     ctx = WorkerContext(uuid.uuid4(), layers, routing.limits("L1"))
     doc = DocumentRef(id=uuid.uuid4(), role="DRAWING", file_name=args.drawing.name, extension="dxf")
-    s = score(answers, run_role(module, ctx, doc, provider, budget, verifier), budget.log, provider.name, diagram_copies(layers))
+    module, tasks = module.for_layers(ctx, doc)
+    results = run_role(module, ctx, doc, provider, budget, verifier, tasks=tasks)
+    s = score(answers, results, budget.log, provider.name, diagram_copies(layers))
+    s["prompt"] = module.prompt_version
     s["usd"] = budget.usd
     s["maxLatencyMs"] = max((x[1] for x in budget.log), default=0)
     s["meanLatencyMs"] = round(s["latencyMs"] / s["calls"]) if s["calls"] else 0
@@ -140,7 +143,7 @@ def main(argv=None, provider=None) -> dict:
     elif args.provider == "haiku" and role.get("effort"):
         ap.error("Haiku 생각을 켤 때는 생각 토큰이 들어갈 --max-tokens(예: 16000)를 준다. 생각을 끄려면 --effort off")
     module = L1LayerModule(args.prompt)
-    layers = layer_summary(read_dxf(args.drawing), attribs=not args.no_attrib)      # 도면은 한 번만 읽는다
+    layers = layer_summary(read_dxf(args.drawing), attribs=not args.no_attrib, equipment=args.prompt == "l1-v4")
     runs = []
     for i in range(1, args.runs + 1):
         s = run_once(module, args, answers, layers, routing, provider or routing.provider("L1", args.provider),
@@ -149,7 +152,7 @@ def main(argv=None, provider=None) -> dict:
         if args.runs == 1:
             for x in s["rows"]:
                 print(f"{'O' if x['ok'] else 'X'} {x['name']:24} 정답 {x['answer']:17} 후보 {x['role'] or '-':17} {x['status']}")
-        print(f"[{i}/{args.runs}] 프롬프트 {module.prompt_version}, 호출 {s['calls']}회, 최대 지연 {s['maxLatencyMs']} ms, "
+        print(f"[{i}/{args.runs}] 프롬프트 {s['prompt']}, 호출 {s['calls']}회, 최대 지연 {s['maxLatencyMs']} ms, "
               f"토큰 {s['tokensIn']}/{s['tokensOut']}, 비용 ${s['usd']:.5f}, 보류 {s['heldCount']}")
         f = s["flagged"]
         u = s["unsure"]
@@ -161,7 +164,7 @@ def main(argv=None, provider=None) -> dict:
             print(f"작업 {key} 보류 {hold}")
         if s["outside"]:
             print("정답에 없는 레이어 후보:", ", ".join(s["outside"]))
-    report = {"drawing": args.drawing.name, "provider": args.provider, "verifier": args.verifier, "verifierEffort": args.verifier_effort, "prompt": module.prompt_version, "attrib": not args.no_attrib,
+    report = {"drawing": args.drawing.name, "provider": args.provider, "verifier": args.verifier, "verifierEffort": args.verifier_effort, "prompt": runs[0]["prompt"], "attrib": not args.no_attrib,
               "effort": role.get("effort", "low" if args.provider == "luna" else None), "timeoutS": role["timeout_s"],
               "maxTokens": role["max_tokens"],
               "correct": summary(runs), "coreCorrect": summary(runs, "coreCorrect"), "held": summary(runs, "heldCount"),

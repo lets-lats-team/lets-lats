@@ -1,0 +1,159 @@
+"""같은 도곽에 그린 신설과 철거 평면도의 판독 범위를 확인한다."""
+import json
+
+import ezdxf
+import pytest
+
+from worker import cad_background, cad_graph, jobs
+
+from .test_skeleton_worker import FakeDb, FakeStorage
+
+
+ROLES = {"P": "REFRIGERANT_PIPE", "BG": "ARCH_BACKGROUND", "OD": "UNIT_LABEL"}
+NEW = {"pipingMode": "NEW_ROUTE", "layerRoles": ROLES}
+
+
+def plans():
+    doc = ezdxf.new(units=4)
+    frame = doc.blocks.new("frame", base_point=(10, 20))
+    frame.add_lwpolyline([(10, 20), (1010, 20), (1010, 620), (10, 620)], close=True)
+    frame.add_text("TITLE")
+    m = doc.modelspace()
+    for y, title in [(100, "1층 냉난방배관 평면도"), (2100, "1층 냉난방배관 철거 평면도")]:
+        m.add_blockref("frame", (100, y), dxfattribs={"xscale": 2, "yscale": 2})
+        m.add_text(title, height=30).set_placement((500, y+100))
+        m.add_text(title, height=10).set_placement((1800, y+200))
+        for x in (500, 600, 700):
+            m.add_line((x, y+400), (x+100, y+400), dxfattribs={"layer": "P"})
+        m.add_line((400, y+600), (700, y+600), dxfattribs={"layer": "BG"})
+        m.add_text("회의실", dxfattribs={"layer": "BG"}).set_placement((550, y+650))
+    return doc
+
+
+def test_new_graph_and_background_share_transformed_frames():
+    doc = plans()
+    result = cad_graph.build(doc, ROLES, NEW)
+    assert result["stats"]["pipes"] == 3
+    assert len(result["systems"]) == 1
+    assert result["systems"][0]["graph"]["holdReason"] == "NO_OUTDOOR"
+    bg = cad_background.build(doc, ROLES, 1, result["planFrames"])
+    assert bg["bounds"] == {"minX": 400, "minY": 700, "maxX": 700, "maxY": 750}
+    assert len(bg["rooms"]) == 1
+    for inp in ({"pipingMode": "NEW_ROUTE"}, {**NEW, "pipingMode": "REUSE_PIPE"}, {}):
+        assert cad_graph.build(doc, ROLES, inp)["stats"]["pipes"] == 6
+
+
+def test_nested_pipe_and_remote_equipment_origin():
+    doc = plans()
+    m = doc.modelspace()
+    doc.blocks.new("path").add_line((50, 0), (200, 0), dxfattribs={"layer": "P"})
+    doc.blocks.new("outer").add_blockref("path", (50, 0))
+    doc.blocks.new("실외기").add_circle((10000, 10000), 10)
+    for y in (500, 2500):
+        m.add_blockref("outer", (700, y))
+        m.add_blockref("실외기", (-9050, y-10000), dxfattribs={"layer": "OD"})
+    result = cad_graph.build(doc, ROLES, NEW)
+    assert result["stats"]["pipes"] == 4
+    assert result["stats"]["outdoorUnits"] == 1
+
+
+def test_job_includes_only_new_sheet_with_index_and_wrapped_title(tmp_path):
+    doc = plans()
+    m = doc.modelspace()
+    m.query("TEXT")[4].dxf.text = "1층 냉난방배관"
+    m.add_text("철거 평면도", height=10).set_placement((1800, 2280))
+    m.add_blockref("frame", (2100, 100))
+    m.add_text("도 면 목 록 표").set_placement((2200, 200))
+    m.add_text("1층 냉난방배관 평면도").set_placement((2200, 300))
+    m.add_text("장비기초 평면도").set_placement((300, 300))
+    path = tmp_path / "sheets.dxf"
+    doc.saveas(path)
+    db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.dxf", "input_json": NEW})
+    storage = FakeStorage(path)
+    assert jobs.run_once(db, storage)
+    assert json.loads(storage.uploaded[db.background])["bounds"]["maxY"] == 750
+
+
+def test_hint_units_and_background_use_mm():
+    doc = plans()
+    inp = {**NEW, "unit": "M", "topologyHints": {"units": [{"kind": "INDOOR", "x": 500000, "y": 500000}]}}
+    result = cad_graph.build(doc, ROLES, inp)
+    assert result["stats"]["pipes"] == 3
+    assert result["stats"]["unmatchedUnitHints"] == 0
+    bg = cad_background.build(doc, ROLES, result["mmPerUnit"], result["planFrames"])
+    assert bg["bounds"]["maxY"] == 750000
+
+
+def test_equipment_schedule_sees_all_text_but_pipe_marks_only_see_selected_sheet(monkeypatch):
+    doc = plans()
+    m = doc.modelspace()
+    m.add_blockref("frame", (100, 4000))
+    for text, y in [("신설표기", 600), ("철거표기", 2600), ("장비일람표", 4100)]:
+        m.add_text(text).set_placement((600, y))
+    schedule, marks = set(), set()
+    monkeypatch.setattr(cad_graph.cad_text, "equipment_schedule", lambda labels: schedule.update(t.text for t in labels) or [])
+    monkeypatch.setattr(cad_graph, "_unit_marks", lambda reader, scale, labels: marks.update(t.text for t in labels) or {})
+    cad_graph.build(doc, ROLES, NEW)
+    assert {"장비일람표", "철거표기", "신설표기"} <= schedule
+    assert "신설표기" in marks and not marks.intersection({"철거표기", "장비일람표"})
+
+
+@pytest.mark.parametrize("case", ["partial", "touch", "array", "wrapped"])
+def test_uncertain_sheet_or_equipment_does_not_drop_pipes(case):
+    doc = plans()
+    m = doc.modelspace()
+    if case == "partial":
+        m.add_blockref("frame", (100, 4100))
+        m.add_text("2층 냉난방").set_placement((300, 4200))
+        m.add_text("배관 평면도").set_placement((300, 4190))
+    elif case == "touch":
+        m.add_blockref("frame", (2099.9995, 100))
+        m.add_text("1층 냉난방제어 평면도").set_placement((2300, 400))
+        m.add_line((2099.9997, 300), (2099.9997, 600), dxfattribs={"layer": "P"})
+    elif case == "array":
+        doc.blocks.new("실외기").add_circle((0, 0), 10)
+        m.add_blockref("실외기", (300, 500), dxfattribs={"layer": "OD"})
+        m.add_blockref("실외기", (600, 500), dxfattribs={"layer": "OD", "row_count": 2, "row_spacing": 2000})
+    else:
+        m.add_blockref("frame", (1000, 1500))
+        m.query("TEXT")[4].dxf.text = "1층 냉난방배관"
+        m.query("TEXT")[4].set_placement((1800, 2105))
+        m.add_text("철거 평면도", height=10).set_placement((1800, 2090))
+    assert cad_graph.build(doc, ROLES, NEW) == cad_graph.build(doc, ROLES, {})
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "rotate", "cross", "equipment", "linked", "manual", "other",
+                                  "blank", "overlap", "different_floor", "only_old"])
+def test_ambiguous_or_linked_drawing_keeps_original(case):
+    doc = plans()
+    m = doc.modelspace()
+    if case == "missing":
+        m.delete_entity(m.query("TEXT")[0])
+    elif case == "duplicate":
+        m.add_blockref("frame", (100, 4100), dxfattribs={"xscale": 2, "yscale": 2})
+        for x, h in ((500, 30), (1800, 10)):
+            m.add_text("1층 냉난방배관 평면도", height=h).set_placement((x, 4200))
+    elif case == "rotate":
+        m.query("INSERT")[0].dxf.rotation = 10
+    elif case == "cross":
+        m.add_line((0, 600), (3000, 600), dxfattribs={"layer": "P"})
+    elif case == "equipment":
+        doc.blocks.new("실외기").add_circle((0, 0), 50)
+        m.add_blockref("실외기", (110, 700), dxfattribs={"layer": "OD"})
+    elif case == "linked":
+        m.query("LINE")[0].set_xdata("LATS_NODELINK", [(1005, "AA")])
+    elif case == "other":
+        m.add_text("2층 냉난방배관 평면도").set_placement((200, 5000))
+    elif case == "blank":
+        m.add_blockref("frame", (100, 4100))
+    elif case == "overlap":
+        m.add_blockref("frame", (2000, 200))
+    elif case == "different_floor":
+        for e in m.query("TEXT"):
+            e.dxf.text = e.dxf.text.replace("1층 냉난방배관 철거", "2층 냉난방배관 철거")
+    elif case == "only_old":
+        for line in m.query("LINE")[:3]:
+            line.dxf.layer = "BG"
+    hints = {"units": [{"kind": "INDOOR", "x": 500, "y": 2500}]} if case == "manual" else {}
+    inp = {**NEW, "topologyHints": hints}
+    assert cad_graph.build(doc, ROLES, inp) == cad_graph.build(doc, ROLES, {**inp, "pipingMode": "REUSE_ROUTE"})

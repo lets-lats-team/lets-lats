@@ -327,6 +327,111 @@ def fittings(pipes, unit):
     return [p for i, p in enumerate(pipes) if i not in symbols], found
 
 
+def _mouths(points):
+    """긴 직선과 직각인 세 단면을 찾고 공통 쪽과 마주 보는 두 가지를 구분한다."""
+    spans = [(complex(*a[:2]), complex(*b[:2])) for a, b in zip(points, points[1:])]
+    if len(spans) < 7 or any(a == b for a, b in spans):
+        return
+    vectors = [b-a for a, b in spans]
+    axis = max(vectors, key=abs)
+    axis /= abs(axis)
+    turns = [(b/a).imag for a, b in zip(vectors, vectors[1:] + vectors[:1])]
+    if min(turns) >= -1e-6 or max(turns) <= 1e-6:
+        return
+    faces = [((b+a)/2, (b-a)/axis) for a, b in spans if abs(((b-a)/axis).real) < abs(b-a)*1e-6]
+    if len(faces) != 3:
+        return
+    width = abs(faces[0][1])
+    if any(abs(abs(v)-width) > width*1e-5 for _, v in faces):
+        return
+    for common, normal in faces:
+        pair = [p for p, v in faces if v.imag * normal.imag < 0]
+        if len(pair) != 2:
+            continue
+        straight, side = sorted(pair, key=lambda p: abs(((p-common)/axis).imag))
+        if (abs(((straight-common)/axis).imag) < width*1e-5 and abs(straight-common) > width
+                and abs(((straight-side)/axis).real) < width*1e-5 and abs(straight-side) > width):
+            return [(p.real, p.imag) for p in (common, straight, side)], width
+
+
+def _junction_cuts(reader, index, cuts, ports, tol):
+    candidates = []
+    claims = Counter()
+    for handle, group, layer, shape in reader.y_shapes:
+        mouths = _mouths(shape)
+        if not mouths:
+            continue
+        (common, straight, side), width = mouths
+        hits = []
+        for p in (common, straight, side):
+            nearby = []
+            for i, j in index.near(p, width/2):
+                pipe = reader.pipes[i]
+                a, b = pipe.points[j:j+2]
+                if pipe.group == group and geo.project(p, a, b)[0] < width/2:
+                    nearby.append((i, j))
+            if len(nearby) != 1:
+                break
+            hits.append(nearby[0])
+        if len(hits) != 3 or hits[0] != hits[1] or hits[0][0] == hits[2][0]:
+            continue
+        i, j = hits[0]
+        k, part = hits[2]
+        main, branch = reader.pipes[i], reader.pipes[k]
+        a, b = main.points[j:j+2]
+        if main.bad or branch.bad or a[2] or branch.points[part][2]:
+            continue
+        axis = complex(*straight) - complex(*common)
+        along = (complex(*b[:2]) - complex(*a[:2])) / axis
+        if abs(along.imag) > abs(along)*1e-4:
+            continue
+        if any(d >= width/4 or not 0 < t < 1 for d, t in (geo.project(p, a, b) for p in (common, straight))):
+            continue
+        # 갈림 배관은 입구에서 바깥으로 나가야 한다. 단순 교차는 연결하지 않는다.
+        ends = [(s, t) for s, t in ((0, 1), (-1, -2)) if math.dist(side, branch.points[s][:2]) <= tol]
+        if len(ends) != 1:
+            continue
+        start, next_pt = ends[0]
+        if part != (0 if start == 0 else len(branch.points)-2):
+            continue
+        direction = complex(*branch.points[next_pt][:2]) - complex(*branch.points[start][:2])
+        ratio = direction / axis
+        if ratio.real <= 0 or abs(ratio.imag) > abs(ratio)*1e-4:
+            continue
+        mid = tuple((x+y)/2 for x, y in zip(common, straight))
+        _, u = geo.project(mid, a, b)
+        point = tuple(x + u*(y-x) for x, y in zip(a[:2], b[:2]))
+        if (ports.near(point) or ports.near(side) or any(math.dist(q, point) <= tol for q in cuts.get(i, {}).values())
+                or any(math.dist(q, side) <= tol for q in cuts.get(k, {}).values())):
+            continue
+        claims[k, start] += 1
+        candidates.append((i, j+u, point, (k, start), (handle, group, layer, point, side, common)))
+    occupied = geo.BoxIndex(2000 * tol)
+    for n, (_, _, p, _, _) in enumerate(candidates):
+        occupied.add((*p, *p), n)
+    # 짧은 가지의 반대쪽 끝이나 이웃 합류점을 지정해도 입구가 탐색 반경에 들어올 수 있다.
+    manual = []
+    for p in reader.manual_points:
+        radius = 500*tol
+        for i, _ in index.near(p, radius):
+            pts = reader.pipes[i].points
+            radius = min(radius, math.dist(p, pts[0][:2]), math.dist(p, pts[-1][:2]))
+        for n in occupied.near(p, radius):
+            radius = min(radius, math.dist(p, candidates[n][2]))
+        manual.append((p, radius))
+    for i, pos, point, end, data in candidates:
+        if claims[end] != 1 or len(occupied.near(point, tol)) != 1:
+            continue
+        endpoint = reader.pipes[end[0]].points[end[1]][:2]
+        if any(math.dist(endpoint, p) <= radius for p, radius in manual):
+            continue
+        cuts[i][pos] = point
+        n = len(reader.nodes)
+        reader.add_junction(*data)
+        ports.add(point, (n, False))
+        ports.add(data[-2], (n, True))
+
+
 def split_tees(reader, unit, port_grid):
     tol = 1 / unit
     index = geo.BoxIndex(2000 / unit)
@@ -366,6 +471,8 @@ def split_tees(reader, unit, port_grid):
                 if max(t for _, t in positions) - min(t for _, t in positions) < 0.001:
                     _, pos = min(positions)
                     cuts[k][pos] = p
+    if reader.y_shapes:
+        _junction_cuts(reader, index, cuts, port_grid, tol)
     if not cuts:
         return
     pieces = []

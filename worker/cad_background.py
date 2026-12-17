@@ -29,6 +29,7 @@ from ezdxf.xclip import (
 )
 
 from . import cad_geometry as geo
+from . import cad_sheets
 from .cad_graph import MAX_NEST, role_map
 
 log = logging.getLogger(__name__)
@@ -139,8 +140,9 @@ class _PolygonClip:
 
 
 class _Collector:
-    def __init__(self, doc, roles, mm_per_unit):
+    def __init__(self, doc, roles, mm_per_unit, frames=()):
         self.doc, self.scale = doc, mm_per_unit
+        self.frames = [tuple(v * mm_per_unit for v in box) for box in frames]
         self.role = role_map(doc, roles)
         self.clipping: tuple[_PolygonClip, ...] = ()
         self.deadline = time.monotonic() + TIME_LIMIT_S
@@ -218,6 +220,8 @@ class _Collector:
             raise BackgroundLimit(f"원래 점이 {MAX_RAW_POINTS}개를 넘음")
         paths = _clip_paths(pts, self.clipping, self.check_time) if self.clipping else (pts,)
         for path in paths:
+            if self.frames and not cad_sheets.contains_box(self.frames, geo.box(path)):
+                continue
             key = _key(path)
             if len(set(key)) > 1:          # 길이 0인 선은 버린다
                 self.paths.setdefault(self.clipping, {}).setdefault(key, path)
@@ -235,6 +239,8 @@ class _Collector:
         at = matrix.transform(at)
         x, y = at.x * self.scale, at.y * self.scale
         if not (math.isfinite(x) and math.isfinite(y)):
+            return
+        if self.frames and not cad_sheets.contains(self.frames, x, y):
             return
         if self.clipping:
             point = Vec2(x, y)
@@ -456,9 +462,9 @@ def to_json(background: dict) -> bytes:
     return json.dumps(background, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def build(doc, roles: dict, mm_per_unit: float) -> dict | None:
+def build(doc, roles: dict, mm_per_unit: float, frames=()) -> dict | None:
     """배경이 없으면 None. 한도를 넘으면 BackgroundLimit"""
-    c = _Collector(doc, roles, mm_per_unit)
+    c = _Collector(doc, roles, mm_per_unit, frames)
     if c.skipped:
         log.warning("배경 개체 %d개를 읽지 못해 건너뜀", c.skipped)
     joined = []
