@@ -1,8 +1,10 @@
 """분석에서 선택한 문서와 대조 입력을 준비한다."""
 
+import hashlib
 import logging
 import re
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from uuid import UUID
 
@@ -113,6 +115,49 @@ def download_documents(storage, selected, plans, result, folder, checkpoint, ana
     return docs
 
 
+def selected_units(graph, drawing_id, keys):
+    """도면과 장비 구성이 그대로인 계통만 대조한다. 계통 번호는 재분석 때 달라질 수 있다."""
+    requested = set(keys)
+    remaining = requested.copy()
+    if not remaining or len(remaining) != len(keys):
+        return None
+    wanted = {}
+    occurrences = Counter()
+    for system in graph["systems"]:
+        data = system["graph"]
+        nodes = [n for n in data.get("nodes", ()) if n["kind"] in ("INDOOR", "OUTDOOR")]
+        occurrences.update(n.get("handle") for n in nodes)
+        if not data.get("root"):
+            continue
+        outdoor = [n.get("handle") for n in nodes if n["kind"] == "OUTDOOR"]
+        if len(outdoor) != 1 or len(nodes) < 2 or not all(n.get("handle") for n in nodes):
+            continue
+        handles = {n["handle"]: n["kind"] + "_UNIT" for n in nodes}
+        indoors = sorted(h for h in handles if h != outdoor[0])
+        signature = "|".join([str(drawing_id), outdoor[0], *indoors])
+        key = hashlib.sha256(signature.encode()).hexdigest()
+        if key in requested:
+            stack = [data["root"]]
+            count = 0
+            while stack:
+                node = stack.pop()
+                count += node.get("type") == "INDOOR"
+                stack.extend(node.get("children", ()))
+            if count != len(indoors) or any("|" in h or not h.strip() for h in handles):
+                return None
+            if key not in remaining:
+                return None
+            remaining.remove(key)
+            wanted.update(handles)
+    if remaining or any(occurrences[h] != 1 for h in wanted):
+        return None
+    units = [u for u in graph.get("comparisonUnits", ()) if u["location"].get("handle") in wanted]
+    matched = {u["location"]["handle"]: u["kind"] for u in units}
+    if len(units) != len(wanted) or matched != wanted:
+        return None
+    return units
+
+
 def compare_documents(job, layers, graph, docs, plans, budget, checkpoint, first, result):
     if not docs:
         return
@@ -135,7 +180,17 @@ def compare_documents(job, layers, graph, docs, plans, budget, checkpoint, first
         return
 
     units, evidence = [], {}
-    for unit in graph.get("comparisonUnits", ()):
+    keys = (job.get("input_json") or {}).get("comparisonSystemKeys")
+    source = graph.get("comparisonUnits", ())
+    if keys is not None:
+        source = selected_units(graph, job["document_id"], keys)
+        if source is None:
+            result["items"].append(doc_pipeline.held_comparison(
+                "doc-hold:systems", "선택한 계통의 장비 구성을 확인할 수 없습니다. 계통을 다시 선택하세요."))
+            hold_unread(graph)
+            return
+        graph["unknownComparisonUnits"] = False
+    for unit in source:
         key, kind, model = unit["key"], unit["kind"], unit["model"]
         plan_row = graph.get("planEquipment", {}).get(unit["location"].get("handle"))
         fit = model_match.for_unit(kind, model, graph["schedule"], plan_row=plan_row)

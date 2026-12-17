@@ -45,6 +45,7 @@ public record ReviewItem(
             @Schema(example = "3/4/380/60") @Nullable String powerSupply,
             @Schema(example = "R410A") @Nullable String refrigerant,
             @Schema(description = "도면 원문과 별도로 확인한 문서 지정 모델", example = "RNW072QT2S") @Nullable String documentModel,
+            @Schema(example = "false") @Nullable Boolean modelConflict,
             @Schema(description = "문서 출처와 장비 조건 및 확인 사유", example = "[\"내역서 3쪽 / 에너지 효율 1등급 충족 여부 확인 필요\"]")
             @Nullable List<String> documentNotes,
             @Schema(example = "false") boolean ambiguous) {

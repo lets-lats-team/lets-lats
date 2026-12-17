@@ -427,6 +427,12 @@ export interface components {
         AnalysisInput: {
             /**
              * @example [
+             *       "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"
+             *     ]
+             */
+            comparisonSystemKeys?: string[] | null;
+            /**
+             * @example [
              *       "2d9e3f40-5162-4c73-ad84-9ea5fb607183"
              *     ]
              */
@@ -785,6 +791,13 @@ export interface components {
         /** @description A03 분석 시작. layerRoles가 없으면 레이어 목록과 초기 제안까지만 만들고 REVIEW(stage LAYER_ROLES)로 끝난다. pipingMode가 없으면 NEW_ROUTE다. layerRoles는 레이어 이름 → 역할이다. 같은 requestId에 같은 입력이면 기존 분석을 돌려주고 다른 입력이면 409다. 값이 없는 키(null, 빈 배열, 빈 객체)는 입력 비교에서 빠진다 */
         CreateAnalysisRequest: {
             /**
+             * @description 문서와 대조할 계통 식별값. 생략하면 도면 전체를 대조한다
+             * @example [
+             *       "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"
+             *     ]
+             */
+            comparisonSystemKeys?: string[] | null;
+            /**
              * @description 선택 문서 ID(내역서, 시방서, 공고문)
              * @example [
              *       "2d9e3f40-5162-4c73-ad84-9ea5fb607183"
@@ -1055,6 +1068,8 @@ export interface components {
              * @example 37.5
              */
             heatingKw?: number | null;
+            /** @example false */
+            modelConflict?: boolean | null;
             /** @example 3/4/380/60 */
             powerSupply?: string | null;
             /** @example R410A */
@@ -2070,6 +2085,11 @@ export interface components {
         };
         /** @description 실외기 계통 요약. lengthSummaries는 길이 종류별 합계다(종류가 다른 길이는 합치지 않는다) */
         SystemSummary: {
+            /**
+             * @description 도면과 구성 장비가 같은 계통을 다시 대조할 때 쓰는 식별값
+             * @example 3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b
+             */
+            comparisonKey?: string | null;
             /**
              * Format: int32
              * @example 1

@@ -10,6 +10,7 @@ import java.util.List;
 public record SystemSummary(
         @Schema(example = Examples.SYSTEM_KEY) String systemKey,
         @Schema(example = "OAC-5-1") @Nullable String outdoorUnitTag,
+        @Schema(description = "도면과 구성 장비가 같은 계통을 다시 대조할 때 쓰는 식별값", example = Examples.SHA256) @Nullable String comparisonKey,
         @Schema(example = "12") int indoorUnitCount,
         @Schema(example = "21") int segmentCount,
         List<LengthSummary> lengthSummaries,
