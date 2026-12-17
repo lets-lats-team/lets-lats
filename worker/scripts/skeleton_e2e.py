@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # 저장소 루트에서 worker 패키지를 찾는다
@@ -145,7 +146,7 @@ def confirmed_values(items: list[dict], catalog: list[dict]) -> dict[str, dict]:
     return values
 
 
-def check_shd(data: bytes, key: str, values: dict[str, dict], synthetic: bool) -> None:
+def check_shd(data: bytes, key: str, values: dict[str, dict], synthetic: bool, elements: list[dict]) -> None:
     """받은 파일에 확정한 값이 들어 있는지 본다"""
     tree = read_shd(data)                                    # 마지막 바이트까지 다시 읽힌다
     if synthetic:
@@ -157,23 +158,34 @@ def check_shd(data: bytes, key: str, values: dict[str, dict], synthetic: bool) -
         expected = {"system_name": key, "outdoor": {"model": values[f"{key}:odu"]["model"]},
                     "root": node("BRANCH", 1, children=[node("INDOOR", n + 1, model=values[f"{key}:idu-{n}"]["model"]) for n in (1, 2)])}
         require(data == write_shd(build_tree(expected, **load_export_catalog().build_kwargs(expected["outdoor"]["model"]))), "SHD가 확정한 값으로 만든 파일과 다름")
-        return
-    found = []
-
-    def walk(unit):
-        for child in unit["Child"].values():
-            if child["m_dUnitType"] != UNIT_TYPE["ROOM"]:
-                found.append(child)
-                walk(child)
     odu = next(s["UnitObject"] for s in tree.values() if "UnitObject" in s)
-    walk(odu)
+    # 미리보기에서 부모별 분기 순서를 유지하고 실제 구간 키로 확정값을 찾는다.
+    outgoing = {}
+    for e in elements:
+        if e.get("fromNodeId") and e.get("toNodeId"):
+            outgoing.setdefault(e["fromNodeId"], []).append(e)
+    found = []
+    queue = deque([(odu, "odu", 0.0)])
+    while queue:
+        parent, start, base = queue.popleft()
+        edges = outgoing.get(start, [])
+        require(len(edges) == len(parent["Child"]), f"{start} 분기 수 불일치")
+        for child, edge in zip(parent["Child"].values(), edges, strict=True):
+            found.append(child)
+            segment = f"{key}:{edge['elementId']}"
+            height = round(base + values[f"{segment}:height"]["heightDiffM"], 3)
+            indoor = child["m_dUnitType"] == UNIT_TYPE["INDOOR"]
+            expected = abs(height) if indoor else height
+            require(abs(child["m_fHeightDiff"] - expected) <= 0.01, f"{segment} 고저차 {child['m_fHeightDiff']} / 예상 {expected}")
+            if indoor:
+                require(child["m_iHeightDiv"] == int(height > 0), f"{segment} 실내기 방향 오류")
+            else:
+                queue.append((child, edge["toNodeId"], height))
     # 파일은 32비트 실수라 허용 오차 0.01 m로 본다
     pipes = sorted((n["Pipe"]["m_fRealPipeLength"], n["Pipe"]["m_dElbowCount"]) for n in found)
     wanted = sorted((v["lengthM"], v["elbowCount"]) for v in values.values() if v["valueType"] == "SEGMENT_LENGTH")
     require(len(pipes) == len(wanted) and all(abs(p[0] - w[0]) <= 0.01 for p, w in zip(pipes, wanted))
             and sorted(p[1] for p in pipes) == sorted(w[1] for w in wanted), f"구간 {pipes} / 확정 {wanted}")
-    first, wanted = found[0]["m_fHeightDiff"], values[f"{key}:seg-1:height"]["heightDiffM"]
-    require(abs(first - wanted) <= 0.01, f"첫 구간 고저차 {first} / 확정 {wanted}")
     models = [odu["m_strUnitModelName"]] + [n["m_strUnitModelName"] for n in found if n["m_dUnitType"] == UNIT_TYPE["INDOOR"]]
     wanted = [v["model"] for v in values.values() if v["valueType"] == "EQUIPMENT"]
     require(sorted(models) == sorted(wanted), f"모델 {models} / 확정 {wanted}")
@@ -232,6 +244,8 @@ def main() -> None:
     items, cursor = [], ""
     while cursor is not None:
         page = call("GET", f"/api/analyses/{analysis}?" + urllib.parse.urlencode({"systemKey": key, "limit": 200, **({"cursor": cursor} if cursor else {})}))
+        if not cursor:
+            elements = page["preview"]["elements"]
         items += page["reviewItems"]
         cursor = page["nextCursor"]
     values = confirmed_values(items, call("GET", "/api/catalog/models"))
@@ -251,7 +265,7 @@ def main() -> None:
     with urllib.request.urlopen(ready["downloadUrl"], timeout=60) as res:
         data = res.read()
         disposition = res.headers.get("Content-Disposition", "")
-    check_shd(data, key, values, synthetic)
+    check_shd(data, key, values, synthetic, elements)
     actual = hashlib.sha256(data).hexdigest()
     require(actual == ready["sha256"], f"SHA-256 {actual} / A07 {ready['sha256']}")
     require(disposition.startswith("attachment"), f"Content-Disposition {disposition}")

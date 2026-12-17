@@ -426,7 +426,7 @@ def test_export_job_uploads_shd_and_checksum():
     db, storage = FakeDb(export={"id": "e1", "snapshot_json": skeleton.SNAPSHOT}), FakeStorage()
     assert jobs.run_once(db, storage) is True
     data = storage.uploaded["exports/e1/attempt-1.shd"]
-    assert db.calls == [("finish_export", "e1", 1, "exports/e1/attempt-1.shd", hashlib.sha256(data).hexdigest(), "shd-s8 2")]
+    assert db.calls == [("finish_export", "e1", 1, "exports/e1/attempt-1.shd", hashlib.sha256(data).hexdigest(), "shd-s8 4")]
 
 
 def test_idle_when_no_job():

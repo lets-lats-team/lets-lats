@@ -31,6 +31,11 @@ import re
 import sys
 from pathlib import Path
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from worker.export.catalog import model_ratings
+
 LATS_VERSION = "1.9.14.0"
 SERIES_ORDER = ("MULTI V i (프리미엄)", "SUPER 5", "MULTI V S", "GHP", "GHP HYBRID", "SUPER IV GEO", "SUPER II GEO")
 KIND_ORDER = ("INDOOR_UNIT", "OUTDOOR_UNIT")
@@ -189,7 +194,34 @@ def _domestic_models(domestic: dict, taken: set[str], verified: set[int], report
     return new
 
 
-def _add_specs(entries, products):
+def _add_shd_specs(model, rows, report):
+    """출력에 쓰는 정리본과 같은 지역의 원본 행만 사용한다."""
+    if not model.get("shdVerified"):
+        return
+    indoor = model["kind"] == "INDOOR_UNIT"
+    matches = [r for r in rows if (9 in (r.get("location_codes") or []) if indoor
+                                  else (r.get("type") or {}).get("region") == 9)]
+    where = f"{model['model']} SHD 정격값 보류"
+    if len(matches) != 1:
+        report.append(f"{where} (국내 원본 {len(matches)}건)")
+        return
+    data = matches[0].get("specs") or {}
+    nominal = data.get("NOMINAL_CAPACITY")
+    if not _positive(nominal) or nominal != model.get("coolingKw"):
+        report.append(f"{where} (공칭 용량 불일치)")
+        return
+    values = {"hzType": data.get("HZ"), "powerSupply": data.get("POWER_SUPPLY")}
+    if indoor:
+        values.update(ratedPowerKw=data.get("RATED_POWER"), fla=data.get("FLA"), airflow=data.get("AIRFLOW_RATED_HIGH"))
+    try:
+        model_ratings(dict(model, shdSpecs=values), where)
+    except RuntimeError as error:
+        report.append(str(error))
+        return
+    model["shdSpecs"] = values
+
+
+def _add_specs(entries, products, report):
     """같은 모델의 지역별 사양이 섞이지 않게 종류와 실외기 ID까지 대조한다."""
     by_key = {}
     for row in products:
@@ -202,13 +234,11 @@ def _add_specs(entries, products):
         by_key.setdefault(key, []).append(row)
     for m in entries:
         rows = by_key.get((m["kind"], m["model"], m["typeCode"], m.get("shdUnitId")), [])
-        if len(rows) != 1:
-            continue
-        row = rows[0]
-        specs = row.get("specs") or {}
+        specs = (rows[0].get("specs") or {}) if len(rows) == 1 else {}
         power = specs.get("POWER_SUPPLY")
         if isinstance(power, str) and re.fullmatch(r"\d/\d/\d{3}/\d{2}", power):
             m["powerSupply"] = power
+        _add_shd_specs(m, rows, report)
         if specs.get("REFRIGERANT") == 2:
             m["refrigerant"] = "R410A"
         heat = specs.get("HEATING_CAPACITY")
@@ -270,7 +300,7 @@ def build(series_dir: Path, outdoor_json: dict, verified: set[int], domestic: di
                                report if report is not None else [])
         indoor += [m for m in new if m["kind"] == "INDOOR_UNIT"]
         outdoor += [m for m in new if m["kind"] == "OUTDOOR_UNIT"]
-        _add_specs(indoor + outdoor, domestic["products"])
+        _add_specs(indoor + outdoor, domestic["products"], report if report is not None else [])
 
     # 한 시리즈 안에도 LATS 종류 코드가 여럿이라(MULTI V i 147, 164) LATS에서 열어 본 단위는 종류 코드다
     unknown = verified - {m.get("typeCode") for m in outdoor}

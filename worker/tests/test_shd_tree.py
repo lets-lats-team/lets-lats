@@ -19,6 +19,71 @@ def all_units(tree):
     return [u for k, s in tree.items() if k != "ProjectInfo" for u in walk(s["UnitObject"])]
 
 
+@pytest.mark.parametrize("height,distance,direction", [
+    (4, 4, 1), (-11.3, 11.3, 0), (0, 0, 0), (-0.0, 0, 0), (None, 3, 0),
+])
+def test_indoor_height_from_outdoor(height, distance, direction):
+    indoor = dict(CASCADE["root"]["children"][0], height_diff_m=height)
+    snap = dict(CASCADE, root=indoor)
+    _, unit, room = all_units(read_shd(write_shd(T.build_tree(snap))))
+    assert unit["m_fHeightDiff"] == pytest.approx(distance)
+    assert unit["m_iHeightDiv"] == direction
+    assert room["m_fHeightDiff"] == pytest.approx(3 if height is None else height)
+    assert room["m_iHeightDiv"] == 0
+
+
+@pytest.mark.parametrize("height", [True, "4", float("inf"), float("nan")])
+def test_invalid_indoor_height(height):
+    indoor = dict(CASCADE["root"]["children"][0], height_diff_m=height)
+    with pytest.raises(T.SnapshotError, match="height_diff_m"):
+        T.build_tree(dict(CASCADE, root=indoor))
+
+
+def test_omitted_indoor_height_keeps_template():
+    _, indoor, room = all_units(T.build_tree(dict(CASCADE, root=CASCADE["root"]["children"][0])))
+    for unit in (indoor, room):
+        assert (unit["m_fHeightDiff"], unit["m_iHeightDiv"]) == (3, 0)
+
+
+def test_direct_indoor_direction_check():
+    from worker.scripts.skeleton_e2e import check_shd
+
+    indoor = dict(CASCADE["root"]["children"][0], height_diff_m=4)
+    tree = T.build_tree(dict(CASCADE, root=indoor))
+    all_units(tree)[1]["m_iHeightDiv"] = 0
+    values = {"s:seg-1:height": {"valueType": "SEGMENT_HEIGHT", "heightDiffM": 4}}
+    elements = [{"elementId": "seg-1", "fromNodeId": "odu", "toNodeId": "idu-1"}]
+    with pytest.raises(SystemExit, match="실내기 방향"):
+        check_shd(write_shd(tree), "s", values, False, elements)
+
+
+def test_indoor_height_check_after_branches():
+    from worker.scripts.skeleton_e2e import check_shd
+
+    snap = copy.deepcopy(CASCADE)
+    root = snap["root"]
+    first, branch = root["children"]
+    nodes = [root, first, branch, *branch["children"]]
+    values = {"s:odu": {"valueType": "EQUIPMENT", **snap["outdoor"]}}
+    for i, node, delta, height in zip([1, 3, 2, 4, 5], nodes, [-4, 6, 5, -2, -1], [-4, 2, 1, -1, 0], strict=True):
+        node["height_diff_m"] = height
+        values[f"s:seg-{i}:height"] = {"valueType": "SEGMENT_HEIGHT", "heightDiffM": delta}
+        values[f"s:seg-{i}:length"] = {"valueType": "SEGMENT_LENGTH", "lengthM": node["pipe"]["real_m"],
+                                      "elbowCount": node["pipe"]["elbows"]}
+        if node["type"] == "INDOOR":
+            values[f"s:{i}"] = {"valueType": "EQUIPMENT", "model": node["model"]}
+    tree = T.build_tree(snap)
+    elements = [{"elementId": f"seg-{i}", "fromNodeId": start, "toNodeId": end}
+                for i, start, end in [(1, "odu", "a"), (3, "a", "idu-1"), (2, "a", "b"),
+                                      (4, "b", "idu-2"), (5, "b", "idu-3")]]
+    check_shd(write_shd(tree), "s", values, False, elements)
+    units = all_units(tree)
+    assert [(n["m_fHeightDiff"], n["m_iHeightDiv"]) for n in units if n["m_dUnitType"] == 2] == [(-4, 0), (1, 0)]
+    units[5]["m_fHeightDiff"] = 99
+    with pytest.raises(SystemExit, match="고저차"):
+        check_shd(write_shd(tree), "s", values, False, elements)
+
+
 @pytest.mark.parametrize("snap,branches", [(CASCADE, 2), (BALANCED, 3)], ids=["cascade", "balanced"])
 def test_output_fixed_values(snap, branches):
     data = write_shd(T.build_tree(snap))

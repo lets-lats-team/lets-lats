@@ -135,6 +135,40 @@ def _didu(model="RNW090XX2S", code=3, **over):
     return row
 
 
+def test_shd_ratings_require_one_matching_region_and_nominal_capacity():
+    model = dict(INDOOR, shdVerified=True)
+    row = {"category": "indoor_unit", "type": {"code": 0}, "location_codes": [9], "model": model["model"],
+           "specs": {"HZ": 1, "NOMINAL_CAPACITY": 7.2, "POWER_SUPPLY": "1/2/220/60",
+                     "RATED_POWER": 0.047, "FLA": 1.83, "AIRFLOW_RATED_HIGH": 25}}
+    other = dict(row, location_codes=[1], specs=dict(row["specs"], FLA=7))
+    for rows in [[other], [row, row]] + [[dict(row, specs={**row["specs"], key: value})] for key, value in (
+        ("NOMINAL_CAPACITY", 7200), ("AIRFLOW_RATED_HIGH", None), ("POWER_SUPPLY", "-"),
+        ("POWER_SUPPLY", "INVALID"), ("FLA", 1e-50))]:
+        bad = model.copy()
+        report = []
+        bc._add_specs([bad], rows, report)
+        assert "shdSpecs" not in bad and model["model"] in report[0]
+    bc._add_specs([model], [row, other], [])
+    assert model["shdSpecs"]["fla"] == 1.83
+    assert model["shdSpecs"]["ratedPowerKw"] == 0.047
+
+
+def test_outdoor_ratings_require_region_id_capacity_and_power():
+    model = dict(ODU, shdUnitId="MODU_1391", shdVerified=True)
+    row = {"category": "outdoor_unit", "type": {"code": 147, "region": 9}, "model": model["model"],
+           "specs": {"ID": "MODU_1391", "HZ": 1, "NOMINAL_CAPACITY": 23.3, "POWER_SUPPLY": "3/4/380/60"}}
+    missing = model.copy()
+    del missing["coolingKw"]
+    for entry, source in [(model.copy(), dict(row, type={"code": 147, "region": 1})),
+                          (model.copy(), dict(row, specs=dict(row["specs"], POWER_SUPPLY="-"))),
+                          (dict(model, shdUnitId="MODU_2"), row), (missing, row)]:
+        report = []
+        bc._add_specs([entry], [source], report)
+        assert "shdSpecs" not in entry and report
+    bc._add_specs([model], [row], [])
+    assert model["shdSpecs"]["powerSupply"] == model["powerSupply"] == "3/4/380/60"
+
+
 def test_build_without_domestic_marks_existing_models_suggest_and_indoor_verified(tmp_path):
     out = _build(tmp_path, *SERIES_FILES, verified=(150,))
     indoor, *outdoors = out["models"]
