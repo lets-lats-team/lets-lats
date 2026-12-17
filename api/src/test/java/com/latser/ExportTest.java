@@ -348,6 +348,30 @@ class ExportTest {
         }
     }
 
+    @Test
+    void comparisonUsesOnlyTheReadyExportSnapshot() throws Exception {
+        String graph = GRAPH.replace("\"type\": \"BRANCH\"", """
+                "type":"BRANCH","drawing":{"branchModel":"PBL-3501H2","branchSource":"ATTRIBUTE",
+                "liquidMm":6.35,"liquidSource":"LEGEND","privateNote":"never send"}""");
+        jdbc.update("UPDATE system_graph SET graph_json = ?::jsonb WHERE id = ?", graph, system);
+        String id = readyExport();
+        jdbc.update("UPDATE system_graph SET graph_json = ?::jsonb WHERE id = ?", GRAPH, system);
+        String url = "/api/exports/" + id + "/comparison";
+        mvc.perform(get(url)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.exportId").value(id))
+                .andExpect(jsonPath("$.segments[0].branchModel").value("PBL-3501H2"))
+                .andExpect(jsonPath("$.segments[0].drawingLiquidMm").value(6.35))
+                .andExpect(jsonPath("$.segments[0].confirmedLiquidMm").value(9.52))
+                .andExpect(jsonPath("$.segments[0].privateNote").doesNotExist())
+                .andExpect(jsonPath("$.segments[1].indoorModel").value("RNW100PA2S"))
+                .andExpect(jsonPath("$.segments[1].tag").value("1"))
+                .andExpect(jsonPath("$.segments[2].path").value("01"));
+        jdbc.update("DELETE FROM export_run WHERE id = ?", UUID.fromString(id));
+        mvc.perform(get(url)).andExpect(status().isNotFound());
+        String queued = exportId(export());
+        mvc.perform(get("/api/exports/" + queued + "/comparison")).andExpect(status().isNotFound());
+    }
+
     private String readyExport() throws Exception {
         String id = exportId(export());
         jdbc.update("UPDATE export_run SET state = 'READY', object_key = ?, checksum_sha256 = ? WHERE id = ?", "exports/" + id + ".shd", SHA, UUID.fromString(id));

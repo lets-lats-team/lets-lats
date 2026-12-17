@@ -126,6 +126,26 @@ def items(s):
     return {i["targetKey"].split(":", 1)[1]: i for i in s["items"]}
 
 
+def test_drawing_specs_stay_on_the_branch_and_do_not_change_shd():
+    doc = drawing()
+    first, second = doc.blocks["F1"].query('INSERT[name=="JB"]')
+    first.add_attrib("MNAME", "PBL-3501H2")
+    xdata(second, MODEL="PBL-1601H2")
+    graph = system(run(doc))["graph"]
+    root = graph["root"]
+    assert root["drawing"]["branchModel"] == "PBL-3501H2"
+    assert root["drawing"]["liquidSource"] == "LEGEND"
+    assert root["drawing"]["gasMm"] == 19.05
+    assert root["children"][1]["drawing"]["branchSource"] == "XDATA"
+    assert root["children"][1]["drawing"]["branchModel"] == "PBL-1601H2"
+    plain = system(run())["graph"]
+    assert "branchModel" not in plain["root"]["drawing"]
+    assert write_shd(build_tree(graph)) == write_shd(build_tree(plain))
+    xdata(first, MODEL="PBL-1601H2")
+    conflict = system(run(doc))["graph"]["root"]["drawing"]
+    assert conflict["branchSource"] == "CONFLICT" and "branchModel" not in conflict
+
+
 def test_cascade_values():
     out = run()
     s = system(out)
@@ -223,6 +243,22 @@ def test_legend_conflict_holds_symbol_and_leaves_diameter_empty():
     legend = {i["targetKey"]: i for i in out["items"]}
     assert (legend["legend:B"]["status"], legend["legend:B"]["holdCode"], legend["legend:B"]["original"]["liquidMm"]) == ("HELD", "CAD_CONFLICT", None)
     assert items(system(out))["seg-3:diameter"]["original"]["liquidMm"] is None
+    spec = system(out)["graph"]["root"]["drawing"]
+    assert spec["liquidSource"] == "CONFLICT" and "liquidMm" not in spec
+    assert spec["gasSource"] == "LEGEND" and spec["gasMm"] == 19.05
+
+
+def test_conflicting_xdata_only_affects_the_conflicting_diameter():
+    doc = drawing(roof_tag=("B", "Z", "2.00"), exit_tag=("B", "Z", "2.00"))
+    doc.appids.new("LATS_PIPEINDEX")
+    for block in ("R", "F1"):
+        for pipe in doc.blocks[block].query('LWPOLYLINE[layer=="PIPE"]'):
+            pipe.set_xdata("LATS_PIPEINDEX", [(1000, "6.35"), (1000, "19.05")])
+    root = system(run(doc))["graph"]["root"]
+    spec = root["drawing"]
+    assert spec["liquidSource"] == "CONFLICT" and "liquidMm" not in spec
+    assert spec["gasSource"] == "XDATA" and spec["gasMm"] == 19.05
+    assert root["pipe"]["liquid_mm"] == 9.52
 
 
 def test_length_tags_without_leader_and_in_conflict():

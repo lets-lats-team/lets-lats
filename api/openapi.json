@@ -1429,6 +1429,108 @@
         ]
       }
     },
+    "/api/exports/{exportId}/comparison" : {
+      "get" : {
+        "operationId" : "comparison",
+        "parameters" : [
+          {
+            "example" : "6c3d5e7f-8091-4a23-db45-e6f708192a34",
+            "in" : "path",
+            "name" : "exportId",
+            "required" : true,
+            "schema" : {
+              "type" : "string",
+              "format" : "uuid"
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ExportComparison"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "401" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "UNAUTHENTICATED" : {
+                    "summary" : "로그인이 필요합니다.",
+                    "value" : {
+                      "code" : "UNAUTHENTICATED",
+                      "detail" : "로그인이 필요합니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/comparison",
+                      "status" : 401,
+                      "title" : "Unauthorized",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Unauthorized"
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "summary" : "이 자료에 접근할 권한이 없습니다.",
+                    "value" : {
+                      "code" : "FORBIDDEN",
+                      "detail" : "이 자료에 접근할 권한이 없습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/comparison",
+                      "status" : 403,
+                      "title" : "Forbidden",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Forbidden"
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "NOT_FOUND" : {
+                    "summary" : "자료를 찾을 수 없습니다.",
+                    "value" : {
+                      "code" : "NOT_FOUND",
+                      "detail" : "자료를 찾을 수 없습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/comparison",
+                      "status" : 404,
+                      "title" : "Not Found",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Not Found"
+          }
+        },
+        "summary" : "A07 SHD를 생성한 시점의 배관 규격과 장비 대조 기준",
+        "tags" : [
+          "export-controller"
+        ]
+      }
+    },
     "/api/exports/{exportId}/lats-checks" : {
       "post" : {
         "operationId" : "createLatsCheck",
@@ -3287,6 +3389,90 @@
         ],
         "example" : "PASS"
       },
+      "ComparisonSegment" : {
+        "type" : "object",
+        "properties" : {
+          "branchModel" : {
+            "type" : "string",
+            "example" : "PBL-3501H2",
+            "nullable" : true
+          },
+          "branchSource" : {
+            "type" : "string",
+            "example" : "ATTRIBUTE",
+            "nullable" : true
+          },
+          "confirmedGasMm" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 15.88,
+            "nullable" : true
+          },
+          "confirmedLiquidMm" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 9.52,
+            "nullable" : true
+          },
+          "drawingGasMm" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 12.7,
+            "nullable" : true
+          },
+          "drawingLiquidMm" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 6.35,
+            "nullable" : true
+          },
+          "elbows" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 1
+          },
+          "gasSource" : {
+            "type" : "string",
+            "example" : "LABEL",
+            "nullable" : true
+          },
+          "indoorModel" : {
+            "type" : "string",
+            "example" : "RNW040PC2S",
+            "nullable" : true
+          },
+          "lengthM" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 4.0
+          },
+          "liquidSource" : {
+            "type" : "string",
+            "example" : "LEGEND",
+            "nullable" : true
+          },
+          "path" : {
+            "type" : "string",
+            "description" : "실외기 아래 첫 구간은 0이고 다음 분지마다 자식 순번을 붙인다",
+            "example" : "01"
+          },
+          "segmentKey" : {
+            "type" : "string",
+            "example" : "seg-3"
+          },
+          "tag" : {
+            "type" : "string",
+            "example" : "2",
+            "nullable" : true
+          }
+        },
+        "required" : [
+          "elbows",
+          "lengthM",
+          "path",
+          "segmentKey"
+        ]
+      },
       "ComparisonValue" : {
         "type" : "object",
         "description" : "도면 값과 문서 값의 대조",
@@ -4060,6 +4246,42 @@
         "required" : [
           "exportId",
           "state"
+        ]
+      },
+      "ExportComparison" : {
+        "type" : "object",
+        "description" : "출력 시점에 고정한 비교 기준. 이전 출력에 없는 도면값은 null이다",
+        "properties" : {
+          "exportId" : {
+            "type" : "string",
+            "format" : "uuid",
+            "example" : "6c3d5e7f-8091-4a23-db45-e6f708192a34"
+          },
+          "outdoorModel" : {
+            "type" : "string",
+            "example" : "RPUW122X9V"
+          },
+          "segments" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ComparisonSegment"
+            }
+          },
+          "systemName" : {
+            "type" : "string",
+            "example" : "ODU-1"
+          },
+          "targetVersion" : {
+            "type" : "string",
+            "example" : "1.9.14.0"
+          }
+        },
+        "required" : [
+          "exportId",
+          "outdoorModel",
+          "segments",
+          "systemName",
+          "targetVersion"
         ]
       },
       "ExportFormat" : {
