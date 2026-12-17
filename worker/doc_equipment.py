@@ -235,6 +235,7 @@ def _link(unit, row, confirmed, info, role, uncertain):
     current = unit.get("model") or state.get("model")
     if current and compare.normalize_model(current) != compare.normalize_model(row.model):
         state["modelConflict"] = True
+        state.setdefault("conflictModels", {})[compare.normalize_model(row.model)] = row.model
         _note(state, role, row.ref, f"모델 충돌 {current} / {row.model}", True)
     elif not state.get("hold"):
         state["model"] = row.model
