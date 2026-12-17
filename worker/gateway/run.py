@@ -14,14 +14,15 @@ def _over_budget(module: RoleModule, task: AITask | None) -> AIResult:
 
 
 def run_role(module: RoleModule, ctx: RoleContext, doc: DocumentRef, provider, budget: Budget,
-             verifier=None, *, checkpoint=None) -> list[AIResult]:
-    """예산을 이미 다 썼으면 prepare를 부르지 않는다. 작업마다 부르기 전에 다시 보고 넘으면 그 작업은 모델 호출 없이 AI_BUDGET."""
+             verifier=None, *, checkpoint=None, tasks: list[AITask] | None = None) -> list[AIResult]:
+    """예산을 이미 다 썼으면 prepare를 부르지 않는다. 작업마다 부르기 전에 다시 보고 넘으면 그 작업은 모델 호출 없이 AI_BUDGET.
+    tasks를 주면 prepare를 부르지 않고 그 작업만 돌린다 (엔진이 작업을 먼저 보고 일부만 돌릴 때)."""
     metered = [budget.wrap(p) for p in (provider, verifier) if p is not None]
     reserve = RESERVE * len(metered)
     if budget.exhausted(reserve):
         return [_over_budget(module, None)]
     out: list[AIResult] = []
-    for task in module.prepare(ctx, doc):
+    for task in module.prepare(ctx, doc) if tasks is None else tasks:
         if budget.exhausted(reserve):
             out.append(_over_budget(module, task))
             continue

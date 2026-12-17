@@ -27,3 +27,6 @@ class WorkerContext:
 
     def put_image(self, png: bytes, name: str) -> str:
         raise NotImplementedError("Vision 역할을 붙일 때 만든다")
+
+    def sheet_decisions(self, document_id: UUID) -> dict[int, str]:
+        return {}      # E1 시트 결정은 doc_pipeline이 문서 컨텍스트로 넘긴다

@@ -19,8 +19,8 @@ from l3_minipdf import write_pdf  # noqa: E402  (pymupdf 없이 시험용 PDF)
 
 from worker.roles import registry  # noqa: E402
 from worker.roles.contract import AITask, DocumentRef, Evidence, Part, RoleInputError, RoleLimits  # noqa: E402
-from worker.roles.l3_spec import checks, module, reader  # noqa: E402
-from worker.roles.l3_spec.clauses import split_clauses  # noqa: E402
+from worker.roles.l3_spec import checks, clauses, module, reader  # noqa: E402
+from worker.roles.l3_spec.clauses import read_clauses, split_clauses  # noqa: E402
 from worker.roles.l3_spec.reader import Line, SpecText  # noqa: E402
 from worker.roles.l3_spec.module import MODULE  # noqa: E402
 from worker.roles.testing import FakeContext, run_task  # noqa: E402
@@ -589,3 +589,275 @@ def test_notice_document_same_path(tmp_path):
     _check_module(ctx, [notice])
     drawing = DocumentRef(id=DOC, role="DRAWING", file_name="a.dwg", extension="dwg", revision_label=None)
     _check_module(ctx, [drawing], handled=False)   # 대상 밖 문서는 엔진이 넘기지 않음
+
+
+# ---- 번호 순서가 깨진 PDF, 번호 없는 문서 다시 읽기 ----
+
+def _displaced(*lines):
+    """번호를 제목보다 나중에 저장한 줄들. 화면에는 번호가 앞에 보인다."""
+    return [[(100, title), (72, no)] for no, title in lines]
+
+
+def test_pdf_with_displaced_numbers_is_read_by_position(tmp_path):
+    f = write_pdf(tmp_path / "spec.pdf", [_displaced(("1.", "Overview"), ("2.", "Outdoor unit XY-K800AB"), ("3.", "Pipe"))])
+    assert not split_clauses(reader.read_spec(f, DOC, "pdf")).clauses                # 저장 순서로는 번호가 뒤로 밀린다
+    ctx, doc = _ctx(f)
+    task, = MODULE.prepare(ctx, doc)
+    assert task.private["owned"] == ["1.", "2.", "3."] and task.private["pages"]["2."] == [1]
+    c, = MODULE.postprocess(task, {"task": "SPEC_RULES", "rules": [
+        rule(no="2.", value="XY-K800AB", quote="Outdoor unit XY-K800AB")]})
+    assert c.hold_code is None
+
+
+def test_few_clauses_are_reread_only_when_more_are_found(tmp_path, monkeypatch):
+    spec = write_pdf(tmp_path / "few.pdf", [["1. Scope"] + ["text"] * 10, _displaced(("2.", "Unit"), ("3.", "Pipe"), ("4.", "Wire"))])
+    assert list(read_clauses(spec, DOC, "pdf")[1].clauses) == ["1.", "2.", "3.", "4."]
+    modes = []
+    original = clauses.read_spec
+
+    def spy(path, doc_id, ext, layout=False):
+        modes.append(layout)
+        if layout:
+            raise RoleInputError("PARSE_FAILED", doc_id, "다시 읽기 실패")
+        return original(path, doc_id, ext)
+
+    monkeypatch.setattr(clauses, "read_spec", spy)
+    assert list(read_clauses(spec, DOC, "pdf")[1].clauses) == ["1."] and modes == [False, True]     # 처음 결과를 지킨다
+    modes.clear()
+    many = write_pdf(tmp_path / "many.pdf", [[f"{i}. Item" for i in range(1, 6)]])
+    assert len(read_clauses(many, DOC, "pdf")[1].clauses) == 5 and modes == [False]                  # 정상 PDF는 한 번만
+
+
+@pytest.mark.parametrize("lines, expected", [
+    (["공사개요", "○ 실외기 교체", "공사범위", "○ 배관 설치", "- 세부"], ["○1", "○2"]),
+    (["○ 하나뿐인 줄", "본문"], []),
+    (["1. 공사개요", "○ 실외기 교체", "○ 배관 설치"], ["1."]),                    # 번호가 있으면 ○는 본문이다
+    (["○ 실외기 교체", "○ 배관 설치\n- 세부", "① 별첨"], ["○1", "○2", "①"]),      # 앞부분만 되살리고 번호 조항은 남긴다
+    (["표지"] * 11 + ["1. 실외기 XY-K800AB", "2. 배관", "○ 안전모", "○ 신고", "○ 정리"], ["1.", "2."]),
+])
+def test_bullets_split_only_documents_without_numbers(monkeypatch, lines, expected):
+    monkeypatch.setattr(clauses, "read_spec", lambda *a, **k: SpecText("HWP", [Line(x) for x in lines]))
+    _, doc = read_clauses(Path("x.hwp"), DOC, "hwp")
+    assert list(doc.clauses) == expected
+    if lines[0] == "공사개요":
+        assert doc.clauses["○2"].text == "○ 배관 설치\n- 세부" and doc.dropped_preamble == 1
+
+
+@pytest.mark.parametrize("plain, placed, expected", [
+    (["○ 실외기", "○ 배관"], ["실외기 ○ 배관 ○"], ["○1", "○2"]),                  # 다시 읽으면 ○가 줄 앞을 벗어남
+    (["실외기", "○", "배관", "○"], ["○ 실외기", "○ 배관"], ["○1", "○2"]),
+    (["1. 실외기 XY-K800AB"] + ["본문"] * 3, ["2. 배관", "3. 전선"] + ["본문"] * 3, ["1."]),   # 다시 읽으며 글자가 빠짐
+    (["1. 실외기 XY-K800AB", "범위"], ["범위 1. 실외기 XY-K800AB", "2. 배관", "3. 전선"], ["1."]),      # 글자는 남고 조항에서만 빠짐
+    (["○ 실외기 XY-K800AB", "○ 배관"], ["실외기 XY-K800AB", "○", "○ 배관"], ["○1", "○2"]),             # ○ 수가 같으면 그대로
+    (["범위1.", "실외기2.", "다. 배관"], ["1. 범위", "2. 실외기 다.", "3. 배관"], ["1.", "2.", "3."]),   # 처음 읽은 번호는 틀릴 수 있다
+    (["1. 실외기", "2. 실내기 냉방 10 kW", "배관3.", "전선4."],
+     ["1. 실외기 2. 실내기 냉방 10 kW", "3. 배관", "4. 전선"], ["1.", "2."]),                           # 조항 첫 줄이 옆 단에 붙음
+    (["실외기1.", "냉방 용량 28 kW 이상", "배관2.", "실내기3.", "냉방 용량 5 kW 이상", "전선4."],
+     ["1. 실외기 3. 실내기", "냉방 용량 28 kW 이상 냉방 용량 5 kW 이상", "2. 배관 4. 전선"], []),        # 번호까지 밀린 두 단
+    (["1. 실외기", "냉방 용량은 28 kW 이상으로 한다.", "2. 실내기 사양", "배관3.", "전선4."],
+     ["1. 실외기", "냉방 용량은 28 kW 이상으로 한다. 2. 실내기 사양", "3. 배관", "4. 전선"], ["1.", "2."]),
+    (["장비표1."] + [x for i in range(1, 7) for x in ("냉방능력(kW)", f"{i}8.0kW이상")] + ["배관2."],
+     ["1. 장비표"] + [f"냉방능력(kW) {i}8.0kW이상" for i in range(1, 7)] + ["2. 배관"], ["1.", "2."]),     # 이름 칸이 되풀이되는 한 단 표
+    (["실외기1.", "정격냉방능력", "정격난방능력", "냉방소비전력", "28 kW 이상", "31.5 kW 이상", "7.5 kW 이하", "배관2."],
+     ["1. 실외기", "정격냉방능력 28 kW 이상", "정격난방능력 31.5 kW 이상", "냉방소비전력 7.5 kW 이하", "2. 배관"], ["1.", "2."]),   # 칸마다 저장된 표
+    (["1) 냉방 28 kW 이상으로 한다. 2) 난방 31.5 kW 이상으로 한다.", "배관3)", "전선4)"],
+     ["1) 냉방 28 kW 이상으로 한다. 2) 난방 31.5 kW 이상으로 한다.", "3) 배관", "4) 전선"], ["1)", "2)", "3)", "4)"]),   # 한 줄에 쓴 두 조항
+    (["표지", "1. 실외기", "2. 실내기"], ["표지", "○ 공사명", "○ 위치", "본문", "본문", "1. 실외기", "표지 2. 실내기"], ["1.", "2."]),   # ○가 늘어도 번호가 빠짐
+])
+def test_layout_is_used_only_without_losing_text(monkeypatch, plain, placed, expected):
+    def read(path, doc_id, ext, layout=False):
+        return SpecText("PDF", [Line(x, 1) for x in (placed if layout else plain)])
+
+    monkeypatch.setattr(clauses, "read_spec", read)
+    spec, doc = read_clauses(Path("x.pdf"), DOC, "pdf")
+    assert list(doc.clauses) == expected
+    if expected == ["1."]:
+        assert "XY-K800AB" in doc.clauses["1."].text
+
+
+# ---- 용량 숫자와 단위는 한 쌍이어야 한다 ----
+
+@pytest.mark.parametrize("quote, value, unit, ok", [
+    ("냉방 9,000 W, 난방 11 kW", "9,000", "kW", False),
+    ("냉방 9,000 W, 난방 11 kW", "11", "W", False),
+    ("냉방 9,000 W, 난방 11 kW", "9,000", "W", True),
+    ("냉방 9,000 W, 난방 11 kW", "11", "kW", True),
+    ("냉방 10 HP, 난방 28 kW", "10", "kW", False),
+    ("냉방 23.2/26.0 kW", "23.2", "kW", True),              # 단위를 나눠 쓴 값과 범위는 막지 않는다
+    ("냉방 5~7 kW", "5", "kW", True),
+    ("냉방능력(kW) 28.0", "28.0", "kW", True),
+    ("난방 20,000 kcal / hr, 냉방 23 kW", "20,000", "kcal/h", True),
+    ("냉방 9,000 W, 난방 11 kW (XQ9000AB)", "9,000", "kW", False),    # 모델명 속 숫자
+    ("실내기 XY-9000, 냉방 9,000 W, 난방 11 kW", "9,000", "kW", False),
+    ("10) 냉방 10 HP, 난방 28 kW", "10", "kW", False),                # 항목 번호
+    ("정격전압 220 V, 냉방 28 kW", "220", "kW", False),
+    ("소비전력 10 kWh, 냉방 28 kW", "10", "kW", False),
+    ("냉방 12,34 kW 이상", "34", "kW", False),                        # 잘못된 쉼표
+    ("냉방 1,2345 kW 이상", "12345", "kW", False),
+    ("냉방능력(kW)은 28 평시 기준", "28", "kW", True),
+    ("냉방 2 800 W 이하, 난방 4 kW 이하", "2800", "W", False),        # 2,800 W인지 표의 2와 800 W인지 모른다
+    ("실내기 수량(대) 2 풍량(CMH) 냉방능력(W) 2 800 5600", "2800", "W", False),   # 표의 다른 칸을 붙인 값
+    ("실내기|냉방능력(W)|2|800|5600", "2800", "W", False),
+    ("실내기|냉방능력(W)|2|800|5600", "800", "W", False),
+    ("수량(대) 냉방능력(kW) 2 5.6", "2", "kW", False),
+    ("냉방능력 2 800 (W) 이하", "800", "W", False),
+    ("냉방능력(W) 2 800 이하", "800", "W", False),
+    ("냉방 28, 31.5 kW", "28", "kW", True),
+    ("실내기 번호|수량(대)|형식|냉방능력(kW) AC-1|2|천장카세트형|5.6", "2", "kW", False),   # 기기 번호 옆의 수량
+    ("실내기 번호|수량(대)|형식|냉방능력(kW) AC-1|2|천장카세트형|5.6", "5.6", "kW", True),
+    ("냉방능력 5. 6 kW 이상", "6", "kW", False),
+    ("냉방능력 5, 600 W 이상", "600", "W", False),
+    ("냉방 2 800 W 이하, 난방 4 kW 이하", "800", "W", False),
+    ("냉방 2 800 W 이하, 난방 4 kW 이하", "2", "kW", False),
+    ("냉방 28 kW, 12대", "12", "kW", False),
+    ("냉방 12.3,45 kW", "12.3", "kW", False),
+    ("Cooling 28 kW / Heating 31.5 kW", "28", "kW", True),            # '/' 뒤는 단위가 아니다
+    ("Cooling 28 kW / Heating 31.5 kW", "31.5", "kW", True),
+    ("열관류 100 W/㎡, 소비 5 W", "100", "W", False),
+    ("소비전력 0.8 kW/ton, 냉방 28 kW", "0.8", "kW", False),
+    ("냉방부하 100 W/ft²", "100", "W", False),
+    ("1. 냉방 28kW,2. 난방 32kW", "2", "kW", False),
+    ("(1) 냉방 28 kW, (2) 난방 32 kW", "2", "kW", False),
+    ("(1) 냉방 28 kW, (2) 난방 32 kW", "32", "kW", True),
+    ("냉방 용량(23, 28) kW", "28", "kW", True),
+    ("(냉방 28 kW, 32)", "32", "kW", True),                           # 괄호나 문장 끝의 값은 항목 번호가 아니다
+    ("냉방 28 kW, 32.", "32", "kW", True),
+    ("1) 냉방 28 kW 이상 2) 난방 32 kW 이상", "2", "kW", False),        # 문장 중간의 항목 번호
+    ("1) 냉방 28 kW 이상 2) 난방 32 kW 이상", "32", "kW", True),
+    ("냉방 28 kW 이상 (2) 난방 32 kW 이상", "2", "kW", False),
+    ("냉방 28 kW 이상 2. 난방 32 kW 이상", "2", "kW", False),
+    ("냉방 28, 2) 난방 31.5 kW", "2", "kW", False),
+    ("냉방 28, 2) 난방 31.5 kW", "28", "kW", True),
+    ("1) (냉방 28 kW, 32) 이상", "32", "kW", True),                   # 앞에서 연 괄호를 닫는 값
+    ("냉방능력 (28) kW 이상", "28", "kW", True),
+    ("C 28 kW / H 31.5 kW", "28", "kW", True),
+    ("난방 20,000 kcal/h 23.3 kW", "20,000", "kW", False),
+    ("전원 380V,3상 60Hz, 냉방능력 28 kW", "3", "kW", False),         # 단위 없는 숫자가 다른 숫자의 kW를 빌리지 않는다
+    ("3상 380V 냉방능력(kW) 28.0", "3", "kW", False),
+    ("냉방 28kW,1등급", "1", "kW", False),
+    ("실외기 5대 중 2 번 냉방 28 kW", "2", "kW", False),
+    ("풍량 9,000(m³/h), 난방 11 kW", "9,000", "kW", False),
+    ("배관 28(mm), 냉방 32 kW", "28", "kW", False),
+    ("1) 28 kW 이상, 2) 32 kW 이하", "2", "kW", False),
+    ("1) 28 kW 이상, 2) 32 kW 이하", "32", "kW", True),
+    ("냉방 28, 난방 31.5 kW 이상", "28", "kW", True),                 # 뒤 숫자와 단위를 나눠 쓴다
+    ("냉방능력은 28 이상, 난방능력은 31.5 kW 이상", "28", "kW", True),
+    ("냉방 28 또는 32 kW", "28", "kW", True),
+    ("냉방 23 / 26 kW", "23", "kW", True),
+    ("냉방 28 kW / COP 3.5 이상", "28", "kW", True),
+    ("냉방 28 kW / R410A", "28", "kW", True),
+    ("C: 28 kW / H: 31.5 kW", "28", "kW", True),
+    ("냉방능력은 28.0 이상 33.5 kW 이하로 한다", "28.0", "kW", True),
+    ("냉방능력 28.0−33.5 kW", "28.0", "kW", True),
+    ("정격능력(냉방, 난방) 28.0\u00b731.5 kW 이상", "28.0", "kW", True),    # 가운뎃점
+    ("냉방능력은 28.0, 저온난방능력은 25.0 kW 이상", "28.0", "kW", True),
+    ("정격능력 C:28.0kW/H:31.5kW", "28.0", "kW", True),
+    ("실외기 2, 냉방 28 kW", "2", "kW", False),                       # 쉼표 앞 수량은 뒤 숫자의 kW를 나눠 쓰지 않는다
+    ("냉방 실외기 2, 난방 28 kW", "2", "kW", False),
+    ("냉방 23, 28, 32 kW", "28", "kW", True),
+    ("냉방능력: 약 28, 난방능력: 약 31.5 kW", "28", "kW", True),
+    ("1.1 냉방 28 kW 이하", "1.1", "kW", False),
+    ("냉방능력 28.0,31.5,33.5 kW", "31.5", "kW", True),
+    ("냉방능력 22.4kW-28.0kW", "28.0", "kW", True),
+    ("냉방능력은 28 이상이며 난방능력은 31.5 kW 이상", "28", "kW", True),
+    ("냉방능력(kW) | 28.0 | COP | 3.5", "28.0", "kW", True),
+    ("실외기 AB-900, 냉방 28 kW", "900", "kW", False),
+    (",100 kW", "100", "kW", False),                                  # '1,100 kW'에서 잘린 인용문
+    ("28 kW / Max 35 kW", "28", "kW", True),
+    ("소비전력 0.8 kW/heater", "0.8", "kW", False),
+    ("풍량 9,000(CMH), 냉방 11 kW", "9,000", "kW", False),
+    ("냉방 9,000[W] 이상, 난방 11 kW", "9,000", "kW", False),
+    ("냉방 9,000(W/m2), 난방 11 kW", "9,000", "kW", False),
+    ("㉑ 냉방 28 kW", "21", "kW", False),
+    ("냉방 28kW,32kW", "28", "kW", True),
+    ("냉방 28kW,32kW", "32", "kW", True),
+    ("① 냉방 28 kW 이하", "1", "kW", False),                          # 원문자와 항목 번호
+    ("① 냉방 28 kW 이하", "28", "kW", True),
+    ("실외기 ② 냉방 28 kW 이하", "2", "kW", False),
+    ("1. 냉방 28 kW 이하", "1", "kW", False),
+    ("1. 냉방 28 kW 이하", "28", "kW", True),
+    ("냉방 9,000(W) 이상, 난방 11 kW", "9,000", "kW", False),         # 괄호 안 단위
+    ("냉방 9,000(W) 이상, 난방 11 kW", "9,000", "W", True),
+    ("냉방 20,000 (kcal/hr), 난방 23 kW", "20,000", "kW", False),
+    ("냉방능력(kW) 28.0 (EHP)", "28.0", "kW", True),                  # 단위가 아닌 괄호
+])
+def test_capacity_number_and_unit_are_paired(quote, value, unit, ok):
+    why = checks.check_standard_quote(quote, quote, "capacity_kw", value, unit)
+    assert (why is None) == ok, why
+
+
+@pytest.mark.parametrize("quote, value, ok", [
+    ("냉방 및 난방능력은 각각 28, 31.5 kW 이상", "28", True),             # '각각'이 앞 숫자에 용량 이름을 준다
+    ("냉방 및 난방능력은 각각 28, 31.5 kW 이상", "31.5", True),
+    ("냉방능력 28부터 32 kW까지", "28", True),
+    ("냉방능력 28 혹은 31.5 kW", "28", True),
+    ("실외기 번호 2부터 냉방 28 kW 적용", "2", False),                  # 이름 없는 숫자는 '부터'로 단위를 빌리지 않는다
+    ("실외기 번호 2부터 냉방 28 kW 적용", "28", True),
+    ("냉방능력(kW) : (28) 이상", "28", True),                          # 용량 머리글 바로 뒤의 값은 항목 번호가 아니다
+    ("냉방능력(kW) 28. 난방능력(kW) 31.5", "28", True),
+    ("냉방능력(kW) 28. 난방능력(kW) 31.5", "31.5", True),
+    ("1) 냉방 28 이상 2) 난방 32 kW", "28", True),
+    ("1) 냉방능력(kW) 28 이상 2) 난방능력(kW) 32 이상", "28", True),
+    ("1) 냉방능력(kW) 28 이상 2) 난방능력(kW) 32 이상", "2", False),
+    ("냉방능력(kW) 1) 실내기 28 이상 2) 실외기 32 이상", "1", False),      # 머리글 뒤라도 품목 설명이 이어지면 항목 번호다
+    ("냉방능력(kW) 1) 실내기 28 이상 2) 실외기 32 이상", "2", False),
+    ("냉방능력(kW) 1) 실내기 28 이상 2) 실외기 32 이상", "28", True),
+    ("냉방능력(kW) 1) 실내기 28 이상 2) 실외기 32 이상", "32", True),
+    ("냉방능력(kW) (1) 실내기 28 이상 (2) 실외기 32 이상", "1", False),
+    ("냉방능력(kW) (1) 실내기 28 이상 (2) 실외기 32 이상", "28", True),
+    ("냉방능력(kW) 1. 실내기 28 이상 2. 실외기 32 이상", "1", False),
+    ("냉방능력(kW) 1. 실내기 28 이상 2. 실외기 32 이상", "28", True),
+    ("정격능력(kW) 1) 냉방 28 이상 2) 난방 32 이상", "1", False),          # 번호 뒤에 용량 낱말이 와도 번호다
+    ("정격능력(kW) 1) 냉방 28 이상 2) 난방 32 이상", "2", False),
+    ("정격능력(kW) 1) 냉방 28 이상 2) 난방 32 이상", "28", True),
+    ("정격능력(kW) 1) 냉방 28 이상 2) 난방 32 이상", "32", True),
+    ("정격능력(kW) (1) 냉방 28 이상 (2) 난방 32 이상", "1", False),
+    ("정격능력(kW) (1) 냉방 28 이상 (2) 난방 32 이상", "28", True),
+    ("정격능력(kW) 1. 냉방 28 이상 2. 난방 32 이상", "1", False),
+    ("정격능력(kW) 1. 냉방 28 이상 2. 난방 32 이상", "28", True),
+    ("실외기 수량 2 이상 각각 냉방능력 28 kW 이상", "2", False),           # '각각', '모두'는 앞 숫자의 단위를 빌려 주지 않는다
+    ("실외기 수량 2 이상 각각 냉방능력 28 kW 이상", "28", True),
+    ("실외기 수량 2 이상 모두 냉방능력 28 kW 이상", "2", False),
+    ("실외기 수량 2 이상 모두 냉방능력 28 kW 이상", "28", True),
+    ("Cooling 28 kW / Heating 31.5 kW", "28", True),
+    ("실외기 2대, 냉방 28 kW", "2", False),
+    ("3상 380V 60Hz, 냉방 28 kW", "3", False),
+    ("냉방 23/26 kW", "23", True),
+])
+def test_capacity_sharing_words_and_header_values(quote, value, ok):
+    why = checks.check_standard_quote(quote, quote, "capacity_kw", value, "kW")
+    assert (why is None) == ok, why
+
+
+@pytest.mark.parametrize("quote, value, ok", [
+    ("1.5 kW 이상", "1.5", True), ("1.5 ㎾ 이상", "1.5", True), ("1.5 (kW) 이상", "1.5", True),
+    ("1.1 냉방능력(kW) 28", "1.1", False), ("1.1 냉방능력(kW) 28", "28", True),
+])
+def test_clause_number_equal_to_value_is_kept_when_unit_follows(quote, value, ok):
+    no = quote.split()[0]
+    source = quote if no == "1.1" else f"1.5 실내기 냉방능력은 {quote}으로 한다."
+    assert (checks.check_standard_quote(quote, source, "capacity_kw", value, "kW", clause_no=no) is None) == ok
+
+
+@pytest.mark.parametrize("no, value, ok", [("1.1", "1.1", False), ("1.1#2", "1.1", False), ("1.1", "28.0", True),
+                                           ("2.3", "1.1", True), ("1.", "1.1", True)])
+def test_own_decimal_clause_number_is_not_capacity(no, value, ok):
+    quote = "1.1 냉방능력(kW) 28.0"
+    assert (checks.check_standard_quote(quote, quote, "capacity_kw", value, "kW", clause_no=no) is None) == ok
+
+
+def test_postprocess_passes_the_clause_number(tmp_path):
+    ctx, doc = _ctx(write_pdf(tmp_path / "spec.pdf", [["1. Scope", "2. Unit"]]))
+    task = MODULE.prepare(ctx, doc)[0]
+    text = "1.1 냉방능력(kW) 28.0"
+    task = task.model_copy(update={"private": {**task.private, "clauses": {"1.1": text}, "tree": {}}})
+    for value, code in (("1.1", "AI_NO_EVIDENCE"), ("28.0", None)):
+        c, = MODULE.postprocess(task, {"task": "SPEC_RULES", "rules": [
+            rule(no="1.1", attr="capacity_kw", op=">=", value=value, unit="kW", quote=text)]})
+        assert c.hold_code == code
+
+
+def test_to_kw_accepts_thousands_commas_only():
+    assert checks.to_kw("9,000", "W") == (9.0, None)
+    for value in ("1,2", "1,", "12,34"):
+        assert checks.to_kw(value, "kW")[0] is None, value

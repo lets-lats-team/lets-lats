@@ -108,6 +108,8 @@ def compare_documents(job, layers, graph, docs, plans, budget, checkpoint, first
     if not docs:
         return
     roles = {ROLE_BY_DOCUMENT[doc["role"]] for doc in docs}
+    if "L2" in roles and "E1" in plans:      # 내역서의 애매한 시트를 E1이 먼저 판단한다
+        roles.add("E1")
     routes = {role: plans[role][1] for role in roles}
     providers = {role: routing.provider(role) for role, routing in routes.items()}
     verifiers = {role: routing.verifier_provider(role) for role, routing in routes.items()}

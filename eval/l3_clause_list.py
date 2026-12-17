@@ -21,12 +21,11 @@ sys.path.insert(0, str(APP))
 sys.path.insert(0, str(HERE))
 
 from worker.roles.contract import RoleInputError  # noqa: E402
-from worker.roles.l3_spec.clauses import split_clauses  # noqa: E402
-from worker.roles.l3_spec.reader import read_spec  # noqa: E402
+from worker.roles.l3_spec.clauses import read_clauses  # noqa: E402
 from l3_eval.answers import COLLECT, NOTICE_SUFFIX, documents  # noqa: E402  (시방서, 공고문 경로는 여기 한 곳)
 FIELDS = ["세트", "파일", "순서", "clause_no", "상위 clause_no", "단계", "쪽", "첫 줄", "글자 수", "하위 조항 수", "메모"]
 KIND = {"chapter": "장", "box": "□", "attach": "첨부, 서식", "decimal": "소수점 번호", "num_dot": "1.",
-        "hangul": "가.", "paren_r": "1)", "paren_both": "(1)", "circled": "①"}
+        "hangul": "가.", "paren_r": "1)", "paren_both": "(1)", "circled": "①", "bullet": "○"}
 
 
 def main() -> int:
@@ -40,11 +39,10 @@ def main() -> int:
             print(f"{key}: 원본 없음, 건너뜀 ({pat})")
             continue
         try:
-            spec = read_spec(path, UUID(int=0), path.suffix)
+            spec, doc = read_clauses(path, UUID(int=0), path.suffix)
         except RoleInputError as e:
             print(f"{key} {path.name}: {e.code}, 건너뜀")
             continue
-        doc = split_clauses(spec)
         rows = []
         for i, c in enumerate(doc.clauses.values(), 1):
             pages = c.pages

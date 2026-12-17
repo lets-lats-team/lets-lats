@@ -2,6 +2,7 @@
 
 - PDF는 쪽마다 글자를 읽고 쪽 번호 줄("- 3 -")은 뺀다.
   글자층이 없는 쪽은 image_pages에 남긴다 (문서 이미지 표 역할의 몫. L3는 읽지 않고 기록만 한다)
+  layout이면 글자를 쪽 안의 위치 순서로 읽는다 (번호가 제목 뒤로 밀려 읽히는 PDF용. clauses.read_clauses가 고른다)
 - HWP 5.0과 HWPX는 문단을 읽는다. 쪽 번호는 PDF에만 붙인다.
 - 읽지 못하면 RoleInputError: 암호화 ENCRYPTED, 글자 없음 EMPTY, 파서 예외 PARSE_FAILED
 
@@ -58,7 +59,7 @@ def clean(s: str) -> str:
     return "".join(ch for ch in s if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cn", "Co", "Cs"))
 
 
-def _read_pdf(path: Path, doc_id: UUID) -> SpecText:
+def _read_pdf(path: Path, doc_id: UUID, layout: bool = False) -> SpecText:
     import pypdf
     try:
         r = pypdf.PdfReader(str(path))
@@ -66,7 +67,11 @@ def _read_pdf(path: Path, doc_id: UUID) -> SpecText:
             raise RoleInputError("ENCRYPTED", doc_id, "암호화된 PDF")
         lines, image_pages = [], []
         for i, page in enumerate(r.pages, 1):
-            raw = [clean(t) for t in (page.extract_text() or "").splitlines()]
+            text = (page.extract_text(extraction_mode="layout", layout_mode_strip_rotated=False) if layout
+                    else page.extract_text())
+            raw = [clean(t) for t in (text or "").splitlines()]
+            if layout:      # 위치를 맞추려고 넣은 줄 안의 긴 공백은 하나로. 들여쓰기는 조항 단계 판정에 쓴다
+                raw = [re.sub(r"(?<=\S)\s+", " ", t).rstrip() for t in raw if t.strip()]
             body = [t for t in raw if not PAGE_NO.match(t)]
             if sum(len("".join(t.split())) for t in body) < MIN_PAGE_CHARS:
                 image_pages.append(i)
@@ -221,10 +226,10 @@ def _read_hwpx(path: Path, doc_id: UUID) -> Iterator[str]:
             yield from _hwpx_paragraphs(root)
 
 
-def read_spec(path: Path, doc_id: UUID, extension: str) -> SpecText:
+def read_spec(path: Path, doc_id: UUID, extension: str, layout: bool = False) -> SpecText:
     ext = extension.lower().lstrip(".")
     if ext == "pdf":
-        return _read_pdf(path, doc_id)
+        return _read_pdf(path, doc_id, layout)
     if ext not in EXTENSIONS:
         raise RoleInputError("UNSUPPORTED_FORMAT", doc_id, f"지원하지 않는 확장자 {ext}")
     try:
