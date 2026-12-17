@@ -22,7 +22,9 @@ public record TopologyView(
             @Schema(description = "이 묶음에 속한 실내기 수", example = "3") int indoorUnitCount,
             List<Pipe> pipes,
             List<Terminal> terminals,
-            List<Unit> units) {
+            List<Unit> units,
+            @Schema(description = "같은 후보 번호의 접속을 모두 확인한 뒤 함께 적용한다. 좌표 단위는 mm다")
+            List<TopologyHints.LinkHint> suggestions) {
     }
 
     @Schema(name = "TopologyPipe", description = "배관 폴리라인(mm)")

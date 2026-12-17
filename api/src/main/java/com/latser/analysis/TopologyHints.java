@@ -1,10 +1,13 @@
 package com.latser.analysis;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.latser.common.Nullable;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.util.List;
@@ -25,8 +28,12 @@ public record TopologyHints(
             @NotNull @Size(min = 2, max = 2) List<@NotNull Double> from,
             @Schema(description = "도착 좌표 [x, y](mm)", example = "[3500.0, 2000.0]")
             @NotNull @Size(min = 2, max = 2) List<@NotNull Double> to,
-            @Schema(description = "층 차이. 층(to) - 층(from)", example = "2")
-            @NotNull @Min(-100) @Max(100) Integer floors) {
+            @Schema(description = "층 차이. 층(to) - 층(from)", example = "0")
+            @NotNull @Min(-100) @Max(100) Integer floors,
+            @Schema(description = "도면에서 다시 확인할 같은 층 연결 후보 묶음. 직접 지정하면 생략한다",
+                    example = "GAP-1234567890abcdef")
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Nullable @Pattern(regexp = "(CONTACT|GAP)-[0-9a-f]{16}") String candidate) {
     }
 
     @Schema(name = "TopologyUnitHint", description = "장비 종류 지정")

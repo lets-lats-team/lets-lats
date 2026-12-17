@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { Analysis, Project, TopologyHints } from '../src/api/contracts';
 import { a03Body, reanalysisBody } from '../src/lib/reanalysis';
 import { brokenTopology } from '../src/api/mock/topology';
-import { holdLabel, linkSummary } from '../src/lib/topology';
+import { groupSelected, holdLabel, linkSummary } from '../src/lib/topology';
 
 /* ---------- 본문 · 맞춰 보기 (브라우저 없이) ---------- */
 
@@ -56,8 +56,65 @@ test('Mock 맞춰 보기: 좌표가 같은 지정만 맞고, 못 찾은 지정 �
   expect(holdLabel('SOMETHING_NEW')).toBe('확인 필요');
 });
 
-/* ---------- 화면 (Mock) ---------- */
+test('같은 번호라도 일부만 지정하거나 좌표가 다르면 묶음 선택을 표시하지 않는다', () => {
+  const rows: TopologyHints['links'] = [1, 2].map((x) => ({
+    from: [x, 0], to: [x, 10], floors: 0, candidate: 'CONTACT-0123456789abcdef',
+  }));
+  expect(groupSelected(rows, [rows[1], rows[0]])).toBe(true);
+  expect(groupSelected(rows, [rows[0]])).toBe(false);
+  expect(groupSelected(rows, [rows[0], rows[0]])).toBe(false);
+  expect(groupSelected(rows, [rows[0], { ...rows[1], to: [2, 11] }])).toBe(false);
+});
 
+test.describe('같은 층 연결 후보', () => {
+  test.use({ baseURL: 'http://localhost:5175' });
+  test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 시험');
+
+  test('실내기 0대 묶음에서도 실외기 접속을 함께 선택하고 취소한 뒤 적용한다', async ({ page, isMobile }) => {
+    const links = [101, 303].map((x) => ({
+      from: [x, 1000], to: [x, 1010.967], floors: 0, candidate: 'CONTACT-0123456789abcdef',
+    }));
+    const topology = brokenTopology();
+    const fragment = { ...topology.fragments[0], indoorUnitCount: 0, suggestions: links };
+    const posted: unknown[] = [];
+    await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
+      const req = route.request();
+      if (req.method() === 'POST') {
+        posted.push(req.postDataJSON());
+        return route.fulfill({ status: 202, json: { analysisId: 'an-2' } });
+      }
+      const path = new URL(req.url()).pathname;
+      if (path.endsWith('/topology')) return route.fulfill({ json: { ...topology, fragments: [fragment] } });
+      if (path.endsWith('/projects/pr-1')) return route.fulfill({ json: {
+        projectId: 'pr-1', name: '연결 확인',
+        documents: [{ documentId: 'd1', fileName: 'a.dxf', fileSize: 10, role: 'DRAWING', createdAt: '2026-12-16T00:00:00Z' }],
+        analyses: [
+          { analysisId: 'an-1', drawingId: 'd1', state: 'REVIEW', exports: [], createdAt: '2026-12-16T00:00:00Z' }],
+      } });
+      if (path.endsWith('/analyses/an-1')) return route.fulfill({ json: {
+        analysisId: 'an-1', projectId: 'pr-1', state: 'REVIEW', stage: null, layers: analysis.layers,
+        input: { ...analysis.input, topologyHints: null }, systems: [], reviewItems: [],
+      } });
+      return route.fulfill({ status: 404, json: {} });
+    });
+    await page.goto('/#link?p=pr-1');
+    const guide = page.getByRole('button', { name: '사용 가이드 닫기' });
+    if (await guide.count()) await guide.click();
+    if (isMobile) await page.getByRole('button', { name: /연결 후보 1/ }).click();
+    const choose = page.getByRole('button', { name: '접속 2곳 함께 선택' });
+    await expect(page.getByText(/10.967 mm/).first()).toBeVisible();
+    await choose.click();
+    await page.getByRole('button', { name: '선택 취소' }).click();
+    await expect(page.getByRole('button', { name: /적용.*새 분석/ })).toBeDisabled();
+    await choose.click();
+    await page.getByRole('button', { name: /적용.*새 분석/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ topologyHints: { links } });
+  });
+});
+
+/* ---------- 화면 (Mock) ---------- */
 test.describe('배관 잇기 화면', () => {
   test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'Mock 시험');
 

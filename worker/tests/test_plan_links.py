@@ -78,7 +78,7 @@ def test_two_branches_share_one_original_line():
     assert sum(cg.length_units(p.points) for p in parts) == pytest.approx(3400)
 
 
-def linked(case="", level="옥상", manual=()):
+def linked(case="", level="옥상", manual=(), offset=0, inner=10, gap=None):
     doc = ezdxf.new()
     m = doc.modelspace()
     shaft = doc.blocks.new("shaft")
@@ -90,7 +90,7 @@ def linked(case="", level="옥상", manual=()):
     block = doc.blocks.new("EHP-10~14HP 20HP" if case == "conflict" else "EHP-10~14HP")
     block.add_line((0, -300), (0, 100))
     block.add_line((-300, -300), (-300, 100))
-    block.add_line((-10, -300), (-10, 100))
+    block.add_line((-inner, -300), (-inner, 100))
     m.add_blockref(block.name, (-1000, 0), dxfattribs={"layer": "U"})
     if case == "split":
         junction(m, lambda x, y: (-x, y))
@@ -99,7 +99,7 @@ def linked(case="", level="옥상", manual=()):
         m.add_blockref("IDU-2", (500, -200), dxfattribs={"layer": "U"})
     else:
         junction(m, lambda x, y: (x, y))
-        pipe(m, (0, -200), ({"gap": -989, "inside": -1010}.get(case, -1000), -200))
+        pipe(m, (0, -200), ({"gap": -989, "inside": -1010}.get(case, -1000+offset), -200))
     pipe(m, (-1000, 0), (1000, 0))
     frames = {FRAME: level}
     for j in range(3):
@@ -120,12 +120,142 @@ def linked(case="", level="옥상", manual=()):
             row = "3(2F) - 12HP"
         if not (case == "no_table" and j == 2):
             m.add_text(row).set_placement((2000, y+300))
-    pipe(m, (1000, 24000), (3000, 24000))
+    if gap is None:
+        pipe(m, (1000, 24000), (3000, 24000))
+    else:
+        pipe(m, (1000, 24000), (1800, 24000))
+        pipe(m, (1800+gap, 24000), (3000, 24000))
     doc.blocks.new("IDU").add_point((0, 0))
     m.add_blockref("IDU", (3000, 24000), dxfattribs={"layer": "U"})
     reader = cg._Reader(doc, ROLES, frames, tuple(frames))
     reader.manual_points = manual
     return cg._Graph(reader, 1)
+
+
+@pytest.mark.parametrize("depth,inner,connected", [(3.5, 3.5000253, True), (5, 5, True), (5.01, 5.01, False), (4, 9, False)])
+def test_crossing_requires_both_real_edges(depth, inner, connected):
+    g = linked(offset=-depth, inner=inner)
+    cg.cad_plan_links.connect(g)
+    assert bool(g.auto_risers) == connected
+    assert not g.suggestions
+
+
+@pytest.mark.parametrize("scale,angle", [(1, 90), (1000, 37)])
+@pytest.mark.parametrize("case", ["gap", "crossing", "neighbor", "oblique"])
+def test_contact_uses_real_block_face_after_transform(scale, angle, case):
+    doc = ezdxf.new()
+    m = doc.modelspace()
+    block = doc.blocks.new("12HP")
+    for x in (0, 3.5, 500):
+        block.add_line((x, -400), (x, 400))
+    insert = m.add_blockref(block.name, (0, 0), dxfattribs={
+        "layer": "U", "rotation": angle, "xscale": 1/scale, "yscale": 1/scale,
+    })
+
+    def at(x, y):
+        return insert.matrix44().transform((x, y, 0))
+
+    pipe(m, at(-900, 200), at(0, 200))
+    pipe(m, at(-900, -150 if case == "oblique" else -200), at(3.5 if case == "crossing" else -11, -200))
+    if case == "neighbor":
+        m.add_blockref(block.name, at(-14, -200), dxfattribs={
+            "layer": "U", "rotation": angle, "xscale": 1/scale, "yscale": 1/scale,
+        })
+    g = graph(doc, scale=scale)
+    root = ("n", 0)
+    opened = [v for v in g.kind if g.kind[v] == "OPEN" and math.dist(g.at[v], tuple(at(-11, -200))[:2]) < 20/scale]
+    assert len(opened) == 1
+    pairs = cg.cad_connections.contacts(g, root, opened)
+    if case == "gap":
+        assert len(pairs) == 1 and math.dist(*pairs[0])*scale == pytest.approx(11)
+    elif case == "crossing":
+        assert pairs == []
+    else:
+        assert pairs is None
+
+
+def test_confirmation_is_all_or_nothing():
+    g = linked()
+    pairs = [((0, 0), (0, 11)), ((100, 0), (100, 11))]
+    assert not cg.cad_connections.confirm(g, 0, "CONTACT", pairs)
+    a, b = g.suggestions[0]
+    for rows in ([a], [a, a], [a, b, b], [a, dict(b, to=[100, 12])]):
+        g.confirmations = rows
+        assert not cg.cad_connections.confirm(g, 0, "CONTACT", pairs)
+        assert g.confirmations == rows
+    g.confirmations = [b, a]
+    assert cg.cad_connections.confirm(g, 0, "CONTACT", pairs)
+    assert not g.confirmations
+
+
+@pytest.mark.parametrize("distance,offered", [(11, True), (15, True), (15.01, False)])
+def test_outdoor_gap_needs_confirmation(distance, offered):
+    g = linked(offset=distance)
+    cg.cad_plan_links.connect(g)
+    assert not g.auto_risers and bool(g.suggestions) == offered
+    if offered:
+        rows, = g.suggestions.values()
+        fresh = linked(offset=distance)
+        fresh.confirmations = rows.copy()
+        cg.cad_plan_links.connect(fresh)
+        assert fresh.auto_risers and not fresh.confirmations
+        root, = [v for v in fresh.kind if fresh.kind[v] == "OUTDOOR"]
+        seg, = cg._tree(fresh, fresh.r, root, {}, {}, 0.001, 3)[2]
+        assert seg["lengthM"] is None and seg["heightDiffM"] == -6
+        assert seg["outdoorAssembly"]["feeds"]
+
+
+@pytest.mark.parametrize("gap,offered", [(360, True), (500, True), (500.01, False)])
+def test_floor_gap_preserves_original_pipes(gap, offered):
+    g = linked(gap=gap)
+    cg.cad_plan_links.connect(g)
+    cg.cad_connections.gaps(g)
+    assert bool(g.suggestions) == offered
+    if offered:
+        rows, = g.suggestions.values()
+        g.confirmations = rows.copy()
+        cg.cad_connections.gaps(g)
+        assert not g.confirmations
+        root, = [v for v in g.kind if g.kind[v] == "OUTDOOR"]
+        assert cg._hold_reason(g, *g.component(root)) is None
+        seg, = cg._tree(g, g.r, root, {}, {}, 0.001, 3)[2]
+        assert seg["lengthM"] is None
+        assert sum(cg.length_units(p.points) for p in g.r.pipes) == pytest.approx(5000-gap)
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("clear", 1), ("two_sources", 0), ("obstacle", 0), ("other_layer", 1), ("crossing", 0),
+    ("ambiguous", 0), ("reverse", 0),
+])
+def test_only_unambiguous_gap_between_equipment_and_supply(case, expected):
+    doc = ezdxf.new()
+    m = doc.modelspace()
+    for name, pos in (("ODU", (0, 0)), ("IDU", (1800, 1000))):
+        doc.blocks.new(name).add_point((0, 0))
+        m.add_blockref(name, pos, dxfattribs={"layer": "U"})
+    pipe(m, (0, 0), (600, 0))
+    pipe(m, (960, 0), (1800, 0))
+    pipe(m, (1800, 0), (1800, 1000))
+    if case == "two_sources":
+        pipe(m, (1800, 0), (2600, 0))
+        pipe(m, (2960, 0), (3600, 0))
+        m.add_blockref("ODU", (3600, 0), dxfattribs={"layer": "U"})
+    if case == "obstacle":
+        doc.blocks.new("12HP").add_lwpolyline([(-80, -80), (80, -80), (80, 80), (-80, 80)], close=True)
+        m.add_blockref("12HP", (780, 0), dxfattribs={"layer": "U"})
+    if case in ("other_layer", "ambiguous", "crossing"):
+        e = pipe(m, (780, -800 if case == "crossing" else 260), (780, 1000))
+        if case == "other_layer":
+            e.dxf.layer = "P2"
+    if case == "reverse":
+        m.query("LINE").first.dxf.start = (800, 0)
+        pipe(m, (0, 0), (0, -800))
+        pipe(m, (0, -800), (800, -800))
+        pipe(m, (800, -800), (800, 0))
+    reader = cg._Reader(doc, {**ROLES, "P2": "REFRIGERANT_PIPE"}, {FRAME: "1층"}, (FRAME,))
+    g = cg._Graph(reader, 1)
+    cg.cad_connections.gaps(g)
+    assert len(g.suggestions) == expected
 
 
 def test_three_floors_and_two_outdoor_feeds():

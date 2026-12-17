@@ -76,6 +76,7 @@ class TopologyTest {
                 {"mmPerUnit": 1000.0, "holdReason": "NO_OUTDOOR",
                  "pipes": [{"points": [[6.0, 1.0], [8.0, 1.0]]}],
                  "terminals": [{"x": 6.0, "y": 1.0, "kind": "OPEN"}],
+                 "suggestions": [{"from":[6000,1000],"to":[6360,1000],"candidate":"GAP-1234567890abcdef","floors":0}],
                  "candidates": [{"x": 8.0, "y": 1.0, "kind": "UNIT"}]}""");
 
         mvc.perform(get("/api/analyses/{id}/topology", analysisId))
@@ -95,6 +96,9 @@ class TopologyTest {
                 .andExpect(jsonPath("$.fragments[1].holdReason").value("NO_OUTDOOR"))
                 .andExpect(jsonPath("$.fragments[1].indoorUnitCount").value(0))
                 .andExpect(jsonPath("$.fragments[1].terminals[0].kind").value("OPEN"))
+                .andExpect(jsonPath("$.fragments[0].suggestions", hasSize(0)))
+                .andExpect(jsonPath("$.fragments[1].suggestions[0].to[0]").value(6360.0))
+                .andExpect(jsonPath("$.fragments[1].suggestions[0].candidate").value("GAP-1234567890abcdef"))
                 .andExpect(jsonPath("$.fragments[1].units[0].kind").value("UNIT"));
     }
 
@@ -189,6 +193,21 @@ class TopologyTest {
         mvc.perform(get("/api/analyses/{id}", legacy))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.input.topologyHints").value(nullValue()));
+    }
+
+    @Test
+    void confirmedCandidatesAreOnlyForTheSameFloor() throws Exception {
+        String req = """
+                {"drawingId":"%s","layerRoles":{"PIPE":"REFRIGERANT_PIPE"},
+                 "topologyHints":{"links":[{"from":[1,2],"to":[1,5],"floors":%d,"candidate":"%s"}]},
+                 "requestId":"%s"}""";
+        String id = "CONTACT-0123456789abcdef";
+        postAnalysis(req.formatted(drawingId, 1, id, UUID.randomUUID())).andExpect(status().isBadRequest());
+        postAnalysis(req.formatted(drawingId, 0, "unknown", UUID.randomUUID())).andExpect(status().isBadRequest());
+        String created = postAnalysis(req.formatted(drawingId, 0, id, UUID.randomUUID()))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        mvc.perform(get("/api/analyses/{id}", JSON.readTree(created).get("analysisId").asString()))
+                .andExpect(jsonPath("$.input.topologyHints.links[0].candidate").value(id));
     }
 
     @Test

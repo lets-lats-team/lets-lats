@@ -328,8 +328,9 @@ class OpenApiContractTest {
                 Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments"),
                 Set.of());
         assertShape("TopologyFragment",
-                Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units"),
+                Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units", "suggestions"),
                 Set.of("holdReason"));
+        assertShape("TopologyLinkHint", Set.of("from", "to", "floors"), Set.of("candidate"));
         assertShape("Layer", Set.of("name", "entityCounts", "textSamples"), Set.of("role", "aiCandidate"));
         assertShape("LayerAiCandidate", Set.of("role", "evidenceSamples"), Set.of("status", "reason", "holdCode", "disagreedRoles"));
         assertShape("ManualSourceRef", Set.of("kind", "sourceRefId", "documentId", "note"), Set.of("documentId", "measuredAt"));

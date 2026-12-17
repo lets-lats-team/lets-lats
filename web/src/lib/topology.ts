@@ -1,4 +1,24 @@
-import type { Topology } from '../api/contracts';
+import type { Topology, TopologyLink } from '../api/contracts';
+
+export function connectionGroups(t: Topology) {
+  const groups = new Map<string, { f: number; links: TopologyLink[] }>();
+  t.fragments.forEach((fr, f) => {
+    for (const link of fr.suggestions ?? []) {
+      if (!link.candidate) continue;
+      const group = groups.get(link.candidate) ?? { f, links: [] };
+      group.links.push(link);
+      groups.set(link.candidate, group);
+    }
+  });
+  return groups;
+}
+
+export function groupSelected(group: TopologyLink[], links: TopologyLink[]) {
+  const selected = links.filter((l) => l.candidate === group[0].candidate);
+  return selected.length === group.length && group.every((row) => selected.some((l) =>
+    l.floors === 0 && l.from[0] === row.from[0] && l.from[1] === row.from[1]
+    && l.to[0] === row.to[0] && l.to[1] === row.to[1]));
+}
 
 /** 묶음 보류 사유. 새 값이 더해질 수 있어 모르는 값은 "확인 필요" */
 const HOLD: Record<string, string> = {
