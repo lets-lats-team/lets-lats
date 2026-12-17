@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-11 s9-4 doc2 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-12 s9-4 doc2 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -143,6 +143,9 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
             "model": model, "promptVersion": module.prompt_version}
         if hold == "AI_DISAGREE":                        # 담당자가 고르도록 두 모델의 역할을 함께 남긴다
             out[r.pair_key]["disagreedRoles"] = [x.value["role"] for x in r.candidates.values() if x.value["role"] in LAYER_ROLES]
+    for layer in layers:
+        if candidate := out.get(layer["name"]):
+            hold_gas_pipe(layer, candidate)
     # 후보가 나온 레이어만 근거 검사에 쓴 예시를 저장한다. 내부 집계는 저장하지 않는다.
     layers[:] = [row.get("_original", row) for row in layers]
     samples = {name: row["textSamples"] for task in tasks for name, row in task.private["layers"].items()
@@ -153,6 +156,23 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
     log.info("analysis %s L1 결과 %s, 레이어 %s", job["id"], dict(Counter(r.hold_code or r.status for r in results)),
              dict(Counter(c["status"] for c in out.values())))
     return out
+
+
+def hold_gas_pipe(layer, candidate):
+    """가스관 용도가 불분명하면 냉매 후보만 빼고 다른 역할은 남긴다."""
+    alternatives = candidate.get("disagreedRoles", [])
+    unknown_line = (candidate["role"] == "UNKNOWN" and candidate["status"] != "HELD"
+                    and any(layer["entityCounts"].get(k) for k in LINE_TYPES))
+    if not unknown_line and candidate["role"] != "REFRIGERANT_PIPE" and "REFRIGERANT_PIPE" not in alternatives:
+        return
+    warning = role_check.gas_pipe_warning(layer)
+    if not warning:
+        return
+    if candidate["role"] == "REFRIGERANT_PIPE":
+        candidate["role"] = "UNKNOWN"
+    if alternatives:
+        candidate["disagreedRoles"] = [role for role in alternatives if role != "REFRIGERANT_PIPE"]
+    candidate.update(status="HELD", reason=warning)
 
 
 def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict) -> None:

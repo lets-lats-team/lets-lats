@@ -21,6 +21,21 @@ def example():
     return doc, cad.layer_summary(doc, equipment=True), inp, cad_graph.build(doc, roles, inp)
 
 
+@pytest.mark.parametrize("name", ["도시가스-DVM_PIPE", "DVM_PIPE-GAS", "냉매_LNG", "DVM_PIPE_의료가스"])
+def test_gas_layer_is_not_suggested_even_if_it_completes_a_system(name):
+    doc, _, inp, graph = example()
+    for entity in doc.modelspace():
+        if entity.dxf.layer == "DVM_PIPE":
+            entity.dxf.layer = name
+    roles = inp["layerRoles"]
+    roles[name] = roles.pop("DVM_PIPE")
+    assert role_check.suggest(doc, cad.layer_summary(doc), inp, graph, lambda: None) is None
+
+    # 사용자가 직접 지정한 역할은 재분석에도 그대로 쓴다.
+    roles[name] = "REFRIGERANT_PIPE"
+    assert cad_graph.build(doc, roles, inp)["stats"]["trees"] == 2
+
+
 def test_missing_independent_system():
     doc, layers, inp, graph = example()
     saved = deepcopy((layers, inp, graph))
