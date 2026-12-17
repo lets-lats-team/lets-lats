@@ -3,11 +3,13 @@ import itertools
 import logging
 import re
 import subprocess
+from collections import defaultdict
 from pathlib import Path
 
 import ezdxf
 from ezdxf import recover
 
+from . import cad_geometry as geo
 from .errors import JobError
 
 log = logging.getLogger("worker")
@@ -256,7 +258,63 @@ def _block_name(entity) -> str | None:
     return None
 
 
-def layer_summary(doc, attribs: bool = True) -> list[dict]:
+_HP = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,2})? {0,3}HP", re.I | re.ASCII)
+_HP_BLOCK = re.compile(r"(?<![A-Z0-9.])" + _HP.pattern + r"(?![A-Z0-9])", re.I | re.ASCII)
+_EXCLUDE = re.compile(
+    r"기존|철거|범례|일람표|기호표|리모컨|제어|치수|점검구|설치공간|풍향|분지관|취출구|"
+    r"EXIST|DEMO|LEGEND|TABLE|SCHEDULE|REMOTE|CONTROL|DIMENSION|INDEX|_DIA$", re.I)
+
+
+def _excluded(name):
+    return _EXCLUDE.search(name) or geo._NOT_INDOOR.search(name.upper())
+
+
+class _Equipment:
+    """블록 이름은 남기지 않고 다른 정의에서 종류와 용량이 각각 확인되는지 본다."""
+    def __init__(self):
+        self.counts = dict(unitBlocks=0, formBlocks=0, hpBlocks=0, hpTexts=0)
+        self.sample = None
+        self.first = None
+        self.distinct = False
+
+    def block(self, doc, name):
+        if _excluded(name):
+            return
+        unit = bool(geo.unit_kinds(name))
+        form = geo.indoor_form(name)
+        hp = bool(_HP_BLOCK.search(name))
+        if not (unit or form or hp):
+            return
+        block = doc.blocks.get(name)
+        if block is None:
+            return
+        handle = block.block_record_handle
+        if self.first is None:
+            self.first = handle
+        self.distinct |= handle != self.first
+        self.counts["unitBlocks"] += unit
+        self.counts["formBlocks"] += form
+        self.counts["hpBlocks"] += hp
+
+    def text(self, text):
+        if _HP.fullmatch(text):
+            self.counts["hpTexts"] += 1
+            self.sample = self.sample or text
+
+    def enrich(self, layer, ordinary):
+        c = self.counts
+        if not (self.distinct and c["hpBlocks"] and (c["unitBlocks"] or c["formBlocks"])):
+            return layer
+        texts = layer["textSamples"]
+        if _excluded(layer["name"]) or any(_EXCLUDE.search(t) for t in texts):
+            return layer
+        if self.sample and not any(_HP.fullmatch(t) for t in texts) and ordinary:
+            # 일반 글자 한 칸만 바꾸고 블록 속성 값은 그대로 둔다.
+            texts = [*texts[:ordinary - 1], self.sample, *texts[ordinary:]]
+        return {**layer, "textSamples": texts, "equipmentHints": c, "_original": layer}
+
+
+def layer_summary(doc, attribs: bool = True, *, equipment: bool = False) -> list[dict]:
     """레이어마다 개체 종류별 수와 글자 예시. 모델 공간과 거기서 쓰인 블록 안 개체를 센다. 레이어 표에만 있고 개체가 없는 레이어도 넣는다.
 
     DXF 레이어 이름은 대소문자를 가리지 않으므로 한 레이어로 모으고 표시는 레이어 표의 표기를 쓴다. doc은 read_dxf가 연 문서다."""
@@ -272,6 +330,8 @@ def layer_summary(doc, attribs: bool = True) -> list[dict]:
         return key
 
     attrib_texts: dict[str, list[str]] = {}
+    hints = defaultdict(_Equipment)
+    space = doc.modelspace()
 
     def sample(bucket: dict[str, list[str]], key: str, text: str) -> None:
         text = _clean(text)
@@ -281,13 +341,20 @@ def layer_summary(doc, attribs: bool = True) -> list[dict]:
     for layer in doc.layers:
         slot(layer.dxf.name)
     # 모델 공간 글자가 예시 앞자리를 먼저 차지한다
-    for entity in itertools.chain(doc.modelspace(), _block_entities(doc)):
+    for entity in itertools.chain(space, _block_entities(doc)):
         key = slot(entity.dxf.layer)
         kind = entity.dxftype()
         counts[key][kind] = counts[key].get(kind, 0) + 1
         if kind in TEXT_TYPES:
-            sample(texts, key, entity.plain_text() if kind == "MTEXT" else entity.dxf.text)
-        elif kind == "INSERT" and attribs:
+            text = entity.plain_text() if kind == "MTEXT" else entity.dxf.text
+            sample(texts, key, text)
+            if equipment and entity.dxf.owner == space.block_record_handle:
+                hints[key].text(text.strip())
+        elif kind == "INSERT":
+            if equipment and entity.dxf.owner == space.block_record_handle:
+                hints[key].block(doc, entity.dxf.name)
+            if not attribs:
+                continue
             for attrib in entity.attribs:
                 if attrib.is_invisible:               # 장비 내부 코드가 글자 예시 칸을 먼저 차지하지 않게 뺀다
                     continue
@@ -297,7 +364,12 @@ def layer_summary(doc, attribs: bool = True) -> list[dict]:
                 text = attrib.virtual_mtext_entity() if attrib.has_embedded_mtext_entity else attrib
                 sample(attrib_texts, akey, text.plain_text())
     # 블록 속성 값은 TEXT, MTEXT 글자 뒤 남은 칸을 채운다
+    ordinary = {k: len(texts[k]) for k in hints}
     for key, extra in attrib_texts.items():
         for text in extra:
             sample(texts, key, text)
-    return [{"name": names[k], "entityCounts": counts[k], "textSamples": texts[k]} for k in sorted(names)]
+    layers = []
+    for k in sorted(names):
+        row = {"name": names[k], "entityCounts": counts[k], "textSamples": texts[k]}
+        layers.append(hints[k].enrich(row, ordinary[k]) if k in hints else row)
+    return layers

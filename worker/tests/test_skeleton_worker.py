@@ -601,10 +601,42 @@ def test_ai_enabled_saves_candidates_with_status(dxf, fake_model):
     fake_model.responses = [unit_label()]
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(dxf))
-    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v3", "effort": "medium"}}
+    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v4", "effort": "medium"}}
     assert db.candidates == saved()
     assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     assert "빈 레이어" not in fake_model.requests[0]["parts"][0].text      # 개체가 없는 레이어는 보내지 않는다
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_equipment_evidence_is_saved_only_on_first_analysis(dxf, fake_model, fail):
+    doc = read_dxf(dxf)
+    for name in ("실내기_원본", "EHP-20HP"):
+        doc.blocks.new(name).add_circle((0, 0), 1)
+        doc.modelspace().add_blockref(name, (0, 0), dxfattribs={"layer": "DVM_PIPE"})
+    for i in range(10):
+        doc.modelspace().add_text(str(i), dxfattribs={"layer": "DVM_PIPE"})
+    doc.modelspace().add_text("3.0HP", dxfattribs={"layer": "DVM_PIPE"})
+    doc.saveas(dxf)
+    fake_model.responses = [RuntimeError("호출 실패") if fail else unit_label(evidence=("3.0HP",))]
+    db = FakeDb(analysis=AI_JOB)
+    jobs.run_once(db, FakeStorage(dxf))
+    sent = fake_model.requests[0]["parts"][0].text
+    assert "equipmentHints" in sent and "3.0HP" in sent and "실내기_원본" not in sent
+    stored = by_name(db.calls[-1][2])["DVM_PIPE"]
+    if fail:
+        assert not db.candidates
+        assert stored == by_name(layer_summary(doc))["DVM_PIPE"]
+        return
+    assert stored["textSamples"][-1] == "3.0HP"
+    assert set(stored) == {"name", "entityCounts", "textSamples"}
+    for key in ("_original", "equipmentHints", "실내기_원본", "EHP-20HP"):
+        assert key not in str((db.calls, db.candidates))
+    assert db.candidates["DVM_PIPE"]["promptVersion"] == "l1-v4"
+    assert db.candidates["DVM_PIPE"]["status"] == "SURE"
+    db = FakeDb(analysis={**AI_JOB, "input_json": {"layerRoles": {}}})
+    jobs.run_once(db, FakeStorage(dxf))
+    assert "3.0HP" not in by_name(db.calls[-1][2])["DVM_PIPE"]["textSamples"]
+    assert len(fake_model.requests) == 1
 
 
 @pytest.mark.parametrize("response, expected", [

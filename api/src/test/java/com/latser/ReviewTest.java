@@ -269,7 +269,7 @@ class ReviewTest {
                 {"outdoor": {"targetKey": "odu"}, "root": {"type": "INDOOR", "targetKey": "idu-1"},
                  "nodes": [{"targetKey": "odu", "kind": "OUTDOOR", "x": 0.0, "y": 0.0}, {"targetKey": "idu-1", "kind": "INDOOR", "x": 9.0, "y": 0.0}],
                  "segments": [{"targetKey": "seg-1", "from": "odu", "to": "idu-1", "points": [[2.0, 0.0], [9.0, 0.0]],
-                               "outdoorAssembly": {"fitting": "F", "feeds": [{"handle": "P1"}, {"handle": "P2"}], "outlet": {"handle": "P3"}}}],
+                               "outdoorAssembly": {"fitting": "F", "feeds": [{"handle": "P1"}, {"handle": "P3", "points": [[0.0, 5.0], [2.0, 0.0]]}], "outlet": {"handle": "P3"}}}],
                  "pipes": [{"handle": "P1", "points": [[0.0, 0.0], [2.0, 0.0]]}, {"handle": "P2", "points": [[0.0, 5.0], [2.0, 0.0]]},
                            {"handle": "P3", "points": [[2.0, 0.0], [9.0, 0.0]]}]}""");
         view("?systemKey=ODU-4")
