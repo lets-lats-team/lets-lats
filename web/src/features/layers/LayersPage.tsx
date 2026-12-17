@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode }
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { LAYER_ROLE_LABEL, PIPING_MODE_LABEL, SYSTEM_ROLES, type Layer, type LayerRole, type PipingMode } from '../../api/contracts';
-import { Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
+import { AnalysisIdLabel, Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { useCurrent } from '../../hooks/useCurrent';
@@ -128,6 +128,7 @@ export function LayersPage() {
         {a.state === 'FAILED'
           ? <Info kind="err">{failureMessage(a.errorCode)} 판독이 실패해서 레이어 목록이 없습니다.</Info>
           : <LoadingPanel label={retryNote(a) ?? `${STAGE_LABEL[a.stage] ?? '첫 분석'} 중`} hint="레이어 목록은 역할 지정 대기 단계에서 자동으로 나타납니다" />}
+        <AnalysisIdLabel id={a.analysisId} />
         <button className="btn b-sec sm" onClick={() => go('register', projectId)}>작업 등록으로</button>
       </section>
     );

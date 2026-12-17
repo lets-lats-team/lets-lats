@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { type Project } from '../../api/contracts';
 import { MockApiAdapter } from '../../api/mock/mockAdapter';
-import { Badge, Empty, ErrorBox, Info, Skeleton } from '../../components/ui';
+import { AnalysisIdLabel, Badge, Empty, ErrorBox, Info, Skeleton } from '../../components/ui';
 import { BusyLabel, Loading, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
@@ -223,6 +223,7 @@ export function RegisterPage() {
                 : a.stage === 'LAYER_ROLES' ? <>첫 분석이 끝났습니다. 계통 분석 완료가 아니라 <b>레이어 역할 지정 대기</b> 상태입니다.</>
                 : a.stage === 'SYSTEM_REVIEW' ? '계통 분석까지 끝났습니다. 계통 · 도면에서 검토하세요.'
                 : <>서버가 준 stage만 표시합니다 · requestId <span className="num">{a.requestId}</span></>}
+              {a && <AnalysisIdLabel id={a.analysisId} />}
             </div>
             <div className="row wrap">
               <button className="btn b-pri sm" onClick={() => start()} disabled={!p?.drawing || !!running || starting}>

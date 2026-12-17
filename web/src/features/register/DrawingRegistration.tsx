@@ -6,7 +6,7 @@ import { uploadProblem } from '../../api/uploadRules';
 import { qk, useProject } from '../../hooks/queries';
 import { go, useRoute } from '../../lib/router';
 import { DocumentUploadCard, RemoveFile, useDocumentUpload } from './DocumentUpload';
-import { Badge, ErrorBox, Info } from '../../components/ui';
+import { AnalysisIdLabel, Badge, ErrorBox, Info } from '../../components/ui';
 import { BusyLabel, Loading, STAGE_LABEL } from '../../components/Loading';
 import { newRequestId } from '../../lib/util';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
@@ -34,12 +34,14 @@ export function DrawingRegistration() {
     if (opened && opened !== projectId) {
       setProjectId(opened); uploader.clear();
       setFile(null); setObjectKey(''); setDocumentId(''); setAnalysisId('');
+      setLastFailedAnalysisId('');
     }
   }, [opened]); // eslint-disable-line react-hooks/exhaustive-deps
   const [objectKey, setObjectKey] = useState('');
   /** 등록된 도면의 documentId. 이것이 있으면 문서를 올리고 판독을 요청할 수 있다 */
   const [documentId, setDocumentId] = useState('');
   const [analysisId, setAnalysisId] = useState('');
+  const [lastFailedAnalysisId, setLastFailedAnalysisId] = useState('');
   const [requestIds, setRequestIds] = useState(() => ({ document: newRequestId() }));
   /**
    * A03 requestId와 그 요청 본문. 서버는 같은 requestId에 다른 본문이면 409(PR 10 이전에는 처음 분석을 돌려준다)라서
@@ -76,6 +78,7 @@ export function DrawingRegistration() {
     setObjectKey('');
     setDocumentId('');
     setAnalysisId('');
+    setLastFailedAnalysisId('');
     setRequestIds({ document: newRequestId() });
     const problem = next && uploadProblem(next.name, next.size, 'DRAWING');
     if (problem) {
@@ -139,7 +142,10 @@ export function DrawingRegistration() {
       const prev = analysisRequest.current;
       const id = failed || (prev.body !== null && prev.body !== body) ? newRequestId() : prev.id;
       analysisRequest.current = { id, body };
-      if (failed) setAnalysisId('');
+      if (failed) {
+        setLastFailedAnalysisId(analysisId);
+        setAnalysisId('');
+      }
       const accepted = await drawingApi.startAnalysis(projectId, { drawingId: documentId, documentIds, requestId: id });
       setAnalysisId(accepted.analysisId);
     } catch (cause) {
@@ -151,6 +157,7 @@ export function DrawingRegistration() {
 
   const canStart = !analysisId || analysis.data?.state === 'FAILED';
   const drawingName = file?.name ?? project.data?.drawing?.fileName ?? '도면';
+  const previousAnalysisId = lastFailedAnalysisId || project.data?.latestAnalysisId;
   return (
     <section className="view">
       <div className="vh"><h1>도면 등록</h1></div>
@@ -183,6 +190,7 @@ export function DrawingRegistration() {
           : <Info kind="demo">작업명과 도면으로 작업을 만들면 내역서 · 시방서 · 공고문을 올릴 수 있습니다. 첫 판독에 넣을 문서는 판독 전에 올려 주세요.</Info>}
         {documentId && canStart && <div className="card pad20 stack14">
           <b>{analysis.data?.state === 'FAILED' ? '판독 다시 요청' : '판독'}</b>
+          {!analysisId && previousAnalysisId && <AnalysisIdLabel id={previousAnalysisId} />}
           {uploader.busy
             ? <Info kind="warn">문서 업로드가 끝난 뒤 판독할 수 있습니다.</Info>
             : <span className="mut12" role="status">{documentIds.length
@@ -197,6 +205,7 @@ export function DrawingRegistration() {
         {analysis.error && <ErrorBox error={analysis.error} onRetry={() => void analysis.refetch()} />}
         {analysisId && <div className="card pad20 stack14">
           <h2>판독 상태</h2>
+          <AnalysisIdLabel id={analysisId} />
           <div role="status">{analysis.data ? <Badge s={analysis.data.state} /> : '조회 중'}
             {' '}{analysis.data?.stage}</div>
           {(!analysis.data || ['QUEUED', 'RUNNING'].includes(analysis.data.state)) && !analysis.error &&
