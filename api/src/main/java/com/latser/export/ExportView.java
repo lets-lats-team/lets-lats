@@ -20,7 +20,7 @@ public record ExportView(
         @Schema(example = "1.9.14.0") @Nullable String targetVersion,
         @Schema(example = "OAC-5-1_v4.shd") @Nullable String fileName,
         @Schema(example = Examples.SHA256) @Nullable String sha256,
-        @Schema(example = "https://latser-files.s3.ap-northeast-2.amazonaws.com/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=def456") @Nullable String downloadUrl,
+        @Schema(example = "https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE") @Nullable String downloadUrl,
         @Schema(example = "2026-11-26T09:45:00Z") @Nullable Instant downloadExpiresAt,
         @Schema(description = "실패 코드. 알려진 값: "
                 + "RETRY_EXHAUSTED(시도 소진), "

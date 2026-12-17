@@ -11,8 +11,8 @@ import java.util.UUID;
 @Schema(description = "프로젝트 요약. latestAnalysis는 가장 최근 분석이고 분석이 없으면 null이다")
 public record ProjectSummary(
         @Schema(example = Examples.PROJECT_ID) UUID projectId,
-        @Schema(example = "한신대 예배당 냉난방기 교체") String name,
-        @Schema(example = "R26BK01381968") @Nullable String externalRef,
+        @Schema(example = "A동 냉난방기 교체") String name,
+        @Schema(example = "SAMPLE-001") @Nullable String externalRef,
         @Schema(example = Examples.TIME) Instant createdAt,
         @Nullable LatestAnalysis latestAnalysis) {
 

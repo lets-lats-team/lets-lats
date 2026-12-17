@@ -158,9 +158,9 @@ export function RegisterPage() {
       {err != null && <ErrorBox error={err} />}
       <div className="grid2">
         <div className="card pad20 stack14">
-          <label className="f"><span>작업명<em>필수</em></span><input type="text" value={form.name} onChange={(e) => set('name', e.target.value)} placeholder="예: 인하대 공조 교체 · OAC-5-1" /></label>
+          <label className="f"><span>작업명<em>필수</em></span><input type="text" value={form.name} onChange={(e) => set('name', e.target.value)} placeholder="예: B동 공조 교체 (OAC-5-1)" /></label>
           <div className="grid2 g12">
-            <label className="f">현장 식별값<input type="text" value={form.siteKey} onChange={(e) => set('siteKey', e.target.value)} placeholder="예: INHA-2026" /></label>
+            <label className="f">현장 식별값<input type="text" value={form.siteKey} onChange={(e) => set('siteKey', e.target.value)} placeholder="예: SAMPLE-002" /></label>
             <label className="f">개정본<input type="text" value={form.revision} onChange={(e) => set('revision', e.target.value)} placeholder="예: B" /></label>
           </div>
           <div className="grid2 g12">

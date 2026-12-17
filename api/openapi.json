@@ -3616,13 +3616,13 @@
           "externalRef" : {
             "type" : "string",
             "description" : "현장 또는 공고 ID",
-            "example" : "R26BK01381968",
+            "example" : "SAMPLE-001",
             "nullable" : true
           },
           "name" : {
             "type" : "string",
             "description" : "작업 이름",
-            "example" : "한신대 예배당 냉난방기 교체",
+            "example" : "A동 냉난방기 교체",
             "maxLength" : 200,
             "minLength" : 1
           }
@@ -3713,7 +3713,7 @@
           "loginId" : {
             "type" : "string",
             "description" : "로그인 아이디(소문자)",
-            "example" : "kim.design"
+            "example" : "sample.design"
           },
           "role" : {
             "type" : "string",
@@ -4084,7 +4084,7 @@
           },
           "downloadUrl" : {
             "type" : "string",
-            "example" : "https://latser-files.s3.ap-northeast-2.amazonaws.com/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=def456",
+            "example" : "https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE",
             "nullable" : true
           },
           "errorCode" : {
@@ -4729,13 +4729,13 @@
           "loginId" : {
             "type" : "string",
             "description" : "로그인 아이디. 앞뒤 공백을 지우고 소문자로 바꿔 찾는다",
-            "example" : "kim.design",
+            "example" : "sample.design",
             "minLength" : 1
           },
           "password" : {
             "type" : "string",
             "description" : "공백을 자르지 않는다",
-            "example" : "correct-horse-battery",
+            "example" : "example-password-only",
             "minLength" : 1
           }
         },
@@ -5274,12 +5274,12 @@
           },
           "externalRef" : {
             "type" : "string",
-            "example" : "R26BK01381968",
+            "example" : "SAMPLE-001",
             "nullable" : true
           },
           "name" : {
             "type" : "string",
-            "example" : "한신대 예배당 냉난방기 교체"
+            "example" : "A동 냉난방기 교체"
           },
           "projectId" : {
             "type" : "string",
@@ -5328,7 +5328,7 @@
           },
           "externalRef" : {
             "type" : "string",
-            "example" : "R26BK01381968",
+            "example" : "SAMPLE-001",
             "nullable" : true
           },
           "latestAnalysis" : {
@@ -5347,7 +5347,7 @@
           },
           "name" : {
             "type" : "string",
-            "example" : "한신대 예배당 냉난방기 교체"
+            "example" : "A동 냉난방기 교체"
           },
           "projectId" : {
             "type" : "string",
@@ -5833,17 +5833,17 @@
           "loginId" : {
             "type" : "string",
             "description" : "영문 소문자, 숫자, `.`, `_`, `-`로 4~32자. 앞뒤 공백을 지우고 소문자로 바꿔 저장한다",
-            "example" : "kim.design"
+            "example" : "sample.design"
           },
           "password" : {
             "type" : "string",
             "description" : "10자 이상, UTF-8 72바이트 이하. 공백을 자르지 않는다",
-            "example" : "correct-horse-battery"
+            "example" : "example-password-only"
           },
           "signupCode" : {
             "type" : "string",
             "description" : "운영자에게 받은 베타 가입 코드. 비었거나 틀리면 403",
-            "example" : "beta-2026-xxxxxxxx",
+            "example" : "EXAMPLE-CODE",
             "nullable" : true
           }
         },
@@ -6371,7 +6371,7 @@
           },
           "uploadUrl" : {
             "type" : "string",
-            "example" : "https://latser-files.s3.ap-northeast-2.amazonaws.com/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=abc123"
+            "example" : "https://storage.example.invalid/projects/0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61/uploads/5f0e2a71-8c3d-4b9e-a1f2-3d4c5b6a7e80.dwg?X-Amz-Signature=EXAMPLE"
           }
         },
         "required" : [

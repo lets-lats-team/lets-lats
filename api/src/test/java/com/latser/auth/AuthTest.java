@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AuthTest {
 
     static final String SIGNUP_CODE = "beta-test-code-0123456789";
-    static final String TEST_PW = "correct-horse-battery";   // 시험용 값
+    static final String TEST_PW = "example-password-only";   // 시험용 값
     static final JsonMapper JSON = JsonMapper.builder().build();
     static final HttpClient HTTP = HttpClient.newHttpClient();
 

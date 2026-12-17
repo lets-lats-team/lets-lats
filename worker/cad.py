@@ -230,7 +230,7 @@ def _clean(text: str) -> str:
 def _block_entities(doc):
     """모델 공간에서 쓰인 블록 정의(INSERT, DIMENSION) 안의 개체. 중첩 블록까지 정의마다 한 번 돈다(넣은 횟수만큼 곱하지 않는다).
 
-    시연 도면(한신대)은 배관, 장비 개체가 층 블록 안에만 있다(PR 11A 버그기록).
+    시연 도면은 배관, 장비 개체가 층 블록 안에만 있다(PR 11A 버그기록).
     shortcut: 블록 안 0번 레이어 개체는 넣은 INSERT의 레이어를 물려받지만 정의마다 한 번 세므로 0번 레이어로 센다. 계통 구성(PR 12)에서 넣은 위치별로 풀 때 다시 본다
     """
     names = [n for e in doc.modelspace() if (n := _block_name(e))]
