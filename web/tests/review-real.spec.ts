@@ -264,6 +264,13 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     const firstIdu = eq.locator('.vals-eq').filter({ hasText: 'AM072JNGDBH1' }).first();
     await firstIdu.getByRole('button', { name: /RNW072QT2S/ }).click();
     await firstIdu.getByRole('button', { name: /같은 모델 \d+대에 고르기/ }).click();
+    const groupConfirm = eq.getByRole('button', { name: /^고른 \d+개 확정/ });
+    const groupCount = Number((await groupConfirm.textContent())!.match(/\d+/)![0]);
+    await firstIdu.getByRole('button', { name: /RNW072QT2S/ }).click();
+    await expect(firstIdu.getByRole('button', { name: '확정', exact: true })).toBeDisabled();
+    await expect(groupConfirm).toHaveText(`고른 ${groupCount - 1}개 확정`);
+    await firstIdu.getByRole('button', { name: /RNW072QT2S/ }).click();
+    await expect(groupConfirm).toHaveText(`고른 ${groupCount}개 확정`);
     // 실외기는 전체 목록에서 고른다
     const ou = eq.locator('.vals-eq').filter({ hasText: 'SAM-DVM-20HP' });
     await ou.getByRole('button', { name: '전체 목록' }).click();

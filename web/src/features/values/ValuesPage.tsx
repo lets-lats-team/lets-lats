@@ -273,15 +273,15 @@ function equipmentWarnings(v: ValueItem, model: CatalogModel, indoor: (CatalogMo
 }
 
 function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; all: ValueItem[]; busy: boolean; submit: Submit }) {
-  /** itemId → 고른 모델(아직 저장 전). 전체 목록에서 고르면 그 목록의 용량(coolingKw)도 함께 둔다 */
-  const [picked, setPicked] = useState<Record<string, Pick>>({});
+  /** itemId → 고른 모델(아직 저장 전). null은 미리 선택한 모델까지 해제한 상태다 */
+  const [picked, setPicked] = useState<Record<string, Pick | null>>({});
   const [catalogFor, setCatalogFor] = useState<ValueItem | null>(null);
   const catalog = useQuery({ queryKey: ['catalog-models'], queryFn: () => api.listModels(), enabled: all.length > 0, staleTime: 10 * 60_000 });
   const byModel = useMemo(() => new Map(catalog.data?.map(m => [modelKey(m.kind, m.model), m])), [catalog.data]);
   const conflict = (v: ValueItem) => v.requirements?.modelConflict
     || v.requirements?.documentNotes?.some(note => note.includes('모델 충돌'));
   const choice = (v: ValueItem): Pick | undefined => {
-    if (picked[v.itemId]) return picked[v.itemId];
+    if (picked[v.itemId] !== undefined) return picked[v.itemId] ?? undefined;
     if (v.adopted) {
       const cur = valueOf<'EQUIPMENT'>(v);
       return cur.model ? { model: cur.model, kw: cur.capacityKw } : undefined;
@@ -303,10 +303,14 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
     }
   };
   const selected = (v: ValueItem) => {
+    if (picked[v.itemId] === null) return undefined;
     const cur = valueOf<'EQUIPMENT'>(v);
     return byModel.get(modelKey(cur.elementKind, choice(v)?.model ?? cur.model ?? v.requirements?.documentModel));
   };
   const pick = (v: ValueItem, model: string, kw?: number | null) => setPicked((p) => ({ ...p, [v.itemId]: { model, kw } }));
+  const togglePick = (v: ValueItem, model: string, kw?: number | null) => setPicked((p) => ({
+    ...p, [v.itemId]: p[v.itemId]?.model === model ? null : { model, kw },
+  }));
   const ops = (vs: ValueItem[]): ReviewAction[] => vs.map((v) => {
     const cur = valueOf<'EQUIPMENT'>(v);
     const p = choice(v);
@@ -339,7 +343,7 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
   return (
     <div className="card pad20 vals-sec">
       <div className="row">
-        <h2>장비 모델<br /><span className="mut12">지정 모델은 미리 선택됩니다. 추천 후보는 참고용입니다. 일괄 확정은 직접 고른 항목에만 적용됩니다.</span></h2>
+        <h2>장비 모델<br /><span className="mut12">지정 모델은 미리 선택됩니다. 버튼을 누르면 직접 선택하고 다시 누르면 해제됩니다. 일괄 확정은 직접 고른 항목에 적용됩니다.</span></h2>
         <span className="sp" />
         <button type="button" className="btn b-pri sm" disabled={busy || !pending.length} onClick={() => confirm(pending, `장비 ${pending.length}개 확정`)}>
           {busy ? <BusyLabel>저장 중</BusyLabel> : `고른 ${pending.length}개 확정`}
@@ -347,7 +351,9 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
       </div>
       {items.map((v) => {
         const orig = v.original as Of<'EQUIPMENT'>;
-        const chosen = choice(v)?.model;
+        const chosenPick = choice(v);
+        const chosen = chosenPick?.model;
+        const manualPick = picked[v.itemId];
         const candidates = [...v.modelCandidates];
         // 문서 대조가 보류돼 후보가 비어도 지정된 제품을 직접 검토할 수 있다.
         for (const name of [orig.model, v.requirements?.documentModel]) {
@@ -363,7 +369,7 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
         const model = selected(v);
         const indoor = orig.elementKind === 'OUTDOOR_UNIT' ? all.filter(x => x.systemKey === v.systemKey
           && (x.original as Of<'EQUIPMENT'>).elementKind === 'INDOOR_UNIT').map(selected) : [];
-        const warning = model ? equipmentWarnings(v, model, indoor)
+        const warning = manualPick === null ? '' : model ? equipmentWarnings(v, model, indoor)
           : (chosen ?? orig.model ?? v.requirements?.documentModel) && catalog.isSuccess ? '카탈로그에 없는 모델입니다. SHD 출력 전 확인하세요.' : '';
         return (
           <div key={v.itemId} className="vals-row vals-eq">
@@ -380,22 +386,22 @@ function EquipmentSection({ items, all, busy, submit }: { items: ValueItem[]; al
             <State v={v} />
             <span className="vals-cands" role="group" aria-label={`${orig.tag ?? elementName(v.elementId)} 모델 후보`}>
               {candidates.map((c) => (
-                <button key={c.model} type="button" className="chip" aria-pressed={chosen === c.model} onClick={() => pick(v, c.model, c.coolingKw)}
+                <button key={c.model} type="button" className={`btn sm vals-model ${manualPick?.model === c.model ? 'b-pri' : chosen === c.model ? 'b-sec' : 'b-ghost'}`} aria-pressed={chosen === c.model} onClick={() => togglePick(v, c.model, c.coolingKw)}
                   title={[c.name, c.coolingKw != null ? `${c.coolingKw} kW` : '', c.reason === 'SAME_CAPACITY' ? '같은 용량' : c.reason ?? ''].filter(Boolean).join(' · ')}>
-                  {c.reason === 'EXACT_MODEL'
+                  <span>{c.reason === 'EXACT_MODEL'
                     ? (conflict(v) && orig.model && modelKey(orig.elementKind, orig.model) === modelKey(orig.elementKind, c.model)
                       ? '도면 지정 모델' : conflict(v) ? '문서 지정 모델' : '지정 모델')
                     : '추천 후보'} {c.model}
-                  {(c.name || c.coolingKw != null) && <br />}
+                    {manualPick?.model === c.model && ' (선택됨)'}</span>
                   <small>{c.name} {c.coolingKw != null ? `냉방 ${c.coolingKw} kW` : ''}{c.reason === 'NEXT_LARGER' ? ' (요구 용량 초과)' : ''}
                     {byModel.get(modelKey(orig.elementKind, c.model))?.shdDraft && ' (SHD 초안)'}</small>
                 </button>
               ))}
-              {chosen && !candidates.some((c) => c.model === chosen) && <span className="chip" aria-pressed="true">{chosen}</span>}
+              {chosen && !candidates.some((c) => c.model === chosen) && <button type="button" className={`btn sm vals-model ${manualPick ? 'b-pri' : 'b-sec'}`} aria-pressed="true" onClick={() => togglePick(v, chosen, chosenPick?.kw)}>{chosen}{manualPick && ' (선택됨)'}</button>}
               <button type="button" className="btn b-ghost sm" onClick={() => setCatalogFor(v)}>전체 목록</button>
             </span>
             <span className="vals-act">
-              {picked[v.itemId] && same > 1 && <button type="button" className="btn b-ghost sm" onClick={() => pickSame(v, picked[v.itemId].model)}>같은 모델 {same}대에 고르기</button>}
+              {manualPick && same > 1 && <button type="button" className="btn b-ghost sm" onClick={() => pickSame(v, manualPick.model)}>같은 모델 {same}대에 고르기</button>}
               {redirected(v) ? <Redirect v={v} />
                 : <button type="button" className="btn b-pri sm" disabled={busy || !chosen} onClick={() => confirm([v], `${orig.tag ?? '장비'} 확정`)}>확정</button>}
               <HoldButton v={v} busy={busy} submit={submit} />
