@@ -388,12 +388,12 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     await expect(page.getByLabel('targetVersion')).toHaveValue('1.9.14.0');
     await page.getByRole('button', { name: /출력 생성/ }).click();
     await expect(page.getByText('미확정 필수 항목')).toHaveCount(0);
-    // 응답은 서버와 같은 latsChecks: [](latsCheck 없음): 화면이 하얗게 되지 않고 준비 완료 · 검증 전이 보인다. 새로고침해도 같다
+    // 검증 기록이 없는 일반 계정은 출력 상태를 보고 실물 검증 카드는 보이지 않는다.
     for (const again of [false, true]) {
       if (again) await page.reload();
       await expect(page.getByText('준비 완료')).toBeVisible({ timeout: 15_000 });
-      await expect(page.getByText('LATS 실물 검증', { exact: true })).toBeVisible();
-      await expect(page.getByText('SHD 파일 열기미실행')).toBeVisible();
+      await expect(page.getByText('LATS 실물 검증', { exact: true })).toHaveCount(0);
+      await expect(page.getByText('SHD 파일 열기미실행')).toHaveCount(0);
     }
   });
 
