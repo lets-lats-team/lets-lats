@@ -85,6 +85,7 @@ export function ExportsPage() {
   const e = output && output.analysisId === a?.analysisId && output.systemId === sys?.systemId ? output : null;
   // 검증 칸은 [열기]로 연 출력을 먼저 보인다. 열지 않았으면 지금 분석과 계통의 출력만 보인다
   const verification = role === 'VERIFIER' && openedId ? opened.data : e;
+  const showLatsCheck = role === 'VERIFIER' || verification?.latsCheck?.status === 'PASS' || verification?.latsCheck?.status === 'FAIL';
   const openExport = () => {
     const id = openId.trim();
     if (!id) return;
@@ -94,7 +95,7 @@ export function ExportsPage() {
   // 검증 담당자는 다른 사람의 작업을 열 수 없다(403). 작업이나 분석이 없어도 출력 ID로 출력을 열어 검증 기록을 등록한다
   const latsCard = (
     <>
-    <div className="card pad20">
+    {showLatsCheck && <div className="card pad20">
       <div className="row" style={{ marginBottom: 10 }}><b style={{ flex: 1 }}>LATS 실물 검증</b><Badge s={verification?.latsCheck?.status ?? 'UNVERIFIED'} /></div>
       <div className="mut13" style={{ marginBottom: 12 }}>대상: Windows 북미판 LATS HVAC 1.9.14.0 · 국내판 적용은 실물 확인 전입니다. PASS는 서버에 등록된 검증 기록이 있을 때만 표시되고, 해시가 다른 파일에는 적용되지 않습니다.</div>
       <div className="vstep">
@@ -115,7 +116,7 @@ export function ExportsPage() {
           {(openedId ? opened.error : job.error) && <div className="mut12">{((openedId ? opened.error : job.error) as Error).message}</div>}
         </div>
       ) : <div className="mut12" style={{ marginTop: 12 }}>검증 등록은 VERIFIER 전용입니다.</div>}
-    </div>
+    </div>}
     {verification?.state === 'READY' && verification.format === 'SHD' && !verification.isDemo
       && !(openedId ? opened.error : job.error) && (
       <ShdxComparison key={JSON.stringify([memoKey, openedId, verification.exportId])} job={verification} />

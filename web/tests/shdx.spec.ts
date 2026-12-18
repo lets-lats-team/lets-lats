@@ -328,6 +328,7 @@ test.describe('산출물 대조', () => {
   test('SHDX는 브라우저에서 대조하고 다른 파일을 고르면 이전 결과를 지운다', async ({ page }) => {
     const sent: string[] = [];
     let comparison: Comparison = ref;
+    let recorded = false;
     let delay = false;
     let resume!: () => void;
     const pending = new Promise<void>(resolve => { resume = resolve; });
@@ -348,7 +349,9 @@ test.describe('산출물 대조', () => {
       } });
       if (path.endsWith('/exports/e1')) return route.fulfill({ json: {
         exportId: 'e1', analysisId: 'an-1', systemKey: 'SYS', format: 'SHD', reviewVersion: 3, targetVersion: '1.9.14.0',
-        state: 'READY', sha256: 'ab'.repeat(32), downloadUrl: '/a.shd', createdAt, latsChecks: [],
+        state: 'READY', sha256: 'ab'.repeat(32), downloadUrl: '/a.shd', createdAt,
+        latsChecks: recorded ? [{ result: 'PASS', appVersion: '1.9.14.0', sha256: 'ab'.repeat(32), checkedAt: createdAt,
+          checks: { shdImport: { result: 'PASS' }, valueMatch: { result: 'PASS' }, hvcReopen: { result: 'PASS' }, systemCheck: { result: 'PASS' } } }] : [],
       } });
       if (path.endsWith('/exports/e1/comparison')) {
         if (delay) return pending.then(() => route.fulfill({ json: ref }));
@@ -375,7 +378,7 @@ test.describe('산출물 대조', () => {
     await expect(checks).toContainText('미확인');
     await expect(page.locator('.shdx-list')).toContainText('seg-1');
     await expect(page.getByText('PBL-3501H2', { exact: false })).toBeVisible();
-    await expect(page.getByText('SHD 파일 열기미실행')).toBeVisible();
+    await expect(page.getByText('LATS 실물 검증', { exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '전체 항목 보기' }).click();
     await expect(page.locator('.shdx-item').filter({ hasText: 'seg-2 / 1번 IDU / 액관' })).toContainText('도면12.7일치');
     await expect(page.getByText('미확인', { exact: true }).first()).toBeVisible();
@@ -403,5 +406,10 @@ test.describe('산출물 대조', () => {
     await pick.setInputFiles({ name: 'bad.shdx', mimeType: 'application/json', buffer: Buffer.from([255, 254]) });
     await expect(page.getByText(/접근 권한과 파일 형식/)).toBeVisible({ timeout: 4000 });
     expect(sent.join('')).not.toContain('m_sSystemName');
+    recorded = true;
+    await page.reload();
+    await expect(page.getByText('LATS 실물 검증', { exact: true })).toBeVisible();
+    await expect(page.getByText('SHD 파일 열기통과')).toBeVisible();
+    await expect(pick).toBeAttached();
   });
 });
