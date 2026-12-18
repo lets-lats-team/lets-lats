@@ -32,16 +32,18 @@ const accessoryNotice = (
 );
 
 export function ExportsPage() {
-  const { projectId, project, a, block } = useReviewReady();
+  const { projectId, project, analysis, a, block } = useReviewReady();
   const { select, notify } = useUi();
   const role = useSession((s) => s.account?.role ?? 'USER');
   const [fmt, setFmt] = useState<ExportFormat>('SHD');
   const [tv, setTv] = useState('1.9.14.0');
   const sys = a ? currentSystem(a) : undefined;
   const memoKey = projectId && sys ? `${projectId}:${sys.systemId}` : null;
-  const scope = JSON.stringify([memoKey, a?.analysisId, a?.reviewVersion, tv.trim(), fmt]);
+  // 새 계통을 불러올 때는 이전 계통이 잠시 화면에 남는다
+  const requestScope = analysis.isPlaceholderData ? null : JSON.stringify([memoKey, a?.analysisId, a?.reviewVersion, fmt]);
+  const draftScope = JSON.stringify([requestScope, tv.trim()]);
   const [draft, setDraft] = useState<{ scope: string; items: MissingRequiredItem[] } | null>(null);
-  useEffect(() => setDraft(null), [scope]);
+  useEffect(() => setDraft(null), [draftScope]);
   const [exportId, setExportId] = useState<string | null>(null);
   const [missing422, setMissing422] = useState<MissingRequiredItem[] | null>(null);
   /** 422 SHD_MODEL_UNSUPPORTED: 서버 detail을 제목으로, 다시 골라야 하는 장비 항목 */
@@ -56,9 +58,8 @@ export function ExportsPage() {
   const [openedId, setOpenedId] = useState<string | null>(null);
   const job = useExportJob(exportId);
   const opened = useExportJob(openedId);
-  /** 출력 요청 응답이 늦게 와도 지금 계통인지 가리려는 현재 키 */
-  const scopeRef = useRef(scope);
-  scopeRef.current = scope;
+  const scopeRef = useRef({ requestScope, draftScope });
+  scopeRef.current = { requestScope, draftScope };
   /** 마지막으로 불러온 계통 키. 작업을 처음 불러올 때(null에서 바뀔 때)는 [열기]로 연 출력을 두려고 따로 기억한다 */
   const shownKey = useRef<string | null>(null);
   // 계통을 바꾸면 그 계통의 마지막 출력을 불러오고 앞 계통의 422 안내를 지운다. 예전 저장 형식은 작업 ID만 키로 썼다
@@ -146,7 +147,7 @@ export function ExportsPage() {
   const running = !!e && ['QUEUED', 'RUNNING'].includes(e.state);
 
   const gen = async (acknowledged = false) => {
-    if (acknowledged && draft?.scope !== scope) return;
+    if (!requestScope || (acknowledged && draft?.scope !== draftScope)) return;
     setDraft(null);
     if (!tv.trim()) return notify('targetVersion이 필요합니다 (400)');
     if (!sys) return notify('출력할 계통이 없습니다.');
@@ -155,20 +156,21 @@ export function ExportsPage() {
     setModel422(null);
     // 응답을 기다리는 동안 계통을 바꿀 수 있어 요청한 때의 키를 기억한다
     const reqKey = memoKey!;
-    const same = () => scopeRef.current === scope;
+    const sameRequestScope = () => scopeRef.current.requestScope === requestScope;
     try {
       const r = await api.createExport(a.analysisId, { systemKey: sys.systemId, reviewVersion: a.reviewVersion, format: fmt, targetVersion: tv.trim(),
         requestId: newRequestId(), ...(acknowledged ? { draftAcknowledged: true } : {}) });
-      if (same()) {
+      if (sameRequestScope()) {
         setExportId(r.exportId);
         setOpenedId(null);
       }
       lastExport.set({ ...lastExport.get(), [reqKey]: r.exportId });
       void api.sendEvent({ name: 'export_requested', projectId: projectId!, analysisId: a.analysisId, at: new Date().toISOString(), props: { format: fmt } });
     } catch (err) {
-      if (!same()) return;
+      if (!sameRequestScope()) return;
       if (err instanceof ApiError && err.status === 422 && err.code === 'SHD_DRAFT_CONFIRMATION_REQUIRED') {
-        setDraft({ scope, items: err.details?.missing ?? [] });
+        if (scopeRef.current.draftScope === draftScope) setDraft({ scope: draftScope, items: err.details?.missing ?? [] });
+        else notify('초안 출력 동의가 필요합니다. 바뀐 대상 버전으로 다시 요청하세요.');
       } else if (err instanceof ApiError && err.status === 422 && err.code === 'SHD_MODEL_UNSUPPORTED') setModel422({ title: err.message, items: err.details?.missing ?? [] });
       else if (err instanceof ApiError && err.status === 422 && err.details?.missing) setMissing422(err.details.missing);
       else notify((err as Error).message);
@@ -234,7 +236,7 @@ export function ExportsPage() {
               <button className="btn b-sec sm" style={{ marginTop: 10 }} onClick={() => go('values', projectId)}>SHD 값 확인으로</button>
             </div>
           )}
-          <Modal open={draft?.scope === scope} onClose={() => setDraft(null)} label="SHD 초안 출력 확인">
+          <Modal open={draft?.scope === draftScope} onClose={() => setDraft(null)} label="SHD 초안 출력 확인">
             <h2>SHD 초안 출력 확인</h2>
             <p>{sys?.systemId} 계통에 가져오기만 확인한 장비가 있습니다. LATS에서 다시 내보내면 실내기별 전력과 전류가 0으로 바뀔 수 있습니다.</p>
             <ul style={{ maxHeight: '25vh', overflow: 'auto' }}>
@@ -250,7 +252,7 @@ export function ExportsPage() {
               <button type="button" className="btn b-pri" disabled={busy} onClick={() => gen(true)}>동의하고 초안 출력</button>
             </div>
           </Modal>
-          <button className="btn b-pri" onClick={() => gen()} disabled={busy || running}>{busy ? <BusyLabel>출력 요청 중</BusyLabel> : running ? <BusyLabel>출력 생성 중</BusyLabel> : '출력 생성 (A06)'}</button>
+          <button className="btn b-pri" onClick={() => gen()} disabled={!requestScope || busy || running}>{busy ? <BusyLabel>출력 요청 중</BusyLabel> : running ? <BusyLabel>출력 생성 중</BusyLabel> : '출력 생성 (A06)'}</button>
         </div>
         <div className="stack14">
           <div className="card pad20">
