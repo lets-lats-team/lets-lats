@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import analysis_docs, cad_background, cad_graph, doc_equipment, model_match, role_check
+from . import analysis_docs, cad_background, cad_graph, doc_equipment, layer_evidence, model_match, role_check
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -26,7 +26,7 @@ from .gateway.context import WorkerContext
 from .gateway.routing import Routing
 from .gateway.run import run_role
 from .roles import registry
-from .roles.l1_layer.checks import LINE_TYPES
+from .roles.l1_layer.checks import LINE_TYPES, evidence_hold
 from .roles.l2_boq import sheet_kind
 from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
@@ -145,6 +145,29 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
             out[r.pair_key]["disagreedRoles"] = [x.value["role"] for x in r.candidates.values() if x.value["role"] in LAYER_ROLES]
     for layer in layers:
         if candidate := out.get(layer["name"]):
+            recorded_role = None
+            verified = False
+            if layer_evidence.typed_unit_role(layer):
+                recorded_role = "UNIT_LABEL"
+                verified = layer_evidence.verified_unit_role(layer)
+            elif layer_evidence.verified_refrigerant_role(layer):
+                recorded_role, verified = "REFRIGERANT_PIPE", True
+            elif layer_evidence.recorded_dvm_pipe_role(layer):
+                recorded_role = "REFRIGERANT_PIPE"
+            elif layer_evidence.recorded_riser_hole_role(layer):
+                recorded_role = "UNKNOWN"
+            if (seen[layer["name"]] == 1 and candidate["role"] != "DEMOLITION"
+                    and "DEMOLITION" not in candidate.get("disagreedRoles", [])
+                    and (candidate["status"] != "HELD" or verified and (
+                        candidate["holdCode"] == "AI_DISAGREE" and not evidence_hold(candidate["evidenceSamples"], layer) or
+                        candidate["holdCode"] == "AI_NO_EVIDENCE" and not layer["textSamples"]))
+                    and recorded_role and (candidate["role"] != recorded_role or candidate["status"] != "SURE")):
+                reason = {"UNIT_LABEL": "도면의 장비 종류 기록으로 판정했습니다",
+                          "UNKNOWN": "도면에 기록된 입상 구멍입니다",
+                          "REFRIGERANT_PIPE": "도면의 냉매 배관 기록으로 판정했습니다"}[recorded_role]
+                samples = candidate["evidenceSamples"] if layer["textSamples"] else []
+                candidate.update(role=recorded_role, status="SURE", holdCode=None, evidenceSamples=samples, reason=reason)
+                candidate.pop("disagreedRoles", None)
             hold_gas_pipe(layer, candidate)
     # 후보가 나온 레이어만 근거 검사에 쓴 예시를 저장한다. 내부 집계는 저장하지 않는다.
     layers[:] = [row.get("_original", row) for row in layers]
@@ -403,6 +426,11 @@ def handle_analysis(db, storage, job: dict) -> None:
         doc = read_dxf(to_dxf(src, Path(tmp)))     # 변환 300초가 lease 10분 안에 끝난다
         check_roles = role_check.eligible(inp)
         layers = layer_summary(doc, equipment=(roles is None and plan is not None) or check_roles)
+        if (roles is None and plan is not None) or check_roles:
+            try:
+                layers = layer_evidence.enrich_layers(doc, layers)
+            except Exception:
+                log.exception("analysis %s L1 도면 보조 근거 판독 실패, 기존 요약으로 진행", job["id"])
         document_layers = [row.get("_original", row) for row in layers]
         if not sum(sum(l["entityCounts"].values()) for l in layers):
             raise JobError("DXF_READ_FAILED", "도면에서 읽은 개체가 0개")

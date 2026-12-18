@@ -1,0 +1,378 @@
+"""레이어 역할 판정에 쓰는 도면 내부 근거를 요약한다."""
+from collections import Counter, defaultdict
+import math
+import re
+
+from ezdxf.math import Vec2, is_point_in_polygon_2d
+
+from . import cad, cad_geometry, cad_graph, cad_sheets
+
+
+# 제조사 CAD의 구조를 알려 주는 확장 데이터 이름만 전달한다. 값과 핸들은 보내지 않는다.
+_APPS = frozenset({
+    "LATS_IDUEXDATA", "LATS_ODUTEMPERATURE", "LATS_MODELDATA", "LATS_NODELINK", "LATS_LINKER",
+    "LATS_PIPEINDEX", "LATS_PARENT", "LATS_ANNOTATION", "LATS_RELATIONOBJECT", "LATS_PORTLINK",
+    "LATS_RISEROBJ", "LATS_RISERPIPE", "LATS_RISERHOLE", "LATS_BOUNDARY", "LATS_BORDER",
+    "LATS_LEGEND", "LATS_TABLE", "LATS_TABLE_NAME", "DVM",
+})
+_DVM_TYPES = frozenset({"INDOOR", "OUTDOOR", "BRANCH", "JOINT", "PIPE", "DRAIN", "REFNET", "HEADER"})
+_DVM_MARKS = ("INDOOR_HANDLE", "OUTDOOR_HANDLE", "PIT_ID", "OWNER_ID", "OBJECT_ID", "MARK_HANDLE",
+              "SCHK_PIPE_ID", "SCHK_SYSTEM_ID", "PIPE_ORDER", "SCHK_DRAIN_ID", "SCHK_DRAIN_DIR")
+_DIAGRAM_APPS = ("LATS_RISEROBJ", "LATS_RISERPIPE")
+_PLAN_APPS = ("LATS_IDUEXDATA", "LATS_ODUTEMPERATURE", "LATS_PIPEINDEX")
+_NON_PLAN = re.compile(
+    r"기존|철거|범례|기호표|일람표|리모컨|제어|계통도|결선도|보고서|"
+    r"EXIST|DEMO|LEGEND|TABLE|SCHEDULE|REMOTE|CONTROL|REPORT|DIAGRAM|SCHEMATIC|_DIA$", re.I)
+_PATH_TYPES = frozenset({"LINE", "LWPOLYLINE", "POLYLINE", "ARC", "SPLINE"})
+
+
+def _non_plan(entity):
+    if any(entity.has_xdata(app) for app in _DIAGRAM_APPS) or _NON_PLAN.search(entity.dxf.layer.strip()):
+        return True
+    if entity.dxftype() != "INSERT":
+        return False
+    if entity.has_xdata("LATS_LEGEND") or entity.has_xdata("LATS_TABLE"):
+        return True
+    return bool(_NON_PLAN.search(entity.dxf.name.strip()))
+
+
+def _block_contexts(doc):
+    """공유 블록이 평면과 계통도 양쪽에 쓰일 때도 그 소속을 보존한다."""
+    pending = [(name, _non_plan(e)) for e in doc.modelspace() if (name := cad._block_name(e))]
+    contexts = defaultdict(set)
+    for name, excluded in pending:
+        block = doc.blocks.get(name)
+        if block is None or excluded in contexts[block.block_record_handle]:
+            continue
+        contexts[block.block_record_handle].add(excluded)
+        pending.extend((inner, excluded or _non_plan(e)) for e in block if (inner := cad._block_name(e)))
+    return contexts
+
+
+def _positive_id(value, base=16):
+    try:
+        number = int(str(value), base)
+        return number if number > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _linked_entity(doc, handle):
+    entity = doc.entitydb.get(str(handle).upper()) if _positive_id(handle) else None
+    return entity if entity is not None and entity.is_alive else None
+
+
+def _parent_kind(doc, entity):
+    """부모를 따라 평면과 계통도 중 무엇의 표기인지 확인한다."""
+    seen = set()
+    while entity.has_xdata("LATS_PARENT"):
+        handle = next((str(v).upper() for c, v in entity.get_xdata("LATS_PARENT") if c == 1005), None)
+        if handle is None or handle in seen or len(seen) >= 8:
+            break
+        seen.add(handle)
+        entity = doc.entitydb.get(handle)
+        if entity is None:
+            break
+        if any(entity.has_xdata(app) for app in _DIAGRAM_APPS):
+            return "diagramParents"
+        if any(entity.has_xdata(app) for app in _PLAN_APPS):
+            return "planParents"
+    return None
+
+
+def _typed_unit(entity, data):
+    if entity.dxftype() != "INSERT" or entity.has_xdata("LATS_PARENT") or _non_plan(entity) or cad._excluded(entity.dxf.name):
+        return False
+    if any(k in data for k in ("PIT_ID", "INDOOR_HANDLE", "OUTDOOR_HANDLE")):
+        return False
+    if data.get("OBJECT_TYPE") in ("INDOOR", "OUTDOOR"):
+        return True
+    return bool(data.get("MODEL") and ("LATS_IDUEXDATA" in data or "LATS_ODUTEMPERATURE" in data))
+
+
+def _typed_branch(entity, data):
+    height = data.get(cad_graph.VERLOC_KEY)
+    return (entity.dxftype() == "INSERT" and not _non_plan(entity) and not entity.has_xdata("LATS_PARENT")
+            and not any(entity.has_xdata(app) for app in ("LATS_RISERHOLE", "LATS_IDUEXDATA", "LATS_ODUTEMPERATURE"))
+            and bool(data.get("MODEL")) and height is not None and height[0] == 5)
+
+
+def recorded_riser_hole_role(row):
+    count = row["entityCounts"].get("INSERT", 0)
+    return bool(count and row["entityCounts"] == {"INSERT": count} and row["name"] != "0"
+                and row.get("cadEvidence", {}).get("xdata", {}).get("LATS_RISERHOLE") == count)
+
+
+def _unit_definitions(doc, units):
+    """실제 장비 INSERT 내부에 포함된 형상 블록 정의까지 확인한다."""
+    names = [e.dxf.name for e in units]
+    seen = set()
+    for name in names:
+        block = doc.blocks.get(name)
+        if block is None or block.block_record_handle in seen:
+            continue
+        seen.add(block.block_record_handle)
+        names.extend(e.dxf.name for e in block if e.dxftype() == "INSERT")
+    return seen
+
+
+def _mixed(row):
+    hints = row.get("cadEvidence", {})
+    return (any(cad._excluded(t) or _NON_PLAN.search(t) for t in (row["name"], *row["textSamples"]))
+            or hints.get("references", {}).get("diagramParents")
+            or hints.get("references", {}).get("diagramContext")
+            or hints.get("references", {}).get("nonPlanInserts")
+            or any(hints.get("xdata", {}).get(app) for app in _DIAGRAM_APPS)
+            or hints.get("tables"))
+
+
+def typed_unit_role(row):
+    """장비 형상 내부의 삽입은 제외하고 실제 장비 종류가 기록된 레이어만 판정한다."""
+    hints = row.get("cadEvidence", {})
+    blocks = hints.get("blocks", {})
+    if not blocks.get("typedUnits") or _mixed(row):
+        return False
+    kind = cad_geometry.unit_kinds(row["name"])
+    if kind and any(blocks.get("typed" + opposite.title()) for opposite in {"INDOOR", "OUTDOOR"} - kind):
+        return False
+    if hints.get("anchors", {}).get("outside") and not hints["anchors"].get("inside") and not any(
+            hints.get("xdata", {}).get(app) for app in ("LATS_IDUEXDATA", "LATS_ODUTEMPERATURE")):
+        return False
+    if not blocks.get("otherOuterInserts") and not blocks.get("otherOuterGeometry"):
+        return True
+    # 제조사 장비 레이어의 이름과 원본 장비 종류 및 식별값이 모두 일치하면 주변 형상과 구분할 수 있다.
+    opposite = {"INDOOR": "outdoor", "OUTDOOR": "indoor"}
+    return (len(kind) == 1 and set(hints.get("dvmTypes", {})) == kind
+            and blocks.get("identifiedDvmUnits") == blocks.get("typedUnits")
+            and blocks.get("matchedDvmMarks", 0) > 0
+            and not blocks.get(opposite[next(iter(kind))]))
+
+
+def verified_unit_role(row):
+    blocks = row.get("cadEvidence", {}).get("blocks", {})
+    return typed_unit_role(row) and (blocks.get("verifiedUnits") == blocks.get("typedUnits") or (
+        blocks.get("identifiedDvmUnits") == blocks.get("typedUnits") and blocks.get("matchedDvmMarks", 0) > 0))
+
+
+def _refrigerant_handles(entity):
+    if not entity.has_xdata("LATS_NODELINK") or not cad_graph._pipe_index(entity) or any(
+            entity.has_xdata(app) for app in _DIAGRAM_APPS):
+        return ()
+    handles = [str(v).upper() for c, v in entity.get_xdata("LATS_NODELINK") if c == 1005]
+    if len(handles) != 2 or len(set(handles)) != 2 or not all(_positive_id(h) for h in handles):
+        return ()
+    return handles
+
+
+def _linked_refrigerant(doc, entity, contexts):
+    # 일부 입상 구멍 핸들이 빠져도 관경과 한쪽 실제 접속 기록으로 배관 종류를 확인할 수 있다.
+    if entity.dxftype() not in _PATH_TYPES or _non_plan(entity) or True in contexts.get(entity.dxf.owner, ()):
+        return ()
+    handles = _refrigerant_handles(entity)
+    return tuple(h for h in handles if (target := _linked_entity(doc, h)) is not None
+                 and not _non_plan(target) and True not in contexts.get(target.dxf.owner, ())
+                 and target.dxftype() == "INSERT" and (
+                     any(target.has_xdata(app) for app in ("LATS_MODELDATA", "LATS_PORTLINK", "LATS_RISERHOLE"))
+                     or _typed_unit(target, cad_graph._xdata(target))))
+
+
+def verified_refrigerant_role(row):
+    hints = row.get("cadEvidence", {})
+    counts = hints.get("modelspaceCounts", {})
+    paths = sum(v for k, v in counts.items() if k in _PATH_TYPES)
+    path_hints = hints.get("paths", {})
+    return bool(paths and paths == path_hints.get("typedRefrigerant") and path_hints.get("linkedRefrigerant")
+                and row["name"] != "0" and row["entityCounts"] == counts
+                and set(counts) <= _PATH_TYPES and not _mixed(row))
+
+
+def recorded_dvm_pipe_role(row):
+    """DVM의 냉매 시스템 및 배관 식별 데이터와 배관 선 전용 레이어를 함께 확인한다."""
+    hints = row.get("cadEvidence", {})
+    paths = hints.get("paths", {})
+    return bool(paths.get("dvmRefrigerant") and not paths.get("dvmDrain")
+                and set(row["entityCounts"]) <= _PATH_TYPES and not _mixed(row)
+                and re.search(r"(?<![A-Z0-9])DVM[_ -]?PIPE(?![A-Z0-9])", row["name"], re.I))
+
+
+def _table_kind(doc, entity):
+    if entity.dxftype() == "INSERT":
+        name = entity.dxf.name.upper()
+        if entity.has_xdata("LATS_LEGEND") and "INDEX" in name:
+            return "legendBlocks"
+        return None
+    if entity.dxftype() != "ACAD_TABLE":
+        return None
+    # 표의 제목과 열 머리글을 확인한다. 장비명이나 셀 원문은 보내지 않는다.
+    try:
+        block = doc.blocks.get(entity.get_block_name())
+    except (AttributeError, ValueError, TypeError):
+        return "otherTables"
+    cells = {"".join(e.plain_text().split()).upper() for e in block or () if e.dxftype() in ("TEXT", "MTEXT")}
+    text = " ".join(cells)
+    if "제어솔루션" in text or ("통신선" in text and "제어기" in text):
+        return "controlTables"
+    if ("모델" in text or "MODEL" in text) and ("수량" in text or "QTY" in text):
+        return "equipmentTables" if "장비" in text or "실내기" in text or "실외기" in text else "quantityTables"
+    if "길이" in text or "수량" in text or "QTY" in text:
+        return "quantityTables"
+    if ("관경" in text or "배관경" in text) and ("기호" in text or "INDEX" in text):
+        return "legendTables"
+    return "otherTables"
+
+
+def _plan_regions(doc):
+    """명시된 층 경계 또는 기존 평면도 선별이 성공한 경우에만 위치 단서를 쓴다."""
+    polygons = []
+    for e in doc.modelspace():
+        if not e.has_xdata("LATS_BOUNDARY"):
+            continue
+        ints = [v for code, v in e.get_xdata("LATS_BOUNDARY") if code == 1070]
+        if ints[:1] != [1]:
+            continue
+        if len(ints) != 2 or ints[1] <= 0 or e.dxftype() != "LWPOLYLINE" or not e.closed or e.has_arc or len(e) < 3:
+            return None
+        points = [Vec2(v) for v in e.vertices_in_wcs()]
+        if not all(math.isfinite(p.x) and math.isfinite(p.y) for p in points):
+            return None
+        polygons.append(points)
+    if polygons:
+        return lambda p: any(is_point_in_polygon_2d(Vec2(p), polygon) >= 0 for polygon in polygons)
+    scale = cad_graph.INSUNITS_M.get(doc.header.get("$INSUNITS"), 0.001) * 1000
+    try:
+        selection = cad_sheets.select_plans(doc, None, scale)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if selection:
+        frames, _ = selection
+        return lambda p: cad_sheets.contains(frames, p.x, p.y)
+    return None
+
+
+def enrich_layers(doc, layers):
+    """모형 공간과 사용된 블록 정의를 따로 보고 L1에서만 쓸 단서를 더한다."""
+    modelspace = defaultdict(Counter)
+    evidence = defaultdict(lambda: defaultdict(Counter))
+    geometry_owners = defaultdict(Counter)
+    typed_units, other_inserts = [], []
+    unit_data = []
+    linked_units = set()
+    dvm_marks = Counter()
+    contexts = _block_contexts(doc)
+    in_plan = _plan_regions(doc)
+    space = doc.modelspace()
+    for entities, direct in ((space, True), (cad._block_entities(doc), False)):
+        for e in entities:
+            layer = cad._clean(e.dxf.layer).casefold() or "0"
+            kind = e.dxftype()
+            hints = evidence[layer]
+            if direct:
+                modelspace[layer][kind] += 1
+            if kind in _PATH_TYPES or kind in ("CIRCLE", "MLINE", "ELLIPSE", "HATCH", "SOLID", "POINT"):
+                geometry_owners[layer][e.dxf.owner] += 1
+            if e.xdata:
+                hints["xdata"].update(_APPS.intersection(e.xdata.data))
+                if kind == "INSERT" and e.has_xdata("LATS_RISEROBJ"):
+                    hints["references"]["diagramInserts"] += 1
+                if not any(e.has_xdata(app) for app in _DIAGRAM_APPS) and any(e.has_xdata(app) for app in _PLAN_APPS):
+                    hints["references"]["planObjects"] += 1
+                if e.has_xdata("DVM"):
+                    data = cad_graph._xdata(e)
+                    obj = str(data.get("OBJECT_TYPE", "")).upper()
+                    if obj in _DVM_TYPES:
+                        hints["dvmTypes"][obj] += 1
+                    hints["dvmFields"].update(k for k in _DVM_MARKS if k in data)
+                    if kind in _PATH_TYPES and True not in contexts.get(e.dxf.owner, ()):
+                        if _positive_id(data.get("SCHK_PIPE_ID")) and _positive_id(data.get("SCHK_SYSTEM_ID"), 10):
+                            hints["paths"]["dvmRefrigerant"] += 1
+                        if _positive_id(data.get("SCHK_DRAIN_ID")) and data.get("SCHK_DRAIN_DIR"):
+                            hints["paths"]["dvmDrain"] += 1
+                    if kind == "INSERT" and True not in contexts.get(e.dxf.owner, ()) and not _non_plan(e):
+                        for key in ("INDOOR_HANDLE", "OUTDOOR_HANDLE"):
+                            if mark := _positive_id(data.get(key)):
+                                dvm_marks[(e.dxf.owner, key, mark)] += 1
+                if e.has_xdata("LATS_PARENT"):
+                    if parent_kind := _parent_kind(doc, e):
+                        hints["references"][parent_kind] += 1
+                        if kind == "INSERT" and parent_kind == "diagramParents":
+                            hints["references"]["diagramParentInserts"] += 1
+                    if (kind in ("INSERT", "TEXT", "MTEXT") and not _non_plan(e)
+                            and True not in contexts.get(e.dxf.owner, ())):
+                        parent = next((_linked_entity(doc, v) for c, v in e.get_xdata("LATS_PARENT") if c == 1005), None)
+                        if (parent is not None and True not in contexts.get(parent.dxf.owner, ())
+                                and _typed_branch(parent, cad_graph._xdata(parent))):
+                            hints["references"]["branchParents"] += 1
+            if kind == "INSERT":
+                data = cad_graph._xdata(e) if e.xdata else {}
+                if _typed_branch(e, data) and True not in contexts.get(e.dxf.owner, ()):
+                    hints["blocks"]["typedBranches"] += 1
+                if _non_plan(e) or cad._excluded(e.dxf.name):
+                    hints["references"]["nonPlanInserts"] += 1
+                if _typed_unit(e, data):
+                    if True in contexts.get(e.dxf.owner, ()):
+                        hints["references"]["diagramContext"] += 1
+                    else:
+                        typed_units.append(e)
+                        unit_data.append((layer, e, data))
+                        hints["blocks"]["typedUnits"] += 1
+                        unit_kind = data.get("OBJECT_TYPE") or ("INDOOR" if "LATS_IDUEXDATA" in data else "OUTDOOR")
+                        hints["blocks"]["typed" + unit_kind.title()] += 1
+                else:
+                    other_inserts.append((layer, e))
+                if not cad._excluded(e.dxf.name):
+                    for unit in cad_geometry.unit_kinds(e.dxf.name):
+                        hints["blocks"][unit.lower()] += 1
+                    if cad_geometry.indoor_form(e.dxf.name):
+                        hints["blocks"]["indoorForm"] += 1
+            if direct and kind in _PATH_TYPES and _refrigerant_handles(e):
+                hints["paths"]["typedRefrigerant"] += 1
+                if links := _linked_refrigerant(doc, e, contexts):
+                    hints["paths"]["linkedRefrigerant"] += 1
+                    linked_units.update(links)
+            if table := _table_kind(doc, e):
+                hints["tables"][table] += 1
+            if direct and in_plan and kind in ("INSERT", "TEXT", "MTEXT"):
+                # 삽입점의 위치 단서다. 실제 블록의 외곽이나 공사 범위를 확정하는 값이 아니다.
+                p = e.dxf.insert
+                if math.isfinite(p.x) and math.isfinite(p.y):
+                    hints["anchors"]["inside" if in_plan(p) else "outside"] += 1
+    definitions = _unit_definitions(doc, typed_units)
+    dvm_ids = Counter((layer, e.dxf.owner, _positive_id(data.get("OBJECT_ID"), 10)) for layer, e, data in unit_data)
+    marker_owners = Counter((e.dxf.owner, data["OBJECT_TYPE"] + "_HANDLE", m)
+                            for _, e, data in unit_data if data.get("OBJECT_TYPE") in ("INDOOR", "OUTDOOR")
+                            and (marker := _positive_id(data.get("MARK_HANDLE"))) for m in (marker, marker - 1))
+    for layer, entity, data in unit_data:
+        if data.get("OBJECT_TYPE") in ("INDOOR", "OUTDOOR"):
+            object_id, marker = _positive_id(data.get("OBJECT_ID"), 10), _positive_id(data.get("MARK_HANDLE"))
+            if object_id and marker and dvm_ids[layer, entity.dxf.owner, object_id] == 1:
+                key = data["OBJECT_TYPE"] + "_HANDLE"
+                matching = [m for m in (marker, marker - 1) if dvm_marks[(entity.dxf.owner, key, m)]]
+                if any(marker_owners[(entity.dxf.owner, key, m)] != 1 for m in matching):
+                    continue
+                evidence[layer]["blocks"]["identifiedDvmUnits"] += 1
+                # DVM의 기존 장비 태그 연결과 같은 식별값 차이를 확인한다.
+                if sum(dvm_marks[(entity.dxf.owner, key, m)] for m in (marker, marker - 1)) == 1:
+                    evidence[layer]["blocks"]["matchedDvmMarks"] += 1
+        elif entity.dxf.handle.upper() in linked_units or (entity.has_xdata("LATS_PORTLINK") and any(
+                (target := _linked_entity(doc, v)) is not None and target.dxftype() in _PATH_TYPES
+                and entity.dxf.handle.upper() in _linked_refrigerant(doc, target, contexts)
+                for c, v in entity.get_xdata("LATS_PORTLINK") if c == 1005)):
+            evidence[layer]["blocks"]["verifiedUnits"] += 1
+    for layer, entity in other_inserts:
+        if evidence[layer]["blocks"].get("typedUnits") and entity.dxf.owner not in definitions:
+            evidence[layer]["blocks"]["otherOuterInserts"] += 1
+    for layer, owners in geometry_owners.items():
+        if evidence[layer]["blocks"].get("typedUnits"):
+            count = sum(n for owner, n in owners.items() if owner not in definitions)
+            if count:
+                evidence[layer]["blocks"]["otherOuterGeometry"] = count
+    out = []
+    for row in layers:
+        if not any(row["entityCounts"].values()):
+            out.append(row)
+            continue
+        name = row["name"].casefold()
+        hints = {k: dict(v) for k, v in evidence[name].items() if v}
+        hints["modelspaceCounts"] = dict(modelspace[name])
+        out.append({**row, "cadEvidence": hints, "_original": row.get("_original", row)})
+    return out

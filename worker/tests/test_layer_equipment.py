@@ -8,8 +8,10 @@ import pytest
 from worker.cad import layer_summary
 from worker.gateway.context import WorkerContext
 from worker.roles.contract import DocumentRef, RoleLimits
-from worker.roles.l1_layer.module import L1LayerModule, MODULE
+from worker.roles.l1_layer.module import L1LayerModule
 from worker.roles.testing import FakeContext
+
+MODULE = L1LayerModule("l1-v4")
 
 
 def drawing(names, layer="Mixed", texts=()):
@@ -95,7 +97,7 @@ def test_only_hint_over_limit_restores_previous_prompt_and_rows():
     plain = row["_original"]
     other = {**plain, "name": "other"}
     # 두 지침의 길이를 맞춰 예시는 들어가고 추가 단서만 넘치는 경계를 만든다.
-    module = L1LayerModule()
+    module = L1LayerModule("l1-v4")
     module.system_prompt = L1LayerModule("l1-v3").system_prompt
     ctx = WorkerContext(uuid4(), [row, other], RoleLimits(max_prompt_tokens=100000))
     limit = ctx.count_tokens(module.system_prompt) + ctx.count_tokens(json.dumps(plain, ensure_ascii=False))

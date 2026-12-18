@@ -1,7 +1,7 @@
 """L1 레이어 역할 후보 역할 모듈 (AI 설계 v2 6.2, 11.4 계약 1.2 L1 행, 시연 P0).
 
 입력        RoleContext.layer_summary()의 레이어마다 name, entityCounts, textSamples를 JSON 한 줄로 보낸다.
-            개체가 없는 레이어는 보내지 않는다. 장비 단서는 원본 블록 이름을 빼고 개수만 보낸다.
+            개체가 없는 레이어는 보내지 않는다. 장비, 표, CAD 확장 데이터와 위치 단서는 개수만 보낸다.
 응답        LAYER_ROLE 하나: 레이어마다 name, role(12종 코드), evidence(글자 예시 원문), sure(판단 확신), reason(판단 이유 한 문장).
             role은 스키마 enum으로 막지 않는다. 13번째 역할 하나가 응답 전체의 형식 오류(G1)가 되면 다른 레이어 후보까지 잃는다.
 postprocess 입력에 없는 이름은 버린다. G2(근거), G3(12종, 역할에 맞는 개체)는 checks.py. 둘 다 걸리면 AI_NO_EVIDENCE(HOLD_PRIORITY).
@@ -20,7 +20,7 @@ from . import checks
 
 HERE = Path(__file__).resolve().parent
 log = logging.getLogger("worker")
-PROMPT_VERSION = "l1-v4"
+PROMPT_VERSION = "l1-v5"
 SAMPLE_CHARS = 200          # 글자 예시 하나를 보낼 때 최대 글자 수
 REASON_CHARS = 80           # 판단 이유는 화면 한 줄로 보인다. 프롬프트는 40자를 요구하고 넘치면 여기서 자른다
 # 응답은 레이어마다 이름, 역할, 근거, 확신, 이유를 쓰므로 출력 한도(8192토큰, 추론 포함) 안에 들도록 작업 하나에 넣는 레이어 수를 묶는다.
@@ -35,10 +35,31 @@ def diagram_copies(layers: list[dict]) -> set[str]:
     # 도면을 읽을 때와 같이 casefold로 이름을 비교한다(upper는 다른 이름을 같은 키로 만들 수 있다)
     kinds = {x["name"].casefold(): {t for t, n in x["entityCounts"].items() if n > 0} for x in layers}
     copies = set()
-    for name in (x["name"] for x in layers):
+    for row in layers:
+        name = row["name"]
         key = name.casefold()
         base = key.removesuffix("_dia")
-        if base and base != key and kinds[key] and kinds.get(base) and kinds[key] <= kinds[base]:
+        evidence = row.get("cadEvidence", {})
+        xdata = evidence.get("xdata", {})
+        references = evidence.get("references", {})
+        if references.get("planParents") or references.get("planObjects"):
+            # 명시적으로 평면을 참조하는 개체가 섞였으면 레이어 전체를 제외하지 않는다.
+            continue
+        # 계통도 주석에는 평면 주석에 없는 TEXT나 지시선이 추가될 수 있다.
+        diagram_parents = references.get("diagramParents", 0)
+        anchors = evidence.get("anchors", {})
+        inserts = row["entityCounts"].get("INSERT", 0)
+        if diagram_parents and (references.get("diagramParentInserts", 0) < inserts or anchors.get("inside")):
+            continue
+        diagram_inserts = references.get("diagramInserts", 0)
+        if xdata.get("LATS_RISEROBJ") and (diagram_inserts < inserts or anchors.get("inside")):
+            continue
+        parent_only = diagram_parents > 0 and (diagram_parents == xdata.get("LATS_PARENT") or (
+            not anchors.get("inside") and anchors.get("outside")
+            and diagram_parents >= evidence.get("modelspaceCounts", {}).get("INSERT", 0)))
+        explicit_objects = inserts and diagram_inserts == inserts
+        explicit = explicit_objects or parent_only
+        if base and base != key and kinds[key] and kinds.get(base) and (kinds[key] <= kinds[base] or explicit):
             copies.add(name)
     return copies
 
@@ -53,11 +74,20 @@ class L1LayerModule:
     def __init__(self, prompt_version: str = PROMPT_VERSION):
         self.prompt_version = prompt_version
         self.system_prompt = (HERE / "prompts" / f"{prompt_version}.md").read_text(encoding="utf-8")
-        schema = "l1-v3" if prompt_version == "l1-v4" else prompt_version
+        schema = "l1-v3" if prompt_version in ("l1-v4", "l1-v5") else prompt_version
         self.schema = json.loads((HERE / "schemas" / f"{schema}.json").read_text(encoding="utf-8"))
 
     def for_layers(self, ctx: RoleContext, doc: DocumentRef):
         """사본 제외와 입력 한도 적용 후 남은 장비 단서가 있어야 새 지침을 쓴다."""
+        if self.prompt_version == "l1-v5":
+            tasks = self.prepare(ctx, doc)
+            def has_evidence(row):
+                hints = row.get("cadEvidence", {})
+                return (any(k != "DVM" for k in hints.get("xdata", {})) or hints.get("dvmTypes")
+                        or hints.get("dvmFields") or hints.get("tables") or hints.get("anchors"))
+            if any(has_evidence(row) for t in tasks for row in t.private["layers"].values()):
+                return self, tasks
+            return L1LayerModule("l1-v4").for_layers(ctx, doc)
         if self.prompt_version != "l1-v4":
             return self, self.prepare(ctx, doc)
         if any("equipmentHints" in row for row in ctx.layer_summary()):
@@ -81,14 +111,23 @@ class L1LayerModule:
             original = layer.get("_original", layer)
             counts = layer.get("equipmentHints", {})
             fields = ("unitBlocks", "formBlocks", "hpBlocks", "hpTexts")
-            enriched = self.prompt_version == "l1-v4" and all(
+            enriched = self.prompt_version in ("l1-v4", "l1-v5") and all(
                 type(counts.get(k)) is int and counts[k] >= 0 for k in fields)
-            # 추가 단서 때문에 기존 입력 한도를 넘으면 예시와 근거 검사도 원래대로 돌린다.
-            for row, extra in ([(layer, True), (original, False)] if enriched else [(original, False)]):
+            layout = self.prompt_version == "l1-v5" and "cadEvidence" in layer
+            # 추가 단서 때문에 한도를 넘으면 장비 단서가 있는 원래 입력부터 시도한다.
+            variants = []
+            if layout:
+                variants.append((layer, enriched, True))
+            if enriched:
+                variants.append(({k: v for k, v in layer.items() if k != "cadEvidence"}, True, False))
+            variants.append((original, False, False))
+            for row, extra, cad_extra in variants:
                 sent = {"name": row["name"], "entityCounts": row["entityCounts"],
                         "textSamples": [s[:SAMPLE_CHARS] for s in row["textSamples"]]}
                 if extra:
                     sent["equipmentHints"] = {k: counts[k] for k in fields}
+                if cad_extra:
+                    sent["cadEvidence"] = row["cadEvidence"]
                 line = json.dumps(sent, ensure_ascii=False)
                 n = ctx.count_tokens(line)
                 if n <= room:
