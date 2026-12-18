@@ -60,7 +60,7 @@ function Values({ a }: { a: Analysis }) {
     }
   };
   const busy = save.isPending;
-  /** 고저차 줄 중 값을 고치고 [확정]을 누르지 않은 줄(itemId). 이게 있으면 일괄 확정을 막는다 */
+  /** 값을 고치고 확정하지 않은 줄(itemId). 해당 항목의 일괄 확정을 막는다 */
   const [drafts, setDrafts] = useState<Record<string, boolean>>({});
   const setDraft = useCallback((id: string, dirty: boolean) => setDrafts((d) => (!!d[id] === dirty ? d : { ...d, [id]: dirty })), []);
   const unsaved = height.filter((v) => drafts[v.itemId]).length;
@@ -70,6 +70,19 @@ function Values({ a }: { a: Analysis }) {
     itemId: v.itemId, action: 'CONFIRM', reason: '고저차 일괄 확인',
     full: { valueType: 'SEGMENT_HEIGHT', heightDiffM: valueOf<'SEGMENT_HEIGHT'>(v).heightDiffM ?? null },
   })), `고저차 ${heightReady.length}개 확정`);
+  const diaUnsaved = dia.filter((v) => drafts[v.itemId]).length;
+  const visibleDia = dia.filter((v) => show(v) || drafts[v.itemId]);
+  // 연결되지 않은 계통은 서버가 root의 구간 수를 0으로 반환한다.
+  const canConfirmDiameter = (v: ValueItem) => !redirected(v) && (!v.shdRequired || v.systemKey == null
+    || a.systems.some(s => s.systemId === v.systemKey && s.segmentCount > 0));
+  const diaReady = dia.filter((v) => {
+    const value = valueOf<'SEGMENT_DIAMETER'>(v);
+    return v.status === 'PENDING' && canConfirmDiameter(v)
+      && validDiameter(v, value.gasMm ?? null, value.liquidMm ?? null);
+  });
+  const confirmDiameters = () => submit(diaReady.map((v) => ({
+    itemId: v.itemId, action: 'CONFIRM', reason: '관경 일괄 확인',
+  })), `관경 ${diaReady.length}개 확정`);
 
   return (
     <section className="view shdv">
@@ -112,10 +125,19 @@ function Values({ a }: { a: Analysis }) {
           {height.filter(show).map((v) => <NumberRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} unitLabel="m" busy={busy} submit={submit} onDirty={setDraft} />)}
         </div>
       )}
-      {dia.filter(show).length > 0 && (
+      {visibleDia.length > 0 && (
         <div className="card pad20 vals-sec">
-          <h2>관경 <span className="mut12">기존 배관을 다시 쓸 때만 SHD 필수</span></h2>
-          {dia.filter(show).map((v) => <DiameterRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} busy={busy} submit={submit} />)}
+          <div className="row">
+            <h2>관경 <span className="mut12">기존 배관을 다시 쓸 때만 SHD 필수</span></h2>
+            <span className="sp" />
+            <button type="button" className="btn b-pri sm" disabled={busy || !diaReady.length || diaUnsaved > 0} onClick={confirmDiameters}
+              aria-describedby={diaUnsaved ? 'diameter-unsaved' : undefined}
+              title={diaUnsaved ? '입력한 값을 먼저 확정해 주세요' : '보류된 항목과 확정할 수 없는 항목은 빼고 한 번에 확정합니다'}>
+              {busy ? <BusyLabel>저장 중</BusyLabel> : `값이 있는 관경 모두 확정 (${diaReady.length})`}
+            </button>
+          </div>
+          {diaUnsaved > 0 && <p id="diameter-unsaved" className="info warn" role="status">입력한 값을 먼저 확정해 주세요. 값을 고치고 확정하지 않은 줄이 {diaUnsaved}개 있습니다.</p>}
+          {visibleDia.map((v) => <DiameterRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} busy={busy} submit={submit} onDirty={setDraft} canConfirm={canConfirmDiameter(v)} />)}
         </div>
       )}
     </section>
@@ -206,20 +228,29 @@ function NumberRow({ v, label, unitLabel, busy, submit, onDirty }: {
   );
 }
 
-function DiameterRow({ v, label, busy, submit }: { v: ValueItem; label: string; busy: boolean; submit: Submit }) {
+function validDiameter(v: ValueItem, gas: number | null, liquid: number | null) {
+  // 서버는 소수 둘째 자리로 반올림하면 0이 되는 관경을 받지 않는다.
+  return (v.shdRequired ? gas != null && liquid != null : gas != null || liquid != null)
+    && [gas, liquid].every(value => value == null || Number.isFinite(value) && value >= 0.005);
+}
+
+function DiameterRow({ v, label, busy, submit, onDirty, canConfirm }: { v: ValueItem; label: string; busy: boolean; submit: Submit; onDirty: (itemId: string, dirty: boolean) => void; canConfirm: boolean }) {
   const cur = valueOf<'SEGMENT_DIAMETER'>(v);
   const [g, setG] = useState(cur.gasMm != null ? String(cur.gasMm) : '');
   const [l, setL] = useState(cur.liquidMm != null ? String(cur.liquidMm) : '');
   const num = (x: string) => (x.trim() === '' ? null : Number(x));
-  const ok = [num(g), num(l)].every((x) => x == null || Number.isFinite(x)) && (num(g) != null || num(l) != null);
+  const ok = validDiameter(v, num(g), num(l));
   const changed = num(g) !== (cur.gasMm ?? null) || num(l) !== (cur.liquidMm ?? null);
+  useEffect(() => onDirty(v.itemId, changed), [v.itemId, changed, onDirty]);
+  useEffect(() => () => onDirty(v.itemId, false), [v.itemId, onDirty]);
   return (
     <div className="vals-row">
-      <span className="vals-name"><b className="num">{label}</b><span className="mut12">도면에서 읽은 값: Ø{(v.original as Of<'SEGMENT_DIAMETER'>).gasMm ?? '?'}/{(v.original as Of<'SEGMENT_DIAMETER'>).liquidMm ?? '?'}</span></span>
+      <span className="vals-name"><b className="num">{label}</b><span className="mut12">도면에서 읽은 값: Ø{(v.original as Of<'SEGMENT_DIAMETER'>).gasMm ?? '?'}/{(v.original as Of<'SEGMENT_DIAMETER'>).liquidMm ?? '?'}</span>
+        {changed && <span className="mut12">저장된 값: Ø{cur.gasMm ?? '?'}/{cur.liquidMm ?? '?'}</span>}</span>
       <State v={v} />
       <label className="vals-num"><span>가스</span><input type="text" inputMode="decimal" value={g} aria-label={`${label} 가스관`} onChange={(e) => setG(e.target.value)} /></label>
       <label className="vals-num"><span>액</span><input type="text" inputMode="decimal" value={l} aria-label={`${label} 액관`} onChange={(e) => setL(e.target.value)} /><span>mm</span></label>
-      {redirected(v) ? <Redirect v={v} /> : <button type="button" className="btn b-pri sm" disabled={busy || !ok}
+      {redirected(v) ? <Redirect v={v} /> : <button type="button" className="btn b-pri sm" disabled={busy || !ok || !canConfirm} title={!canConfirm ? '배관을 먼저 이어 주세요' : undefined}
         onClick={() => submit([{ itemId: v.itemId, action: 'CONFIRM', reason: changed ? '관경 수정' : '확인', ...(changed ? { full: { valueType: 'SEGMENT_DIAMETER', gasMm: num(g), liquidMm: num(l), legendSymbol: cur.legendSymbol ?? null } } : {}) }], `${label} 관경 확정`)}>확정</button>}
       <HoldButton v={v} busy={busy} submit={submit} />
     </div>
