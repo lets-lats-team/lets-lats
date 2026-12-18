@@ -62,7 +62,7 @@ class ReviewTest {
              "nodes": [{"targetKey": "odu", "kind": "OUTDOOR", "handle": "A1", "layer": "UNIT", "x": 1.0, "y": 2.0},
                        {"targetKey": "idu-1", "kind": "INDOOR", "handle": "A2", "layer": "UNIT", "x": 5.0, "y": 8.0}],
              "segments": [{"targetKey": "seg-1", "from": "odu", "to": "idu-1", "points": [[1.0, 2.0], [5.0, 2.0], [5.0, 8.0]], "riserFloors": null},
-                          {"targetKey": "seg-2", "from": "odu", "to": "idu-1", "points": [], "riserFloors": 0, "estimated": ["pairedPlanar"]},
+                          {"targetKey": "seg-2", "from": "odu", "to": "idu-1", "points": [], "riserFloors": 0, "estimated": ["pairedPlanar", "installationHeightMissing"]},
                           {"targetKey": "seg-3", "from": "odu", "to": "idu-1", "points": [], "riserFloors": 1, "estimated": ["riserElbows"]}]}""";
 
     @Autowired
@@ -210,8 +210,10 @@ class ReviewTest {
                 .andExpect(jsonPath("$.preview.elements[*].elementId", contains("seg-1", "seg-2", "seg-3", "odu", "idu-1")))
                 .andExpect(jsonPath("$.preview.elements[0].points", hasSize(3)))
                 .andExpect(jsonPath("$.preview.elements[0].riserElbowsEstimated").value(true))
+                .andExpect(jsonPath("$.preview.elements[0].estimated[0]").value("installationHeightUnverified"))
                 .andExpect(jsonPath("$.preview.elements[1].points", contains(List.of(1000.0, 2000.0), List.of(5000.0, 8000.0))))
                 .andExpect(jsonPath("$.preview.elements[1].riserElbowsEstimated").value(nullValue()))
+                .andExpect(jsonPath("$.preview.elements[1].estimated[1]").value("installationHeightMissing"))
                 .andExpect(jsonPath("$.preview.elements[1].fromNodeId").value("odu"))
                 // 층 수를 아는 구간도 입상 엘보를 추정했다고 적혀 있으면 true다
                 .andExpect(jsonPath("$.preview.elements[2].riserElbowsEstimated").value(true))

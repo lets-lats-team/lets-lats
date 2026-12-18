@@ -181,11 +181,14 @@ test('첫 분석: 문서에서 찾은 공사 방식으로 시작하고, 다른 �
   await expect(mode).toHaveValue('REUSE_PIPE');
 
   await mode.selectOption('REPLACE_AFTER_DEMO');
+  await page.getByLabel('분기관 높이 (m)').fill('3.2');
+  await page.getByRole('button', { name: '바닥형 0.0 m' }).click();
   await page.getByRole('button', { name: '역할 확정 · 새 분석 만들기' }).click();
   await expect(page.getByRole('dialog')).toContainText('공사 방식 철거 후 교체');
   await page.getByRole('button', { name: '새 분석 생성' }).click();
   await expect.poll(() => posted.length).toBe(1);
   expect(posted[0].pipingMode).toBe('REPLACE_AFTER_DEMO');
+  expect(posted[0]).toMatchObject({ branchHeightM: 3.2, indoorHeightM: 0 });
 });
 
 test('역할을 확정한 분석: NEW_ROUTE를 보냈어도 제안보다 입력이 먼저다(첫 분석 검사가 틀리면 실패한다)', async ({ page }) => {

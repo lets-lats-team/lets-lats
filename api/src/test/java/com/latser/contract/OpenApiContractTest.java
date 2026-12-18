@@ -338,7 +338,7 @@ class OpenApiContractTest {
                 .isEqualTo("#/components/schemas/LatestDrawing");
         assertShape("AnalysisInput",
                 Set.of("drawingId", "documentIds", "scope", "pipingMode"),
-                Set.of("unit", "scale", "floorCount", "floorHeightM", "layerRoles", "topologyHints", "comparisonSystemKeys"));
+                Set.of("unit", "scale", "floorCount", "floorHeightM", "branchHeightM", "indoorHeightM", "layerRoles", "topologyHints", "comparisonSystemKeys"));
         assertShape("TopologyView",
                 Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments"),
                 Set.of());
@@ -368,7 +368,7 @@ class OpenApiContractTest {
         assertShape("LatsChecks", Set.of("extra"), Set.of("shdImport", "valueMatch", "hvcReopen", "systemCheck"));
         assertShape("CheckStep", Set.of("result"), Set.of("note"));
         assertShape("PreviewElement", Set.of("elementId", "elementKind", "points"),
-                Set.of("tag", "fromNodeId", "toNodeId", "riserElbowsEstimated"));
+                Set.of("tag", "fromNodeId", "toNodeId", "riserElbowsEstimated", "estimated"));
         assertShape("Problem",
                 Set.of("type", "title", "status", "detail", "instance", "code"),
                 Set.of("errors", "currentReviewVersion", "currentState", "allowedExtensions", "items", "expectedVersion"));

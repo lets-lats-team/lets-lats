@@ -93,6 +93,12 @@ class AnalysisController {
                                     @Valid @RequestBody CreateAnalysisRequest request,
                                     @AuthenticationPrincipal LoginUser user) {
         access.requireProjectOwner(projectId, user);
+        if ((request.branchHeightM() == null) != (request.indoorHeightM() == null)) {
+            throw new InvalidRequestException("branchHeightM", "분기관 높이와 실내기 높이를 함께 입력하세요.");
+        }
+        if (request.branchHeightM() != null && (!Double.isFinite(request.branchHeightM()) || !Double.isFinite(request.indoorHeightM()))) {
+            throw new InvalidRequestException("branchHeightM", "설치 높이는 0 이상인 유한한 숫자로 입력하세요.");
+        }
         var keys = request.comparisonSystemKeys();
         if (keys != null && (request.documentIds() == null || request.documentIds().isEmpty()
                 || request.layerRoles() == null || request.layerRoles().isEmpty() || Set.copyOf(keys).size() != keys.size())) {
@@ -117,7 +123,8 @@ class AnalysisController {
                 request.scope() == null ? new Scope(null, null) : request.scope(),
                 request.unit(), request.scale(),
                 request.pipingMode() == null ? PipingMode.NEW_ROUTE : request.pipingMode(),
-                request.floorCount(), request.floorHeightM(), request.layerRoles(), topologyHints, keys);
+                request.floorCount(), request.floorHeightM(), request.branchHeightM(), request.indoorHeightM(),
+                request.layerRoles(), topologyHints, keys);
         analyses.insertIfAbsent(projectId, request.drawingId(), documentIds, json.writeValueAsString(input),
                 request.requestId(), requestHash);
         // 같은 requestId가 동시에 들어와 INSERT가 밀렸어도 해시를 다시 비교한다. 행이 없으면 그 사이 프로젝트가 지워졌다

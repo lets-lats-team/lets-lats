@@ -202,7 +202,7 @@ export interface ValueItem {
 export type Verdict = components['schemas']['Verdict'];
 export type DocSourceRef = components['schemas']['SourceRef'];
 
-export type LengthType = '평면 계산값' | '수직 보정값' | '설계 실장' | '상당장' | '현장 입력값';
+export type LengthType = '평면 계산값' | '수직 보정값' | '설계 실장' | '상당장' | '현장 입력값' | '설치 높이 반영값' | '도면 기록값';
 export interface ReviewHistory { who: string; what: string; at: string }
 
 export interface ReviewItem {
@@ -215,6 +215,7 @@ export interface ReviewItem {
   diameterRequired?: boolean;
   /** 원본값(판독) — 절대 덮어쓰지 않음 */
   planLengthM: number;
+  originalLengthMissing?: boolean;
   verticalLengthM: number | null;
   /** 채택값(담당자) */
   adoptedLengthM: number | null;
@@ -232,6 +233,7 @@ export interface ReviewItem {
   /** 원본 엘보 수(길이를 고쳐 보낼 때 그대로 싣는다) */
   elbowCount?: number | null;
   riserElbowsEstimated?: boolean;
+  estimated?: string[];
   /** 층을 건너는 구간(원본 길이 종류가 현장 입력값). 도면에서 점선과 "층 이동"으로 그린다 */
   crossesFloors?: boolean;
   history: ReviewHistory[];
@@ -310,6 +312,8 @@ export interface Analysis {
 export interface AnalysisInputValues {
   floorCount: number | null;
   floorHeightM: number | null;
+  branchHeightM?: number | null;
+  indoorHeightM?: number | null;
   drawingId?: string;
   documentIds?: string[];
   comparisonSystemKeys?: string[] | null;
@@ -385,6 +389,8 @@ export interface StartAnalysisBody {
   /** 비우면 빼거나 null로 보낸다(빈 문자열 · 0 · NaN은 보내지 않는다) */
   floorCount?: number | null;
   floorHeightM?: number | null;
+  branchHeightM?: number | null;
+  indoorHeightM?: number | null;
   requestId: string;
 } // A03
 

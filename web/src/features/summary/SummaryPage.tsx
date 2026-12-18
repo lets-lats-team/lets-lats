@@ -7,7 +7,7 @@ import { Icon } from '../../components/Sprite';
 import { useSaveReviews } from '../../hooks/queries';
 import { go } from '../../lib/router';
 import {
-  inputKindOf, lengthOf, pickSamples, TIER_ICON, TIER_LABEL, tierOf, triage, whyLong, whyShort, type Tier,
+  inputKindOf, installationHeightNote, installationHeightWarnings, lengthOf, originalLengthLabel, pickSamples, TIER_ICON, TIER_LABEL, tierOf, triage, whyLong, whyShort, type Tier,
 } from '../../lib/triage';
 import { safeStorage } from '../../lib/util';
 import { useSession } from '../../api/session';
@@ -83,7 +83,10 @@ export function SummaryPage() {
     marginStore.set(m);
   };
 
-  const planSum = a.reviewItems.reduce((s, i) => s + i.planLengthM, 0);
+  const measured = a.reviewItems.filter(i => !i.originalLengthMissing);
+  const missingLengths = a.reviewItems.length - measured.length;
+  const planSum = measured.reduce((s, i) => s + i.planLengthM, 0);
+  const heightCalculated = a.reviewItems.some(it => it.estimated?.includes('installationHeightInput'));
   const vert = a.reviewItems.filter((i) => i.verticalLengthM != null);
   const vertSum = vert.reduce((s, i) => s + (i.verticalLengthM ?? 0), 0);
   const withMargin = (v: number) => (v * (1 + margin / 100)).toFixed(1);
@@ -104,7 +107,7 @@ export function SummaryPage() {
           <div className="tiles">
             <Tile tier="missing" n={t.missing.length} sub="SHD를 막는 항목" onClick={() => openFocus(t.missing[0]?.itemId)} />
             <Tile tier="review" n={t.review.length} sub="AI 추천 · 보류 · 차이" onClick={() => openFocus(t.review[0]?.itemId)} />
-            <Tile tier="candidate" n={t.candidate.length} sub="도면 선에서 바로 읽음" onClick={() => t.candidate.length && setBulk(true)} />
+            <Tile tier="candidate" n={t.candidate.length} sub="판독 및 계산값" onClick={() => t.candidate.length && setBulk(true)} />
           </div>
           <div className="sum-prog" aria-label={`확정 ${t.confirmed.length} / ${total}`}>
             <span className="bar">
@@ -121,13 +124,14 @@ export function SummaryPage() {
           <div className="sum-sec">
             <div className="sum-sec-h"><h2>길이 합계 <small>종류별 · 합산하지 않음</small></h2></div>
             <dl className="sum-len">
-              <dt>평면 계산값</dt><dd className="num">{planSum.toFixed(2)} m</dd>
+              <dt>{heightCalculated ? '판독 및 계산 길이' : '평면 계산값'}</dt><dd className="num">{measured.length ? `${planSum.toFixed(2)} m` : missingLengths ? '보류' : '0.00 m'}</dd>
               <dt>수직 보정값</dt><dd className="num">{vert.length ? `${vertSum.toFixed(2)} m · ${vert.length}구간` : '—'}</dd>
             </dl>
+            {missingLengths > 0 && <p className="mut12">원본 길이가 보류된 {missingLengths}개 구간은 길이 합계와 할증에서 제외합니다.</p>}
             <div className="sum-margin">
               <span>견적 참고 할증</span>
               {[0, 10, 15].map((m) => <button key={m} className="chip" aria-pressed={margin === m} onClick={() => setM(m)}>{m}%</button>)}
-              {margin > 0 && <span className="mut12 num">평면 {withMargin(planSum)} m{vert.length ? ` · 수직 ${withMargin(vertSum)} m` : ''}</span>}
+              {margin > 0 && <span className="mut12 num">{heightCalculated ? '길이' : '평면'} {measured.length || !missingLengths ? `${withMargin(planSum)} m` : '보류'}{vert.length ? ` · 수직 ${withMargin(vertSum)} m` : ''}</span>}
             </div>
             <p className="mut12">할증은 견적 참고용으로만 보여 주고 검토 값과 SHD에는 넣지 않습니다.</p>
           </div>
@@ -231,6 +235,7 @@ function BulkSheet({ a, nodes, cand, excluded, busy, onClose, onConfirm }: {
   onClose: () => void; onConfirm: (samples: number) => void;
 }) {
   const samples = useMemo(() => pickSamples(cand, 5), [cand]);
+  const warnings = installationHeightWarnings(cand);
   const [tab, setTab] = useState<'sample' | 'all' | 'out'>('sample');
   const [peek, setPeek] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
@@ -244,7 +249,8 @@ function BulkSheet({ a, nodes, cand, excluded, busy, onClose, onConfirm }: {
   return (
     <Sheet label="정상 후보 일괄 확정" onClose={onClose} className="bulk">
       <h2>정상 후보 {cand.length}개를 확정할까요?</h2>
-      <p className="mut13">모두 도면 선 · 글자에서 바로 읽은 값이고 보류 · AI 추천 · 차이가 없습니다.</p>
+      <p className="mut13">보류, AI 추천, 차이가 없는 판독 및 계산값입니다.</p>
+      {warnings.map(w => <p key={w} className="info warn" role="alert">{w}</p>)}
       {peek && (
         <div className="bulk-peek">
           <CadViewer analysis={a} selected={peek} onSelect={open} focusKey={fk} compact />
@@ -262,8 +268,8 @@ function BulkSheet({ a, nodes, cand, excluded, busy, onClose, onConfirm }: {
             <button onClick={() => open(it.itemId)} aria-pressed={peek === it.itemId} title="도면에서 위치 보기">
               <Icon name={tab === 'out' ? TIER_ICON[tierOf(it)] : 'i-ok'} className={`ico ${tab === 'out' ? tierOf(it) : 'cand'}`} />
               <b className="num">{itemName(it)}</b>
-              <span><span>{label(it, nodes)}</span><small>{tab === 'out' ? whyShort(it) : `CAD · ${it.sourceRef.layer} · 핸들 ${it.sourceRef.handle}`}</small></span>
-              <em className="num">{lengthOf(it).toFixed(2)} m</em>
+              <span><span>{label(it, nodes)}</span><small>{tab === 'out' ? whyShort(it) : installationHeightNote(it) ?? `CAD · ${it.sourceRef.layer} · 핸들 ${it.sourceRef.handle}`}</small></span>
+              <em className="num">{it.originalLengthMissing && it.adoptedLengthM == null ? '보류' : `${lengthOf(it).toFixed(2)} m`}</em>
             </button>
           </li>
         ))}
@@ -274,7 +280,7 @@ function BulkSheet({ a, nodes, cand, excluded, busy, onClose, onConfirm }: {
       </div>
       <label className="bulk-check">
         <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} data-autofocus />
-        샘플 근거를 확인했습니다
+        샘플 근거를 확인했습니다{warnings.length > 0 && ' (설치 높이 확인이 필요한 구간 포함)'}
       </label>
       <div className="sheet-act">
         <button className="btn b-ghost" onClick={onClose}>취소</button>
@@ -363,7 +369,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
     ? it.status === 'HELD' ? 'plan' : it.source === 'AI' ? 'ai' : marked ? 'mark' : 'plan'
     : kind === 'VERTICAL' ? 'floor' : kind === 'DIAMETER' ? 'other' : 'estimate';
   const [method, setMethod] = useState<Method>(initial);
-  const [value, setValue] = useState(() => initial === 'floor' ? (floorH * floors).toFixed(2) : it.planLengthM.toFixed(2));
+  const [value, setValue] = useState(() => initial === 'floor' ? (floorH * floors).toFixed(2) : it.originalLengthMissing ? '' : it.planLengthM.toFixed(2));
   const [dia, setDia] = useState(prev?.diameterMm ?? it.diameterMm);
   const sameRiser = a.reviewItems.filter((i) => i.itemId !== it.itemId && tierOf(i) === 'missing' && i.holdCode === 'NO_VERTICAL_EVIDENCE');
   const [applyAll, setApplyAll] = useState(sameRiser.length > 0);
@@ -379,7 +385,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
     setReason(reasonFor(m));
     if (m === 'floor') setValue((floorH * floors).toFixed(2));
     if (m === 'field' || m === 'riser') setValue('');
-    if (m === 'estimate' || m === 'plan') setValue(it.planLengthM.toFixed(2));
+    if (m === 'estimate' || m === 'plan') setValue(it.originalLengthMissing ? '' : it.planLengthM.toFixed(2));
     if (m === 'mark' && marked) setValue(marked);
   };
   const setFloor = (h: number, n: number) => {
@@ -424,7 +430,7 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
   const chips: [Method, string][] = tier === 'review'
     ? it.source === 'AI' ? [['ai', `AI 추천 Ø${it.diameterMm} 맞음`], ['other', '다른 관경']]
       : it.status === 'HELD' ? [['plan', '냉매 배관 맞음'], ['field', '현장 실측']]
-        : [['plan', `평면 계산 ${it.planLengthM.toFixed(2)} m`], ...(marked ? [['mark', `도면 표기 ${marked} m`]] as [Method, string][] : []), ['field', '현장 실측']]
+        : [['plan', `${originalLengthLabel(it)} ${it.planLengthM.toFixed(2)} m`], ...(marked ? [['mark', `도면 표기 ${marked} m`]] as [Method, string][] : []), ['field', '현장 실측']]
     : kind === 'VERTICAL' ? [['floor', `층고 ${floorH.toFixed(1)} m × ${floors}개 층`], ['field', '현장 실측'], ['riser', '입상도']]
       : kind === 'DIAMETER' ? [] : [['estimate', '추정값 (1:100 가정)'], ['dim', '도면 치수 표기'], ['field', '현장 실측']];
 
@@ -433,11 +439,12 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
       <div className="focus-title">
         <div>
           <b><span className="num">{itemName(it)}</span> · {label(it, nodes)}</b>
-          <span className="mut13">관경 Ø{it.diameterMm} · 평면 {it.planLengthM.toFixed(2)} m{it.source === 'AI' ? ' · AI 추천' : ''}</span>
+          <span className="mut13">관경 Ø{it.diameterMm} · {originalLengthLabel(it)} {it.originalLengthMissing ? '보류' : `${it.planLengthM.toFixed(2)} m`}{it.source === 'AI' ? ' · AI 추천' : ''}</span>
         </div>
         <span className={`tier-pill ${tier}`}><Icon name={TIER_ICON[tier]} />{TIER_LABEL[tier]}</span>
       </div>
       <div className={`focus-why ${tier}`}>{whyLong(it)}</div>
+      {installationHeightNote(it) && <p className="info warn">{installationHeightNote(it)}</p>}
 
       {it.source === 'AI' && method === 'ai' && (
         <div className="ai-card">

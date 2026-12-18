@@ -41,6 +41,8 @@ interface StoredAnalysis {
   /** A03으로 받은 층 수 · 층고 (A04 input으로 돌려준다) */
   floorCount?: number | null;
   floorHeightM?: number | null;
+  branchHeightM?: number | null;
+  indoorHeightM?: number | null;
   /** A03으로 받은 나머지 입력(A04 input으로 그대로 돌려준다) */
   drawingId?: string;
   documentIds?: string[];
@@ -173,6 +175,7 @@ function materialize(sa: StoredAnalysis, systemKey?: string | null): Analysis {
     compareVersion: sa.reviewVersion, reference: null, isDemo: true,
     input: {
       floorCount: sa.floorCount ?? null, floorHeightM: sa.floorHeightM ?? null,
+      branchHeightM: sa.branchHeightM ?? null, indoorHeightM: sa.indoorHeightM ?? null,
       drawingId: sa.drawingId, documentIds: sa.documentIds ?? [], scope: sa.scope ?? { building: null, floors: [] }, unit: sa.unit ?? null, scale: sa.scale ?? 100,
       pipingMode: sa.pipingMode ?? 'NEW_ROUTE', layerRoles: sa.layerRoles && Object.keys(sa.layerRoles).length ? sa.layerRoles : null, topologyHints: sa.topologyHints ?? null,
     },
@@ -426,6 +429,7 @@ export class MockApiAdapter implements ApiAdapter {
       analysisId: id, projectId, requestId: body.requestId, drawingName: p.drawing.fileName, drawingSize: p.drawing.sizeBytes,
       layerRoles: body.layerRoles ?? null, fail, aiEnabled: p.aiEnabled,
       floorCount: body.floorCount ?? null, floorHeightM: body.floorHeightM ?? null,
+      branchHeightM: body.branchHeightM ?? null, indoorHeightM: body.indoorHeightM ?? null,
       drawingId: body.drawingId, documentIds: body.documentIds, scope: body.scope ?? null, unit: body.unit ?? null, scale: body.scale ?? null, pipingMode: body.pipingMode ?? null,
       topologyHints: body.topologyHints ?? null,
       // 배관 잇기를 적용하면 서버처럼 DWG 변환부터 다시 하므로 처음부터 시작한다

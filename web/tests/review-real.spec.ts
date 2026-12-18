@@ -304,6 +304,88 @@ test('관경 일괄 확정은 유효한 미확인 값만 보내고 입력 중에
 
 /* ---------- 화면 (Mock) ---------- */
 
+test('설치 높이 안내와 세 가지 일괄 확정 확인', async ({ page, isMobile }) => {
+  test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 응답을 가로채는 시험');
+  const flags = ['installationHeightMissing', 'installationHeightInput', 'installationHeightUnverified'];
+  const items = flags.flatMap((_, i) => {
+    const elementId = `seg-${i + 1}`;
+    const common = { kind: 'CAD_VALUE', status: 'PENDING', shdRequired: true, sourceRefs: [], systemKey: 'S', elementId };
+    return [
+      { ...common, itemId: `l-${i}`, targetKey: `S:${elementId}:length`, original: { valueType: 'SEGMENT_LENGTH', lengthKind: 'PLANAR', lengthM: 5, elbowCount: 0 } },
+      { ...common, itemId: `h-${i}`, targetKey: `S:${elementId}:height`, original: { valueType: 'SEGMENT_HEIGHT', heightDiffM: i ? -0.5 : 0 } },
+    ];
+  });
+  const elements = flags.map((flag, i) => ({
+    elementId: `seg-${i + 1}`, elementKind: 'PIPE_SEGMENT', points: [[0, i], [5, i]], estimated: [flag], fromNodeId: 'odu', toNodeId: `idu-${i + 1}`,
+  }));
+  const saved: unknown[] = [];
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === 'PATCH') {
+      saved.push(request.postDataJSON());
+      return route.fulfill({ json: { reviewVersion: saved.length } });
+    }
+    if (url.pathname === '/api/projects/p') return route.fulfill({ json: {
+      projectId: 'p', name: '설치 높이 시험', documents: [{ documentId: 'd', role: 'DRAWING', fileName: 'a.dxf' }],
+      analyses: [{ analysisId: 'a', drawingId: 'd', state: 'REVIEW', exports: [] }],
+    } });
+    if (url.pathname === '/api/analyses/a') return route.fulfill({ json: {
+      analysisId: 'a', projectId: 'p', state: 'REVIEW', stage: 'SYSTEM_REVIEW', reviewVersion: saved.length, compareVersion: 0,
+      input: { drawingId: 'd', documentIds: [] }, systems: [{ systemKey: 'S', segmentCount: 3, indoorUnitCount: 3 }],
+      reviewItems: items, preview: { systemKey: 'S', hasBackground: false, elements },
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('http://localhost:5175/#values?p=p');
+  await expect(page.getByText('높이 정보 없음, 평면 길이만 반영')).toBeVisible();
+  await expect(page.getByText('입력한 설치 높이로 계산')).toBeVisible();
+  await expect(page.getByText('이전 분석의 설치 높이 출처 확인 필요')).toBeVisible();
+  await page.getByRole('button', { name: /^값이 있는 고저차 모두 확정/ }).click();
+  let dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('높이 정보가 빠진 구간 1개');
+  await expect(dialog).toContainText('높이 출처를 확인할 수 없는 구간 1개');
+  await dialog.getByRole('button', { name: '취소' }).click();
+  expect(saved).toHaveLength(0);
+  await page.getByRole('button', { name: /^값이 있는 고저차 모두 확정/ }).click();
+  await dialog.getByRole('button', { name: '3개 확정' }).click();
+  await expect.poll(() => saved.length).toBe(1);
+  await page.goto('http://localhost:5175/#review?p=p');
+  if (isMobile) await page.getByRole('button', { name: '목록', exact: true }).click();
+  await page.locator('.tree .ti').filter({ hasText: '구간 2' }).click();
+  await expect(page.getByLabel('상세 검토')).toContainText('계산된 전체 길이');
+  await expect(page.getByLabel('상세 검토')).toContainText('입력한 설치 높이로 계산');
+  await page.getByRole('button', { name: '계통 일괄 확정' }).click();
+  dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('높이 정보가 빠진 구간 1개');
+  await expect(dialog).toContainText('높이 출처를 확인할 수 없는 구간 1개');
+  await dialog.getByRole('button', { name: '3개 확정 (A05)' }).click();
+  await expect.poll(() => saved.length).toBe(2);
+  await page.goto('http://localhost:5175/#summary?p=p');
+  await page.getByRole('button', { name: '정상 3개 확정' }).click();
+  dialog = page.getByRole('dialog', { name: '정상 후보 일괄 확정' });
+  await expect(dialog).toContainText('높이 정보가 빠진 구간 1개');
+  await expect(dialog).toContainText('높이 출처를 확인할 수 없는 구간 1개');
+  const confirm = dialog.getByRole('button', { name: /3개 확정/ });
+  await expect(confirm).toBeDisabled();
+  await dialog.getByLabel(/샘플 근거를 확인했습니다/).check();
+  await confirm.click();
+  await expect.poll(() => saved.length).toBe(3);
+  for (const it of items) {
+    if (it.original.valueType === 'SEGMENT_LENGTH') {
+      Object.assign(it, { status: 'HELD', holdCode: 'CAD_CONFLICT', original: { ...it.original, lengthM: null } });
+    }
+  }
+  await page.goto('http://localhost:5175/#summary?p=p');
+  await expect(page.locator('.sum-len')).toContainText('보류');
+  await expect(page.getByText('원본 길이가 보류된 3개 구간은 길이 합계와 할증에서 제외합니다.')).toBeVisible();
+  await page.goto('http://localhost:5175/#table?p=p');
+  const length = isMobile
+    ? page.locator('.mcards .mcard').first().locator('.mkv > span').filter({ hasText: '원본 길이' }).getByText('보류', { exact: true })
+    : page.locator('tbody tr').first().locator('td').nth(3);
+  await expect(length).toHaveText('보류');
+});
+
 test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
   test.skip(!!process.env.PLAYWRIGHT_BASE_URL, 'Mock 시험');
 

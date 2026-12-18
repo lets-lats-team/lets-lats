@@ -8,6 +8,7 @@ import { useUi } from '../../store/uiStore';
 import { counts, useReviewReady } from '../review/ReviewPage';
 import { currentSystem } from '../../lib/system';
 import { equipmentModel, itemName } from '../../lib/names';
+import { installationHeightNote, originalLengthLabel } from '../../lib/triage';
 
 type Tab = 'seg' | 'eq' | 'log';
 
@@ -21,6 +22,7 @@ export function PipeTablePage() {
   const nodes = Object.fromEntries(a.nodes.map((n) => [n.id, n]));
   const c = counts(a.reviewItems);
   const rows = a.reviewItems.filter((i) => f === 'ALL' || i.status === f);
+  const heightCalculated = rows.some(it => it.estimated?.includes('installationHeightInput'));
   const open = (id: string) => {
     select(id);
     go('review', projectId);
@@ -56,17 +58,17 @@ export function PipeTablePage() {
         <>
           <div className="card hide-m" style={{ overflow: 'auto' }}>
             <table className="t">
-              <thead><tr><th>구간</th><th>시작 → 끝</th><th>관경 (mm)</th><th className="r">평면 (m)</th><th className="r">수직 보정 (m)</th><th className="r">채택값 (m)</th><th>길이 종류</th><th>원본</th><th>상태</th></tr></thead>
+              <thead><tr><th>구간</th><th>시작 → 끝</th><th>관경 (mm)</th><th className="r">{heightCalculated ? '판독 및 계산 길이 (m)' : '평면 (m)'}</th><th className="r">수직 보정 (m)</th><th className="r">채택값 (m)</th><th>길이 종류</th><th>원본</th><th>상태</th></tr></thead>
               <tbody>
                 {rows.map((it) => (
                   <tr key={it.itemId} onClick={() => open(it.itemId)}>
                     <td className="num"><b>{itemName(it)}</b></td>
                     <td>{nodes[it.from]?.label} → {nodes[it.to]?.label}</td>
                     <td className="num">Ø{it.diameterMm}</td>
-                    <td className="r num">{it.planLengthM.toFixed(2)}</td>
+                    <td className="r num">{it.originalLengthMissing ? '보류' : it.planLengthM.toFixed(2)}</td>
                     <td className="r num">{it.verticalLengthM?.toFixed(2) ?? '—'}</td>
                     <td className="r num">{it.adoptedLengthM?.toFixed(2) ?? '—'}</td>
-                    <td>{it.lengthType}</td>
+                    <td>{it.lengthType}{installationHeightNote(it) && <div className="mut12">{installationHeightNote(it)}</div>}</td>
                     <td className="num">{it.sourceRef.handle}</td>
                     <td><Badge s={it.status} /></td>
                   </tr>
@@ -80,10 +82,11 @@ export function PipeTablePage() {
                 <span className="mcard-h"><b className="num">{itemName(it)} · {nodes[it.from]?.label} → {nodes[it.to]?.label}</b><Badge s={it.status} /></span>
                 <span className="mkv">
                   <span>관경<b className="num">Ø{it.diameterMm}</b></span>
-                  <span>평면<b className="num">{it.planLengthM.toFixed(2)} m</b></span>
+                  <span>{originalLengthLabel(it)}<b className="num">{it.originalLengthMissing ? '보류' : `${it.planLengthM.toFixed(2)} m`}</b></span>
                   <span>수직 보정<b className="num">{it.verticalLengthM?.toFixed(2) ?? '—'}</b></span>
                   <span>채택값<b className="num">{it.adoptedLengthM?.toFixed(2) ?? '—'}</b></span>
                 </span>
+                {installationHeightNote(it) && <span className="mut12">{installationHeightNote(it)}</span>}
                 {it.status === 'HELD' && <span className="mut12" style={{ color: 'var(--warn)' }}>보류 · {it.holdReason}</span>}
               </button>
             ))}

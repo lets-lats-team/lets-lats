@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { components } from '../src/api/generated/openapi';
 import { fromAnalysisView } from '../src/api/real/analysisMapping';
+import { installationHeightNote, installationHeightWarnings, originalLengthLabel } from '../src/lib/triage';
 
 type View = components['schemas']['AnalysisView'];
 
@@ -62,6 +63,30 @@ test('A04 검토 단계: 계통 · 노드 · 구간 길이 행으로 바꾼다',
     adoptedLengthM: null, lengthType: '평면 계산값', riserElbowsEstimated: true,
     sourceRef: { handle: '2F3A', layer: 'DVM_PIPE', x: 10, y: 20 }, source: 'CAD',
   });
+});
+
+test('설치 높이 적용 구간에서 기록 길이, 보류 길이 및 좌표 없는 이전 구간을 구분한다', () => {
+  const original = (id: string, lengthM: number | null): View['reviewItems'][number] => ({
+    itemId: id, kind: 'CAD_VALUE', targetKey: `S:${id}:length`, systemKey: 'S', elementId: id,
+    status: lengthM == null ? 'HELD' : 'PENDING', shdRequired: true, sourceRefs: [],
+    original: { valueType: 'SEGMENT_LENGTH', lengthKind: 'DWG_RECORDED', lengthM },
+  });
+  const a = fromAnalysisView({
+    ...base, reviewItems: [original('recorded', 5), original('held', null), original('legacy', 4)],
+    preview: { systemKey: 'S', hasBackground: false, bounds: { minX: 0, minY: 0, maxX: 5, maxY: 1 },
+      elements: [
+        { elementId: 'recorded', elementKind: 'PIPE_SEGMENT', points: [[0, 0], [5, 0]], estimated: ['installationHeightInput', 'recordedLengthUnchanged'] },
+        { elementId: 'held', elementKind: 'PIPE_SEGMENT', points: [[0, 1], [5, 1]], estimated: ['installationHeightInput', 'installationLengthHeld'] },
+      ],
+    },
+  });
+  const [recorded, held, legacy] = a.reviewItems;
+  expect(recorded.lengthType).toBe('도면 기록값');
+  expect(originalLengthLabel(recorded)).toBe('도면 기록값');
+  expect(held.originalLengthMissing).toBe(true);
+  expect(installationHeightNote(held)).toContain('길이 보류');
+  expect(installationHeightNote(legacy)).toContain('출처 확인 필요');
+  expect(installationHeightWarnings([legacy])[0]).toContain('높이 출처를 확인할 수 없는 구간 1개');
 });
 
 test('A04 레이어: aiCandidate(L1 후보)와 시도 번호를 넘긴다', () => {

@@ -426,6 +426,11 @@ export interface components {
         /** @description 이 분석의 고정 입력. 화면이 다음 A03 요청을 다시 만들 때 쓴다. layerRoles는 레이어 이름 → 역할이고 첫 분석이면 null이다 */
         AnalysisInput: {
             /**
+             * Format: double
+             * @example 3.2
+             */
+            branchHeightM?: number | null;
+            /**
              * @example [
              *       "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"
              *     ]
@@ -452,6 +457,11 @@ export interface components {
              * @example 3.6
              */
             floorHeightM?: number | null;
+            /**
+             * Format: double
+             * @example 2.7
+             */
+            indoorHeightM?: number | null;
             layerRoles?: {
                 [key: string]: components["schemas"]["LayerRole"];
             } | null;
@@ -796,6 +806,12 @@ export interface components {
         /** @description A03 분석 시작. layerRoles가 없으면 레이어 목록과 초기 제안까지만 만들고 REVIEW(stage LAYER_ROLES)로 끝난다. pipingMode가 없으면 NEW_ROUTE다. layerRoles는 레이어 이름 → 역할이다. 같은 requestId에 같은 입력이면 기존 분석을 돌려주고 다른 입력이면 409다. 값이 없는 키(null, 빈 배열, 빈 객체)는 입력 비교에서 빠진다 */
         CreateAnalysisRequest: {
             /**
+             * Format: double
+             * @description 분기관 설치 높이(m). 실내기 높이와 함께 입력한다
+             * @example 3.2
+             */
+            branchHeightM?: number | null;
+            /**
              * @description 문서와 대조할 계통 식별값. 생략하면 도면 전체를 대조한다
              * @example [
              *       "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"
@@ -827,6 +843,12 @@ export interface components {
              * @example 3.6
              */
             floorHeightM?: number | null;
+            /**
+             * Format: double
+             * @description 실내기 설치 높이(m). 분기관 높이와 함께 입력한다
+             * @example 2.7
+             */
+            indoorHeightM?: number | null;
             layerRoles?: {
                 [key: string]: components["schemas"]["LayerRole"];
             } | null;
@@ -1709,6 +1731,13 @@ export interface components {
             /** @example seg-12 */
             elementId: string;
             elementKind: components["schemas"]["ElementKind"];
+            /**
+             * @description 구간 계산 안내. installationHeightMissing, installationHeightInput, installationHeightFromDrawing, installationHeightHeld, installationHeightUnverified, installationLengthHeld, recordedLengthUnchanged 등
+             * @example [
+             *       "installationHeightMissing"
+             *     ]
+             */
+            estimated?: string[] | null;
             /**
              * @description 구간 시작 노드
              * @example node-3

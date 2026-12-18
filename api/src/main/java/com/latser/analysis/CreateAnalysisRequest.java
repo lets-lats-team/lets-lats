@@ -31,6 +31,10 @@ public record CreateAnalysisRequest(
         @Schema(description = "층 수", example = "4") @Nullable @Min(1) Integer floorCount,
         @Schema(description = "층고(m)", example = "3.6") @Nullable
         @DecimalMin(value = "0", inclusive = false) Double floorHeightM,
+        @Schema(description = "분기관 설치 높이(m). 실내기 높이와 함께 입력한다", example = "3.2") @Nullable
+        @DecimalMin("0") Double branchHeightM,
+        @Schema(description = "실내기 설치 높이(m). 분기관 높이와 함께 입력한다", example = "2.7") @Nullable
+        @DecimalMin("0") Double indoorHeightM,
         @Nullable Map<@NotBlank String, @NotNull LayerRole> layerRoles,
         @Schema(description = "문서와 대조할 계통 식별값. 생략하면 도면 전체를 대조한다", example = "[\"" + Examples.SHA256 + "\"]") @Nullable @Size(min = 1)
         List<@NotNull @Pattern(regexp = "[a-f0-9]{64}") String> comparisonSystemKeys,

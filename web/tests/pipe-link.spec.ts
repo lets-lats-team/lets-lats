@@ -9,7 +9,7 @@ import { canAddLinks, groupSelected, holdLabel, linkScope, linkSummary } from '.
 const analysis = {
   analysisId: 'an_1', layers: [{ name: 'P', role: 'REFRIGERANT_PIPE' }],
   input: {
-    floorCount: 4, floorHeightM: 3.6, drawingId: 'd1', documentIds: ['doc1'], scope: { building: 'A', floors: ['3F'] }, unit: 'MM', scale: 100,
+    floorCount: 4, floorHeightM: 3.6, branchHeightM: 3.2, indoorHeightM: 0, drawingId: 'd1', documentIds: ['doc1'], scope: { building: 'A', floors: ['3F'] }, unit: 'MM', scale: 100,
     pipingMode: 'NEW_ROUTE', layerRoles: { P: 'REFRIGERANT_PIPE', X: 'UNKNOWN' }, topologyHints: { links: [{ from: [1, 2], to: [3, 4], floors: 3 }], units: [] },
   },
 } as unknown as Analysis;
@@ -20,7 +20,7 @@ test('다시 분석: A04 input 전부와 지금까지 지정한 배관 잇기를
   const b = reanalysisBody(analysis, project, { topologyHints: hints });
   expect(b).toMatchObject({
     drawingId: 'd1', documentIds: ['doc1'], scope: { building: 'A', floors: ['3F'] }, unit: 'MM', scale: 100, pipingMode: 'NEW_ROUTE',
-    floorCount: 4, floorHeightM: 3.6, layerRoles: { P: 'REFRIGERANT_PIPE', X: 'UNKNOWN' }, topologyHints: hints,
+    floorCount: 4, floorHeightM: 3.6, branchHeightM: 3.2, indoorHeightM: 0, layerRoles: { P: 'REFRIGERANT_PIPE', X: 'UNKNOWN' }, topologyHints: hints,
   });
   expect(b.requestId).toBeTruthy();
   // 레이어 역할을 고쳐 다시 분석해도 지정은 함께 간다. 층 수를 비우면 뺀다
@@ -34,6 +34,7 @@ test('다시 분석: A04 input 전부와 지금까지 지정한 배관 잇기를
 test('실제 A03: 배관 잇기 지정은 늘 보내고, 빈 지정과 빈 값은 보내지 않는다', () => {
   const b = reanalysisBody(analysis, project, {});
   expect(a03Body(b).topologyHints?.links).toHaveLength(1);
+  expect(a03Body(b)).toMatchObject({ branchHeightM: 3.2, indoorHeightM: 0 });
   expect(a03Body({ ...b, topologyHints: { links: [], units: [] } })).not.toHaveProperty('topologyHints');
   expect(a03Body({ ...b, scale: null, floorCount: undefined })).not.toHaveProperty('scale');
 });

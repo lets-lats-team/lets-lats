@@ -1143,6 +1143,24 @@ def test_lats_heights_give_every_segment_its_height_difference():
     assert graph["root"]["height_diff_m"] == 3.2
 
 
+@pytest.mark.parametrize("indoor, diff", [(2.7, -0.5), (3.0, -0.2), (2.0, -1.2), (0.0, -3.2)])
+def test_installation_heights(indoor, diff):
+    doc = lats_tree(branch=None, indoors=(None, None))
+    inp = {"branchHeightM": 3.2, "indoorHeightM": indoor}
+    segments = cg.build(doc, ROLES, inp)["systems"][0]["graph"]["segments"]
+    assert (segments[0]["lengthM"], segments[0]["heightDiffM"]) == (5.2, 3.2)
+    for segment, planar in zip(segments[1:], (1.4, 1.9)):
+        assert (segment["lengthM"], segment["heightDiffM"]) == (round(planar + abs(diff), 3), diff)
+        assert "installationHeightInput" in segment["estimated"]
+    assert cg.build(lats_tree(), ROLES, inp) == cg.build(lats_tree(), ROLES, {})
+
+
+def test_missing_installation_heights():
+    doc = lats_tree(branch=None, indoors=(None, None))
+    segments = cg.build(doc, ROLES, {})["systems"][0]["graph"]["segments"]
+    assert all("installationHeightMissing" in s["estimated"] and s["heightDiffM"] == 0 for s in segments)
+
+
 def lats_two_branches(second):
     """실외기 - 분기관 1 - (실내기, 분기관 2 - 실내기 둘). 모두 같은 층이라 높이와 설치 높이가 같고
     second는 분기관 2의 (높이, 설치 높이)다"""
@@ -1264,7 +1282,7 @@ def test_lats_pipe_index_does_not_override_a_different_legend_diameter(monkeypat
 
 
 def fake_measure(risers=(), delta=None, planar=4.0, tags=(), lats_mm=None, legend=None, floor_h=3.0, diameters=(), unknown=(),
-                 undirected=(), level_differs=False):
+                 undirected=(), level_differs=False, height_offset=None):
     """배관 하나(수평 planar m) 뒤에 입상 간선이 이어진 한 구간을 _measure에 넣는다. risers 항목은 +1(올라감)이나 -1(내려감)이고 unknown 번호의 입상은 층 수를 모른다"""
     edges = [(0, 1, ("pipe", 0))]
     for k, direction in enumerate(risers):
@@ -1273,7 +1291,31 @@ def fake_measure(risers=(), delta=None, planar=4.0, tags=(), lats_mm=None, legen
     g = SimpleNamespace(edges=edges, directed_risers=set(range(1, len(edges))) - {k + 1 for k in undirected}, parallel={}, paired_lengths={}, module_feeds={},
                         other=lambda e, v: edges[e][1] if edges[e][0] == v else edges[e][0])
     pipe = cg.Pipe("A1", "", [(0, 0, 0), (planar, 0, 0)], tags=list(tags), lats_mm=lats_mm, diameters=set(diameters))
-    return cg._measure(g, SimpleNamespace(pipes=[pipe]), 0, list(range(len(edges))), legend or {}, 1.0, floor_h, delta, level_differs)
+    return cg._measure(g, SimpleNamespace(pipes=[pipe]), 0, list(range(len(edges))), legend or {}, 1.0, floor_h, delta, level_differs, height_offset)
+
+
+def test_entered_height_risers_and_recorded_lengths():
+    for tags, expected in [([{"len": "4.00"}], 7.5), ([{"len": "8.00"}], 8.0)]:
+        seg = fake_measure(risers=(-1,), tags=tags, height_offset=-0.5)
+        assert (seg["lengthM"], seg["heightDiffM"]) == (expected, -3.5)
+        assert ("recordedLengthUnchanged" in seg["estimated"]) == (expected == 8)
+    for kwargs in ({"unknown": (0,)}, {"floor_h": None}):
+        seg = fake_measure(risers=(-1,), height_offset=-0.5, **kwargs)
+        assert (seg["lengthM"], seg["heightDiffM"]) == (None, None)
+        assert "installationHeightHeld" in seg["estimated"]
+        assert "installationHeightInput" not in seg["estimated"]
+    seg = fake_measure(risers=(1, -1), height_offset=-0.5)
+    assert (seg["lengthM"], seg["heightDiffM"]) == (None, None)
+    assert "installationHeightHeld" in seg["estimated"]
+    assert "mixedRiserHeightHeld" in seg["estimated"]
+    assert "riserDirectionUnknown" not in seg["estimated"]
+    seg = fake_measure(risers=(1,), undirected=(0,), height_offset=-0.5)
+    assert (seg["lengthM"], seg["heightDiffM"]) == (None, None)
+    assert "riserDirectionUnknown" in seg["estimated"]
+    seg = fake_measure(tags=[{"len": "0.20"}], height_offset=-0.5)
+    assert (seg["lengthM"], seg["heightDiffM"]) == (None, -0.5)
+    assert "installationLengthHeld" in seg["estimated"]
+    assert "recordedLengthUnchanged" not in seg["estimated"]
 
 
 def test_lats_floor_levels_exactly_one_millimetre_apart_count_as_the_same_floor():

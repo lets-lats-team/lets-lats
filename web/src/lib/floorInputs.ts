@@ -22,6 +22,13 @@ export function parseFloorHeight(text: string): Parsed {
   return { value: n, error: null };
 }
 
+export function parseInstallationHeight(text: string): Parsed {
+  if (blank(text)) return { value: null, error: null };
+  const n = Number(text.trim());
+  if (!Number.isFinite(n) || n < 0) return { value: null, error: '설치 높이는 0 이상인 숫자로 입력해 주세요.' };
+  return { value: n, error: null };
+}
+
 /** A03 본문에 넣을 값. 비어 있거나 잘못된 값은 키째 뺀다 */
 export function floorBody(count: Parsed, height: Parsed): { floorCount?: number; floorHeightM?: number } {
   return {
