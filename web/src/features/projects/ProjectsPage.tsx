@@ -131,7 +131,11 @@ export function ProjectsPage() {
               <button className={`work-card ${p.projectId === currentProjectId ? 'sel' : ''}`} onClick={() => open(p)}>
                 <span className="wc-body">
                   <span className="wc-top"><b>{p.name || '새 작업'}</b><time className="mut12">{ago(p.updatedAt)}</time></span>
-                  <span className="wc-file">{[p.drawing?.fileName ?? '도면 미등록', p.revision && `개정 ${p.revision}`].filter(Boolean).join(' · ')}{p.isDemo ? ' · 예시' : ''}</span>
+                  <span className="wc-file">
+                    <span className="wc-file-name" title={p.drawing?.fileName}>{p.drawing?.fileName ?? '도면 미등록'}</span>
+                    {p.revision && <span className="wc-revision"> · 개정 {p.revision}</span>}
+                    {p.isDemo && <span> · 예시</span>}
+                  </span>
                   <StatusLine p={p} />
                   {p.summary && p.summary.total > 0 && (
                     <span className="wc-prog" aria-label={`확정 ${p.summary.confirmed} / ${p.summary.total}`}>
@@ -158,7 +162,7 @@ function StatusLine({ p }: { p: Project }) {
   const s = p.summary;
   if (p.state === 'FAILED') return <span className="wc-st err"><Icon name="i-xc" />{failureShort(p.errorCode)}</span>;
   if (p.state === 'QUEUED' || p.state === 'RUNNING') return <span className="wc-st"><LoaderGrid />{p.stageLabel}</span>;
-  if (p.state === 'DRAFT') return <span className="wc-st mut"><Icon name="i-pen" />{p.drawing ? '도면 등록됨 · 판독 전' : '도면 등록 전'}</span>;
+  if (p.state === 'DRAFT') return <span className="wc-st mut"><Icon name="i-pen" />{p.drawing ? p.stageLabel : '도면 등록 전'}</span>;
   if (p.stageLabel === '역할 지정 대기') return <span className="wc-st warn"><Icon name="i-alert" />레이어 지정 전</span>;
   if (!s) return <span className="wc-st"><Badge s={p.state} text={p.stageLabel} /></span>;
   const units = <span className="wc-units">실외기 {s.outdoor} · 실내기 {s.indoor}</span>;

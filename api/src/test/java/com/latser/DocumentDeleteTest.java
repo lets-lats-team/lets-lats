@@ -4,15 +4,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.anonymous;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -83,6 +87,38 @@ class DocumentDeleteTest {
 
         mvc.perform(delete(path(drawing))).andExpect(status().isNoContent());
         assertThat(documents()).isEmpty();
+    }
+
+    @Test
+    void projectListReflectsDrawingDeletionWithOneQueryPerPage() throws Exception {
+        UUID owner = UUID.randomUUID();
+        jdbc.update("INSERT INTO app_user (id, auth_subject, role) VALUES (?, ?, 'USER')", owner, owner.toString());
+        jdbc.update("UPDATE project SET owner_id = ? WHERE id = ?", owner, project);
+        jdbc.update("INSERT INTO project (id, owner_id, name, created_at) VALUES (?, ?, '빈 작업', '2026-01-01')",
+                UUID.randomUUID(), owner);
+        LoginUser user = new LoginUser(owner, owner.toString(), "", Role.USER);
+        UUID newer = document("DRAWING", "dxf");
+        jdbc.update("UPDATE document SET created_at = '2026-01-01', file_name = 'a.dxf', revision_label = 'R1' WHERE id = ?", drawing);
+        jdbc.update("UPDATE document SET file_name = 'b.dxf', revision_label = 'R2' WHERE id = ?", newer);
+
+        clearInvocations(client);
+        mvc.perform(get("/api/projects").with(authentication(user.authentication())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].latestDrawing.documentId").value(newer.toString()));
+        verify(client, times(1)).sql(anyString());
+
+        mvc.perform(delete(path(newer)).with(authentication(user.authentication()))).andExpect(status().isNoContent());
+        mvc.perform(get("/api/projects").with(authentication(user.authentication())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].latestDrawing.documentId").value(drawing.toString()))
+                .andExpect(jsonPath("$.items[0].latestDrawing.fileName").value("a.dxf"))
+                .andExpect(jsonPath("$.items[0].latestDrawing.revisionLabel").value("R1"));
+        mvc.perform(delete(path(drawing)).with(authentication(user.authentication()))).andExpect(status().isNoContent());
+        mvc.perform(get("/api/projects").with(authentication(user.authentication())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].latestDrawing").value(org.hamcrest.Matchers.nullValue()));
+        assertThat(documents()).containsExactly(boq);
     }
 
     @Test

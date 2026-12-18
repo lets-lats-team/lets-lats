@@ -28,7 +28,9 @@ export function DrawingRegistration() {
   const [projectId, setProjectId] = useState(opened ?? '');
   // 작업 상세(A11)의 문서 목록. Mock의 이 화면은 MSW 메모리 작업이라 A11이 없고, 올린 것만 보인다
   const project = useProject(api.mode === 'real' && projectId ? projectId : null);
-  const uploader = useDocumentUpload(drawingApi, projectId || null, () => qc.invalidateQueries({ queryKey: qk.project(projectId) }));
+  const uploader = useDocumentUpload(drawingApi, projectId || null, async () => {
+    await Promise.all([qc.invalidateQueries({ queryKey: qk.project(projectId) }), qc.invalidateQueries({ queryKey: qk.projects })]);
+  });
 
   useEffect(() => {
     if (opened && opened !== projectId) {
@@ -123,7 +125,10 @@ export function DrawingRegistration() {
         objectKey: key, fileName: file.name, role: 'DRAWING', requestId: requestIds.document,
       })).documentId;
       setDocumentId(drawing);
-      if (api.mode === 'real') void qc.invalidateQueries({ queryKey: qk.project(project) });
+      if (api.mode === 'real') {
+        void qc.invalidateQueries({ queryKey: qk.project(project) });
+        void qc.invalidateQueries({ queryKey: qk.projects });
+      }
     } catch (cause) {
       setError(cause as Error);
     } finally {

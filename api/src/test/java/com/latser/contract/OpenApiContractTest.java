@@ -331,6 +331,11 @@ class OpenApiContractTest {
         assertShape("ProjectDetail",
                 Set.of("projectId", "name", "aiEnabled", "createdAt", "documents", "analyses"),
                 Set.of("externalRef"));
+        assertShape("ProjectSummary", Set.of("projectId", "name", "createdAt"),
+                Set.of("externalRef", "latestAnalysis", "latestDrawing"));
+        assertShape("LatestDrawing", Set.of("documentId", "fileName", "fileSize"), Set.of("revisionLabel"));
+        assertThat(prop("ProjectSummary", "latestDrawing").path("oneOf").get(0).path("$ref").asString())
+                .isEqualTo("#/components/schemas/LatestDrawing");
         assertShape("AnalysisInput",
                 Set.of("drawingId", "documentIds", "scope", "pipingMode"),
                 Set.of("unit", "scale", "floorCount", "floorHeightM", "layerRoles", "topologyHints", "comparisonSystemKeys"));

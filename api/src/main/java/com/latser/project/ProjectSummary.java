@@ -8,13 +8,21 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import java.util.UUID;
 
-@Schema(description = "프로젝트 요약. latestAnalysis는 가장 최근 분석이고 분석이 없으면 null이다")
+@Schema(description = "프로젝트 요약. latestAnalysis는 가장 최근 분석이고 latestDrawing은 가장 최근 등록한 도면이다. 각각 없으면 null이다")
 public record ProjectSummary(
         @Schema(example = Examples.PROJECT_ID) UUID projectId,
         @Schema(example = "A동 냉난방기 교체") String name,
         @Schema(example = "SAMPLE-001") @Nullable String externalRef,
         @Schema(example = Examples.TIME) Instant createdAt,
-        @Nullable LatestAnalysis latestAnalysis) {
+        @Nullable LatestAnalysis latestAnalysis,
+        @Nullable LatestDrawing latestDrawing) {
+
+    public record LatestDrawing(
+            @Schema(example = Examples.DOCUMENT_ID) UUID documentId,
+            @Schema(example = "도면.dwg") String fileName,
+            @Schema(example = "6882107") long fileSize,
+            @Schema(example = "2026.08.28") @Nullable String revisionLabel) {
+    }
 
     public record LatestAnalysis(
             @Schema(example = Examples.ANALYSIS_ID) UUID analysisId,

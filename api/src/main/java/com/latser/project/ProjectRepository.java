@@ -59,10 +59,13 @@ class ProjectRepository {
         Cursor after = cursor == null ? null : decode(cursor);
         List<ProjectSummary> rows = jdbc.sql("""
                         SELECT p.id, p.name, p.external_ref, p.created_at,
-                               a.id AS a_id, a.state, a.stage, a.error_code, a.created_at AS a_created_at
+                               a.id AS a_id, a.state, a.stage, a.error_code, a.created_at AS a_created_at,
+                               d.id AS d_id, d.file_name, d.file_size, d.revision_label
                         FROM project p
                         LEFT JOIN LATERAL (SELECT id, state, stage, error_code, created_at FROM analysis
                                            WHERE project_id = p.id ORDER BY created_at DESC, id DESC LIMIT 1) a ON true
+                        LEFT JOIN LATERAL (SELECT id, file_name, file_size, revision_label FROM document
+                                           WHERE project_id = p.id AND role = 'DRAWING' ORDER BY created_at DESC, id DESC LIMIT 1) d ON true
                         WHERE p.owner_id = :owner""" + (after == null ? "" : " AND (p.created_at, p.id) < (:createdAt, :id)") + """
 
                         ORDER BY p.created_at DESC, p.id DESC LIMIT :n""")
@@ -74,7 +77,9 @@ class ProjectRepository {
                         instant(rs, "created_at"),
                         rs.getObject("a_id") == null ? null : new ProjectSummary.LatestAnalysis(rs.getObject("a_id", UUID.class),
                                 AnalysisState.valueOf(rs.getString("state")), rs.getString("stage"), rs.getString("error_code"),
-                                instant(rs, "a_created_at"))))
+                                instant(rs, "a_created_at")),
+                        rs.getObject("d_id") == null ? null : new ProjectSummary.LatestDrawing(rs.getObject("d_id", UUID.class),
+                                rs.getString("file_name"), rs.getLong("file_size"), rs.getString("revision_label"))))
                 .list();
         if (rows.size() <= limit) {
             return new ProjectPage(rows, null);

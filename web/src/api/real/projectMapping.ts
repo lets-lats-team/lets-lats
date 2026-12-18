@@ -53,12 +53,15 @@ function base(p: { projectId: string; name: string; externalRef?: string | null;
 /** A10 목록 한 줄 */
 export function fromSummary(s: Schemas['ProjectSummary']): Project {
   const a = s.latestAnalysis ?? null;
+  const d = s.latestDrawing ?? null;
   return {
     ...base(s),
+    revision: d?.revisionLabel ?? '',
+    drawing: d ? { documentId: d.documentId, fileName: d.fileName, sizeBytes: d.fileSize, role: 'DRAWING', objectKey: '' } : null,
     latestAnalysisId: a?.analysisId ?? null,
     errorCode: a?.errorCode ?? null,
     state: (a?.state ?? 'DRAFT') as AnalysisState,
-    stageLabel: stageLabel(a, !!a),
+    stageLabel: stageLabel(a, !!d),
     updatedAt: a?.createdAt ?? s.createdAt,
   };
 }
@@ -66,7 +69,8 @@ export function fromSummary(s: Schemas['ProjectSummary']): Project {
 /** A11 상세. 분석은 최근 것이 앞에 오지 않을 수 있어 createdAt으로 고른다 */
 export function fromDetail(d: Schemas['ProjectDetail']): Project {
   const docs = d.documents.map(toDocument);
-  const drawingSummary = [...d.documents].filter((x) => x.role === 'DRAWING').sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0];
+  // A11은 등록 시각과 ID 오름차순으로 문서를 반환한다.
+  const drawingSummary = d.documents.filter((x) => x.role === 'DRAWING').pop();
   const latest = [...d.analyses].sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0] ?? null;
   const floors = drawingSummary?.scope?.floors ?? [];
   return {
