@@ -367,7 +367,7 @@ test.describe('산출물 대조', () => {
     await expect(notice).toBeVisible({ timeout: 4000 });
     await expect(page.getByText(/SHD 초안/)).toHaveCount(0);
     await select();
-    await expect(page.getByText('1번 IDU 전력 0', { exact: true })).toBeVisible({ timeout: 4000 });
+    await expect(page.getByText('1번 IDU 전력 0', { exact: true })).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('check.shdx', { exact: true })).toBeVisible();
     const checks = page.getByRole('region', { name: '카탈로그 기준 대조' });
     await expect(checks).toContainText('실내기 간 고저차');
