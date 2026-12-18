@@ -438,6 +438,8 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     await becomeVerifier(page);
     await page.evaluate(() => localStorage.removeItem('letslats-last-export'));
     await page.reload();
+    await expect(page.getByLabel('계통 선택')).toBeVisible();
+    await expect(page.getByRole('button', { name: '결과 등록' })).toHaveCount(0);
     await page.getByLabel('출력 ID').fill(exportId);
     await page.getByRole('button', { name: '열기', exact: true }).click();
     await page.getByRole('button', { name: '결과 등록' }).click();
