@@ -222,7 +222,7 @@ def test_for_task_splits_answer_by_chunk():
 
 
 def test_score_rejects_answer_line_outside_every_chunk():
-    """정답 줄이 어느 묶음에도 없으면 조용히 분모에서 빠지지 않고 멈춘다. 다른 줄과 키가 겹쳐도 (codex 검토 1)."""
+    """정답 줄이 어느 묶음에도 없으면 조용히 분모에서 빠지지 않고 멈춘다. 다른 줄과 키가 겹쳐도."""
     from types import SimpleNamespace as NS
     module = NS(postprocess=lambda task, r: [], pair_key=lambda c: "")
     with pytest.raises(AssertionError, match="어느 묶음에도 없음"):
@@ -233,7 +233,7 @@ def test_score_rejects_answer_line_outside_every_chunk():
 
 
 def test_score_conflicting_values_across_chunks_not_correct():
-    """두 묶음이 같은 키에 다른 값을 내면 뒤 값이 앞 값을 덮지 않고 틀린 PENDING (codex 검토 2)."""
+    """두 묶음이 같은 키에 다른 값을 내면 뒤 값이 앞 값을 덮지 않고 틀린 PENDING."""
     from types import SimpleNamespace as NS
     cand = lambda v: NS(value={"operator": ">=", "value": v, "unit": "kW"}, evidence=[None], raw={})  # noqa: E731
     res = lambda v: NS(pair_key="5.|o|c|>=", status="PENDING", hold_code=None, candidates={"m": cand(v)})  # noqa: E731
