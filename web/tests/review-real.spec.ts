@@ -219,6 +219,89 @@ test('422 SHD_MODEL_UNSUPPORTED: code와 detail을 그대로, 항목은 targetKe
   expect(targetName(undefined)).toBeNull();
 });
 
+test('관경 일괄 확정은 유효한 미확인 값만 보내고 입력 중에는 막는다', async ({ page }) => {
+  test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 응답을 가로채는 시험');
+  const input = (itemId: string, gasMm: number | null, liquidMm: number | null, shdRequired: boolean, status = 'PENDING', holdCode: string | null = null, systemKey = 'S') => ({
+    itemId, elementId: itemId, systemKey, status, holdCode, shdRequired,
+    original: { valueType: 'SEGMENT_DIAMETER', gasMm, liquidMm, legendSymbol: 'A' },
+  });
+  const items = [
+    input('ready', 15.88, 9.52, true), input('edge', 0.005, null, false),
+    input('incomplete', 12.7, null, true), input('too-small', 0.004, null, false), input('empty', null, null, false),
+    input('held', 19.05, 12.7, true, 'HELD'), input('link', 19.05, 9.52, true, 'PENDING', 'CAD_DISCONNECTED'),
+    input('done', 12.7, 6.35, true, 'CONFIRMED'), input('unconnected', 15.88, 9.52, true, 'PENDING', null, 'U'),
+    input('conflict', 15.88, 9.52, true, 'PENDING', null, 'C'), input('other', 12.7, 6.35, true, 'PENDING', null, 'C'),
+  ];
+  const saved: unknown[] = [];
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === 'PATCH') {
+      const body = request.postDataJSON();
+      saved.push(body);
+      if (body.items.some((change: { itemId: string }) => change.itemId === 'conflict')) {
+        const conflict = items.find(item => item.itemId === 'conflict')!;
+        Object.assign(conflict, { status: 'CONFIRMED', adopted: { ...conflict.original, gasMm: 16 } });
+        return route.fulfill({ status: 409, json: { code: 'REVIEW_VERSION_CONFLICT', detail: '검토 버전이 최신이 아닙니다.' } });
+      }
+      for (const item of items) if (body.items.some((change: { itemId: string }) => change.itemId === item.itemId)) item.status = 'CONFIRMED';
+      return route.fulfill({ json: { reviewVersion: saved.length } });
+    }
+    if (url.pathname === '/api/projects/p') return route.fulfill({ json: {
+      projectId: 'p', name: '관경 시험', documents: [{ documentId: 'd', role: 'DRAWING', fileName: 'a.dxf' }],
+      analyses: [{ analysisId: 'a', drawingId: 'd', state: 'REVIEW', exports: [] }],
+    } });
+    if (url.pathname === '/api/analyses/a') return route.fulfill({ json: {
+      analysisId: 'a', projectId: 'p', state: 'REVIEW', stage: 'SYSTEM_REVIEW', reviewVersion: saved.length, compareVersion: 0,
+      input: { drawingId: 'd', documentIds: [] },
+      systems: [{ systemKey: 'S', segmentCount: 8, indoorUnitCount: 1 }, { systemKey: 'U', segmentCount: 0, indoorUnitCount: 1 }, { systemKey: 'C', segmentCount: 2, indoorUnitCount: 1 }],
+      reviewItems: items.filter(item => item.systemKey === (url.searchParams.get('systemKey') ?? 'S')),
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('http://localhost:5175/#values?p=p');
+  const section = page.locator('.vals-sec').filter({ has: page.getByRole('heading', { name: /^관경/ }) });
+  const bulk = section.getByRole('button', { name: /^값이 있는 관경 모두 확정/ });
+  await expect(section).toBeVisible();
+  await expect(bulk).toHaveText('값이 있는 관경 모두 확정 (2)', { timeout: 3000 });
+  const gas = section.getByRole('textbox', { name: /가스관$/ }).first();
+  await gas.fill('20');
+  await expect(bulk).toBeDisabled();
+  await gas.fill('15.880');
+  await expect(bulk).toBeEnabled();
+  const liquid = section.getByRole('textbox', { name: /액관$/ }).first();
+  await liquid.fill('8');
+  await expect(bulk).toBeDisabled();
+  await liquid.fill('9.520');
+  await expect(bulk).toBeEnabled();
+  await bulk.click();
+  await expect.poll(() => saved.length).toBe(1);
+  expect(saved[0]).toMatchObject({ items: [
+    { itemId: 'ready', action: 'CONFIRM', reason: '관경 일괄 확인' },
+    { itemId: 'edge', action: 'CONFIRM', reason: '관경 일괄 확인' },
+  ] });
+  await expect(bulk).toBeDisabled();
+  await page.getByLabel('계통 선택').selectOption('U');
+  await expect(section.getByRole('textbox', { name: /가스관$/ })).toHaveCount(1);
+  await expect(bulk).toHaveText('값이 있는 관경 모두 확정 (0)');
+  await expect(bulk).toBeDisabled();
+  await expect(section.getByRole('button', { name: '확정', exact: true })).toBeDisabled();
+
+  await page.getByLabel('계통 선택').selectOption('C');
+  await expect(bulk).toHaveText('값이 있는 관경 모두 확정 (2)');
+  const conflictRow = section.locator('.vals-row').filter({ hasText: 'conflict' });
+  const conflictGas = conflictRow.getByRole('textbox', { name: /가스관$/ });
+  await conflictGas.fill('22');
+  await conflictRow.getByRole('button', { name: '확정', exact: true }).click();
+  await expect(bulk).toHaveText('값이 있는 관경 모두 확정 (1)');
+  await expect(conflictGas).toHaveValue('22');
+  await expect(conflictRow).toContainText('저장된 값: Ø16/9.52');
+  await expect(bulk).toBeDisabled();
+  await conflictGas.fill('16');
+  await expect(conflictRow).toHaveCount(0);
+  await expect(bulk).toBeEnabled();
+});
+
 /* ---------- 화면 (Mock) ---------- */
 
 test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
