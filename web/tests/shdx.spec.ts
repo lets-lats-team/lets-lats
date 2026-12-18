@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
+import type { CreateExportBody } from '../src/api/contracts';
 import { compareShdx, type Comparison } from '../src/lib/shdx';
 
 const pipe = { m_fRealPipeLength: 4, m_dElbowCount: 1 };
@@ -179,53 +180,149 @@ test.describe('산출물 대조', () => {
   test.use({ baseURL: 'http://localhost:5175' });
   test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 시험');
 
-  test('초안 경고를 취소하면 출력하지 않고 동의한 요청에만 확인값을 보낸다', async ({ page }) => {
-    const requests: { draftAcknowledged?: boolean }[] = [];
+  const createUrl = '**/analyses/a/exports';
+  const draftRequired = {
+    status: 422, json: { code: 'SHD_DRAFT_CONFIRMATION_REQUIRED', items: [{ itemId: 'v1', targetKey: 'SYS:idu-1', status: 'CONFIRMED' }] },
+  };
+
+  async function openExports(page: Page, create: (route: Route) => Promise<void>, options: {
+    draft?: boolean; reviewVersion?: () => number; loadOther?: Promise<void>;
+  } = {}) {
     const createdAt = '2026-12-16T00:00:00Z';
-    await page.route(u => u.pathname.startsWith('/api/'), route => {
-      const req = route.request();
-      const path = new URL(req.url()).pathname;
+    await page.route(u => u.pathname.startsWith('/api/'), async route => {
+      const { pathname: path, searchParams } = new URL(route.request().url());
       if (path.endsWith('/projects/p')) return route.fulfill({ json: {
         projectId: 'p', name: '초안 시험', documents: [{ documentId: 'd', fileName: 'a.dxf', fileSize: 10, role: 'DRAWING', createdAt }],
         analyses: [{ analysisId: 'a', drawingId: 'd', state: 'REVIEW', exports: [], createdAt }],
       } });
-      if (path.endsWith('/analyses/a')) return route.fulfill({ json: {
-        analysisId: 'a', projectId: 'p', state: 'REVIEW', layers: [], reviewVersion: 3, input: { drawingId: 'd' },
-        systems: [{ systemKey: 'SYS', indoorUnitCount: 1, segmentCount: 1, shdRequiredUnconfirmedCount: 0 }],
-        reviewItems: [{ itemId: 'v1', status: 'CONFIRMED', systemKey: 'SYS', elementId: 'idu-1', shdRequired: true,
-          original: { valueType: 'EQUIPMENT', elementKind: 'INDOOR_UNIT', model: 'RNW1101A2S' } }],
-      } });
-      if (path.endsWith('/analyses/a/exports')) {
-        const body = req.postDataJSON();
-        requests.push(body);
-        if (!body.draftAcknowledged) return route.fulfill({ status: 422, json: {
-          code: 'SHD_DRAFT_CONFIRMATION_REQUIRED', items: [{ itemId: 'v1', targetKey: 'SYS:idu-1', status: 'CONFIRMED' }],
+      if (path.endsWith('/analyses/a')) {
+        if (searchParams.get('systemKey') === 'OTHER') await options.loadOther;
+        return route.fulfill({ json: {
+          analysisId: 'a', projectId: 'p', state: 'REVIEW', layers: [], reviewVersion: options.reviewVersion?.() ?? 3, input: { drawingId: 'd' },
+          systems: ['SYS', 'OTHER'].map(systemKey => ({ systemKey, indoorUnitCount: 1, segmentCount: 1, shdRequiredUnconfirmedCount: 0 })),
+          reviewItems: [{ itemId: 'v1', status: 'CONFIRMED', systemKey: 'SYS', elementId: 'idu-1', shdRequired: true,
+            original: { valueType: 'EQUIPMENT', elementKind: 'INDOOR_UNIT', model: 'RNW1101A2S' } }],
         } });
-        return route.fulfill({ status: 202, json: { exportId: 'e', state: 'QUEUED' } });
       }
+      if (path.endsWith('/analyses/a/exports')) return create(route);
       if (path.endsWith('/exports/e')) return route.fulfill({ json: {
-        exportId: 'e', analysisId: 'a', systemKey: 'SYS', format: 'SHD', reviewVersion: 3, targetVersion: '1.9.14.0',
-        draft: true, state: 'READY', sha256: 'ab'.repeat(32), downloadUrl: '/a_draft.shd', createdAt, latsChecks: [],
+        exportId: 'e', analysisId: 'a', systemKey: 'SYS', format: 'SHD', reviewVersion: options.reviewVersion?.() ?? 3, targetVersion: '1.9.14.0',
+        draft: options.draft, state: 'READY', sha256: 'ab'.repeat(32), downloadUrl: '/a.shd', createdAt, latsChecks: [],
       } });
       return route.fulfill({ status: 404, json: {} });
     });
     await page.goto('/#exports?p=p');
-    const generate = page.getByRole('button', { name: '출력 생성 (A06)' });
+    return page.getByRole('button', { name: '출력 생성 (A06)' });
+  }
+
+  const accepted = { status: 202, json: { exportId: 'e', state: 'QUEUED' } };
+  const rejected = { status: 400, json: { detail: '요청한 대상 버전을 확인해 주세요.' } };
+
+  for (const outcome of ['성공', '오류']) {
+    test(`출력 요청 중 대상 버전을 바꿔도 ${outcome} 응답을 표시한다`, async ({ page }) => {
+      const reply = Promise.withResolvers<void>();
+      const generate = await openExports(page, async route => {
+        await reply.promise;
+        await route.fulfill(outcome === '성공' ? accepted : rejected);
+      });
+      const started = page.waitForRequest(createUrl);
+      await generate.click();
+      expect((await started).postDataJSON().targetVersion).toBe('1.9.14.0');
+      await page.getByLabel('targetVersion').fill('1.9.14.1');
+      reply.resolve();
+      if (outcome === '성공') await expect(page.getByText('SHD · 1.9.14.0', { exact: true })).toBeVisible({ timeout: 5000 });
+      else await expect(page.getByText(rejected.json.detail, { exact: true })).toBeVisible({ timeout: 5000 });
+    });
+  }
+
+  test('계통을 바꾸면 앞 계통의 성공 응답은 그 계통에서만 보인다', async ({ page }) => {
+    const reply = Promise.withResolvers<void>();
+    const generate = await openExports(page, async route => {
+      await reply.promise;
+      await route.fulfill(accepted);
+    });
+    const started = page.waitForRequest(createUrl);
+    await generate.click();
+    expect((await started).postDataJSON().systemKey).toBe('SYS');
+    const systems = page.getByLabel('계통 선택');
+    await systems.selectOption('OTHER');
+    await expect(systems).toHaveValue('OTHER');
+    reply.resolve();
+    await expect(generate).toBeEnabled();
+    await expect(page.getByText('아직 없음', { exact: true })).toBeVisible();
+    await systems.selectOption('SYS');
+    await expect(page.getByText('SHD · 1.9.14.0', { exact: true })).toBeVisible();
+  });
+
+  test('새 계통을 불러오는 중에도 앞 계통의 오류는 표시하지 않는다', async ({ page }) => {
+    const reply = Promise.withResolvers<void>();
+    const loadOther = Promise.withResolvers<void>();
+    const generate = await openExports(page, async route => {
+      await reply.promise;
+      await route.fulfill(rejected);
+    }, { loadOther: loadOther.promise });
+    const started = page.waitForRequest(createUrl);
+    await generate.click();
+    await started;
+    const loading = page.waitForRequest(u => u.url().includes('systemKey=OTHER'));
+    await page.getByLabel('계통 선택').selectOption('OTHER');
+    await loading;
+    reply.resolve();
+    await expect(page.getByText('출력 요청 중', { exact: true })).toHaveCount(0);
+    expect(await page.getByText(rejected.json.detail, { exact: true }).count()).toBe(0);
+    loadOther.resolve();
+    await expect(page.getByLabel('계통 선택')).toHaveValue('OTHER');
+  });
+
+  test('초안 동의 요청은 대상 버전과 검토본이 바뀔 때마다 다시 받는다', async ({ page }) => {
+    const requests: CreateExportBody[] = [];
+    const firstReply = Promise.withResolvers<void>();
+    let reviewVersion = 3;
+    const generate = await openExports(page, async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (requests.length === 1) await firstReply.promise;
+      await route.fulfill(body.draftAcknowledged ? accepted : draftRequired);
+    }, { draft: true, reviewVersion: () => reviewVersion });
+    const target = page.getByLabel('targetVersion');
+    const started = page.waitForRequest(createUrl);
     await generate.click();
     const modal = page.getByRole('dialog', { name: 'SHD 초안 출력 확인' });
+    await started;
+    await target.fill('1.9.14.1');
+    firstReply.resolve();
+    await expect(page.getByText(/바뀐 대상 버전으로 다시 요청/)).toBeVisible({ timeout: 5000 });
+    await expect(modal).toHaveCount(0);
+    await generate.click();
     await expect(modal).toContainText('전력과 전류가 0');
     await expect(modal).toContainText('RNW1101A2S');
     await modal.getByRole('button', { name: '취소' }).click();
-    expect(requests).toHaveLength(1);
-    await generate.click();
-    await modal.getByRole('button', { name: '동의하고 초안 출력' }).click();
-    await expect(page.getByText('SHD 초안', { exact: true }).first()).toBeVisible();
-    expect(requests.map(r => r.draftAcknowledged)).toEqual([undefined, undefined, true]);
-    await page.reload();
-    await expect(page.getByText('SHD 초안', { exact: true }).first()).toBeVisible();
+    expect(requests).toHaveLength(2);
     await generate.click();
     await expect(modal).toBeVisible();
-    expect(requests[3]).not.toHaveProperty('draftAcknowledged');
+    await target.fill('1.9.14.2');
+    await expect(modal).toHaveCount(0);
+    await generate.click();
+    await expect(modal).toBeVisible();
+    reviewVersion = 4;
+    await expect.poll(async () => {
+      await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+      return page.getByLabel('검토 버전').inputValue();
+    }).toBe('v4');
+    await expect(modal).toHaveCount(0);
+    await generate.click();
+    await modal.getByRole('button', { name: '동의하고 초안 출력' }).click();
+    const draftWarning = page.getByText('SHD 초안 파일입니다. 실내기별 전력과 전류를 원본과 대조하세요.');
+    await expect(draftWarning).toBeVisible();
+    expect(requests.map(r => [r.targetVersion, r.reviewVersion, r.draftAcknowledged])).toEqual([
+      ['1.9.14.0', 3, undefined], ['1.9.14.1', 3, undefined], ['1.9.14.1', 3, undefined],
+      ['1.9.14.2', 3, undefined], ['1.9.14.2', 4, undefined], ['1.9.14.2', 4, true],
+    ]);
+    await page.reload();
+    await expect(draftWarning).toBeVisible();
+    await generate.click();
+    await expect(modal).toBeVisible();
+    expect(requests[6]).not.toHaveProperty('draftAcknowledged');
   });
 
   test('SHDX는 브라우저에서 대조하고 다른 파일을 고르면 이전 결과를 지운다', async ({ page }) => {
