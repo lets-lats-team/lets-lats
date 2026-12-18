@@ -162,6 +162,7 @@ export function DrawingRegistration() {
   }
 
   const canStart = !analysisId || analysis.data?.state === 'FAILED';
+  const showStatusBadge = !analysis.data || !['QUEUED', 'RUNNING'].includes(analysis.data.state);
   const drawingName = file?.name ?? project.data?.drawing?.fileName ?? '도면';
   const previousAnalysisId = lastFailedAnalysisId || project.data?.latestAnalysisId;
   return (
@@ -212,8 +213,9 @@ export function DrawingRegistration() {
         {analysisId && <div className="card pad20 stack14">
           <h2>판독 상태</h2>
           <AnalysisIdLabel id={analysisId} />
-          <div role="status">{analysis.data ? <Badge s={analysis.data.state} /> : '조회 중'}
-            {' '}{analysis.data?.stage}</div>
+          {(showStatusBadge || analysis.data?.stage) && <div role="status">
+            {showStatusBadge && (analysis.data ? <Badge s={analysis.data.state} /> : '조회 중')}
+            {' '}{analysis.data?.stage}</div>}
           {(!analysis.data || ['QUEUED', 'RUNNING'].includes(analysis.data.state)) && !analysis.error &&
             <Loading label={retryNote(analysis.data) ?? `${STAGE_LABEL[analysis.data?.state === 'QUEUED' ? 'QUEUED' : analysis.data?.stage ?? ''] ?? '판독'} 중`}
               hint="완료되면 이 화면이 자동으로 바뀝니다" />}

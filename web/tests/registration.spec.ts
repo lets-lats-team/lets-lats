@@ -25,3 +25,33 @@ test('새 작업에서 도면을 등록하고 레이어를 확인한다. 레이�
   await expect(page.getByRole('heading', { name: 'SHD 출력 상태' })).toHaveCount(0);
   if (real) await expect(page.getByRole('button', { name: /레이어 역할 지정으로/ })).toBeVisible();
 });
+
+test('판독 진행 중에는 로딩 표시만 보이고 실패 배지는 남는다', async ({ page }) => {
+  test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 응답을 가로채는 시험');
+  let state: 'QUEUED' | 'RUNNING' | 'FAILED' = 'QUEUED';
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/projects/p') return route.fulfill({ json: {
+      projectId: 'p', name: '판독 상태 시험', documents: [{ documentId: 'd', role: 'DRAWING', fileName: 'a.dxf' }], analyses: [],
+    } });
+    if (path === '/api/projects/p/analyses') return route.fulfill({ status: 202, json: { analysisId: 'a', state: 'QUEUED' } });
+    if (path === '/api/analyses/a') return route.fulfill({ json: {
+      analysisId: 'a', state, stage: state === 'RUNNING' ? 'EXTRACTING' : null,
+      errorCode: state === 'FAILED' ? 'DRAWING_PARSE_FAILED' : null,
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('http://localhost:5175/#register?p=p');
+  await page.getByRole('button', { name: '판독 시작' }).click();
+  const panel = page.locator('.card').filter({ has: page.getByRole('heading', { name: '판독 상태' }) });
+  await expect(panel.getByText('대기열에서 순서 기다리는 중', { exact: true })).toBeVisible();
+  await expect(panel.getByText('대기열', { exact: true })).toHaveCount(0, { timeout: 3000 });
+  await expect(panel.locator('.ld-time')).toBeVisible();
+  state = 'RUNNING';
+  await expect(panel.getByText('레이어 · 개체 추출 중', { exact: true })).toBeVisible();
+  await expect(panel.getByText('판독 중', { exact: true })).toHaveCount(0, { timeout: 3000 });
+  await expect(panel.locator('.ld-time')).toBeVisible();
+  state = 'FAILED';
+  await expect(panel.getByText('실패', { exact: true })).toBeVisible();
+  await expect(panel.getByText(/DRAWING_PARSE_FAILED/)).toBeVisible();
+});
