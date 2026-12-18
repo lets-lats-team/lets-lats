@@ -601,7 +601,7 @@ def test_ai_enabled_saves_candidates_with_status(dxf, fake_model):
     fake_model.responses = [unit_label()]
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(dxf))
-    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v4", "effort": "medium"}}
+    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v5", "effort": "medium"}}
     assert db.candidates == saved()
     assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     assert "빈 레이어" not in fake_model.requests[0]["parts"][0].text      # 개체가 없는 레이어는 보내지 않는다
@@ -629,7 +629,7 @@ def test_equipment_evidence_is_saved_only_on_first_analysis(dxf, fake_model, fai
         return
     assert stored["textSamples"][-1] == "3.0HP"
     assert set(stored) == {"name", "entityCounts", "textSamples"}
-    for key in ("_original", "equipmentHints", "실내기_원본", "EHP-20HP"):
+    for key in ("_original", "equipmentHints", "cadEvidence", "실내기_원본", "EHP-20HP"):
         assert key not in str((db.calls, db.candidates))
     assert db.candidates["DVM_PIPE"]["promptVersion"] == "l1-v4"
     assert db.candidates["DVM_PIPE"]["status"] == "SURE"

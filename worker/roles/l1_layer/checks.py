@@ -25,7 +25,8 @@ def role_hold(role: str, layer: dict) -> str | None:
     counts, texts = layer["entityCounts"], layer["textSamples"]
     if role in PIPE_ROLES and not any(counts.get(k, 0) for k in LINE_TYPES):
         return "AI_OUT_OF_DOMAIN"
-    if role == "LEGEND_TABLE" and not (texts or counts.get("ACAD_TABLE", 0)):
+    tables = layer.get("cadEvidence", {}).get("tables", {})
+    if role == "LEGEND_TABLE" and not (texts or counts.get("ACAD_TABLE", 0) or tables.get("legendBlocks")):
         return "AI_OUT_OF_DOMAIN"
     # 배관 태그는 블록 속성(ATTDEF, ATTRIB)으로만 들어 있기도 하다(관경 기호 레이어). 숨김 속성만 있거나 값이 비면 글자 예시가 없다
     if role in TEXT_ROLES and not (texts or counts.get("ATTDEF", 0) or counts.get("ATTRIB", 0)):

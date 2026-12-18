@@ -516,7 +516,7 @@ def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monke
         "0": (None, None), "Defpoints": (None, None),          # 개체가 없어 보내지 않은 레이어는 SQL NULL
         "공조배관": (None, {"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "status": "SURE", "reason": "시험 이유",
                          "holdCode": None, "model": "gpt-6-luna", "promptVersion": "l1-v3"})}
-    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v4",
+    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v5",
                                                                               "effort": "medium"}}
 
 

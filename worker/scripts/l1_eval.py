@@ -7,7 +7,7 @@
 - --out 파일에는 회차별 정답 수와 레이어별 정답, 후보 역할, 상태만 남긴다. 근거 글자는 남기지 않는다
 - 정답 JSON: {"레이어 이름": "12종 코드"}. 개체가 1개 이상인 레이어 전체(L1이 보내는 범위)
 - 키는 환경 변수 OPENAI_API_KEY(luna), ANTHROPIC_API_KEY(haiku)로만 읽는다
-- 외부로 보내는 것은 레이어 이름, 개체 수, 글자 예시뿐이다. 이 스크립트는 근거 글자를 출력하지 않는다(AI 설계 16장)
+- 외부에는 레이어 이름, 개체 수, 글자 예시와 요약한 CAD 판독 근거를 보낸다. 이 스크립트는 근거 글자를 출력하지 않는다(AI 설계 16장)
 - DWG는 LibreDWG가 있는 워커 컨테이너에서 DXF로 바꿔 넘긴다
 - 종료 코드: 스모크 기준(smoke_ok)을 못 넘으면 1(Haiku 스모크 실패)
 """
@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # 저장소 루트에서 worker 패키지를 찾는다
 
 from worker.cad import layer_summary, read_dxf  # noqa: E402
+from worker.layer_evidence import enrich_layers  # noqa: E402
 from worker.gateway.context import WorkerContext  # noqa: E402
 from worker.gateway.routing import Routing  # noqa: E402
 from worker.gateway.run import run_role  # noqa: E402
@@ -143,7 +144,10 @@ def main(argv=None, provider=None) -> dict:
     elif args.provider == "haiku" and role.get("effort"):
         ap.error("Haiku 생각을 켤 때는 생각 토큰이 들어갈 --max-tokens(예: 16000)를 준다. 생각을 끄려면 --effort off")
     module = L1LayerModule(args.prompt)
-    layers = layer_summary(read_dxf(args.drawing), attribs=not args.no_attrib, equipment=args.prompt == "l1-v4")
+    doc = read_dxf(args.drawing)
+    layers = layer_summary(doc, attribs=not args.no_attrib, equipment=args.prompt in ("l1-v4", "l1-v5"))
+    if args.prompt == "l1-v5":
+        layers = enrich_layers(doc, layers)
     runs = []
     for i in range(1, args.runs + 1):
         s = run_once(module, args, answers, layers, routing, provider or routing.provider("L1", args.provider),
