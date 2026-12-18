@@ -61,6 +61,10 @@ class ProjectListTest {
         UUID doc = document(old, T0, "{}");
         analysis(old, doc, "FAILED", T0.plusSeconds(1));
         UUID latest = analysis(old, doc, "REVIEW", T0.plusSeconds(2));
+        UUID nextDrawing = document(old, T0.plusSeconds(3), "{}");
+        jdbc.update("UPDATE document SET file_name = 'b.dxf', revision_label = 'R2' WHERE id = ?", nextDrawing);
+        UUID optional = document(old, T0.plusSeconds(4), "{}");
+        jdbc.update("UPDATE document SET role = 'BOQ' WHERE id = ?", optional);
 
         JsonNode page = list(me, "");
         assertThat(ids(page)).containsExactly(recent.toString(), old.toString());
@@ -68,10 +72,29 @@ class ProjectListTest {
         JsonNode first = page.get("items").get(0);
         assertThat(first.get("name").asString()).isEqualTo("최근 작업");
         assertThat(first.get("latestAnalysis").isNull()).isTrue();
+        assertThat(first.get("latestDrawing").isNull()).isTrue();
+        JsonNode drawing = page.get("items").get(1).get("latestDrawing");
+        assertThat(drawing.get("documentId").asString()).isEqualTo(nextDrawing.toString());
+        assertThat(drawing.get("fileName").asString()).isEqualTo("b.dxf");
+        assertThat(drawing.get("revisionLabel").asString()).isEqualTo("R2");
+        assertThat(drawing.get("fileSize").asLong()).isEqualTo(10);
         JsonNode second = page.get("items").get(1).get("latestAnalysis");
         assertThat(second.get("analysisId").asString()).isEqualTo(latest.toString());
         assertThat(second.get("state").asString()).isEqualTo("REVIEW");
         assertThat(second.get("stage").asString()).isEqualTo("LAYER_ROLES");
+    }
+
+    @Test
+    void latestDrawingWithoutAnalysisBreaksTiesByIdAndAllowsNullRevision() throws Exception {
+        LoginUser me = user(Role.USER);
+        UUID p = project(me, "판독 전 작업", T0);
+        UUID first = document(p, T0, "{}");
+        UUID second = document(p, T0, "{}");
+        UUID expected = first.toString().compareTo(second.toString()) > 0 ? first : second;
+        JsonNode item = list(me, "").get("items").get(0);
+        assertThat(item.get("latestAnalysis").isNull()).isTrue();
+        assertThat(item.get("latestDrawing").get("documentId").asString()).isEqualTo(expected.toString());
+        assertThat(item.get("latestDrawing").get("revisionLabel").isNull()).isTrue();
     }
 
     @Test

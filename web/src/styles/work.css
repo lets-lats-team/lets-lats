@@ -57,7 +57,10 @@
 .wc-body { display: grid; gap: 3px; min-width: 0; }
 .wc-top { display: flex; align-items: baseline; gap: 8px; }
 .wc-top b { flex: 1; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wc-file { color: var(--t2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wc-file { color: var(--t2); font-size: 12.5px; display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+.wc-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wc-revision { max-width: 60%; overflow-wrap: anywhere; }
+.wc-file > :not(.wc-file-name) { flex: none; }
 .wc-st { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; flex-wrap: wrap; }
 .wc-st .ico { width: 15px; height: 15px; flex: none; }
 .wc-st.err { color: var(--err); }

@@ -4857,6 +4857,35 @@
           "state"
         ]
       },
+      "LatestDrawing" : {
+        "type" : "object",
+        "properties" : {
+          "documentId" : {
+            "type" : "string",
+            "format" : "uuid",
+            "example" : "1c8d2e3f-4051-4b62-9c73-8d94ea5f6072"
+          },
+          "fileName" : {
+            "type" : "string",
+            "example" : "도면.dwg"
+          },
+          "fileSize" : {
+            "type" : "integer",
+            "format" : "int64",
+            "example" : 6882107
+          },
+          "revisionLabel" : {
+            "type" : "string",
+            "example" : "2026.08.28",
+            "nullable" : true
+          }
+        },
+        "required" : [
+          "documentId",
+          "fileName",
+          "fileSize"
+        ]
+      },
       "LatsCheckCreated" : {
         "type" : "object",
         "properties" : {
@@ -5901,7 +5930,7 @@
       },
       "ProjectSummary" : {
         "type" : "object",
-        "description" : "프로젝트 요약. latestAnalysis는 가장 최근 분석이고 분석이 없으면 null이다",
+        "description" : "프로젝트 요약. latestAnalysis는 가장 최근 분석이고 latestDrawing은 가장 최근 등록한 도면이다. 각각 없으면 null이다",
         "properties" : {
           "createdAt" : {
             "type" : "string",
@@ -5917,6 +5946,20 @@
             "oneOf" : [
               {
                 "$ref" : "#/components/schemas/LatestAnalysis"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
+          },
+          "latestDrawing" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/LatestDrawing"
               },
               {
                 "type" : "string",

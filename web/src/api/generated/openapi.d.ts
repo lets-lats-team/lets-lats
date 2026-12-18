@@ -1314,6 +1314,22 @@ export interface components {
             stage?: string | null;
             state: components["schemas"]["AnalysisState"];
         };
+        LatestDrawing: {
+            /**
+             * Format: uuid
+             * @example 1c8d2e3f-4051-4b62-9c73-8d94ea5f6072
+             */
+            documentId: string;
+            /** @example 도면.dwg */
+            fileName: string;
+            /**
+             * Format: int64
+             * @example 6882107
+             */
+            fileSize: number;
+            /** @example 2026.08.28 */
+            revisionLabel?: string | null;
+        };
         LatsCheckCreated: {
             /**
              * Format: uuid
@@ -1822,7 +1838,7 @@ export interface components {
              */
             nextCursor?: string | null;
         };
-        /** @description 프로젝트 요약. latestAnalysis는 가장 최근 분석이고 분석이 없으면 null이다 */
+        /** @description 프로젝트 요약. latestAnalysis는 가장 최근 분석이고 latestDrawing은 가장 최근 등록한 도면이다. 각각 없으면 null이다 */
         ProjectSummary: {
             /**
              * Format: date-time
@@ -1832,6 +1848,7 @@ export interface components {
             /** @example SAMPLE-001 */
             externalRef?: string | null;
             latestAnalysis?: components["schemas"]["LatestAnalysis"] | (null);
+            latestDrawing?: components["schemas"]["LatestDrawing"] | (null);
             /** @example A동 냉난방기 교체 */
             name: string;
             /**
