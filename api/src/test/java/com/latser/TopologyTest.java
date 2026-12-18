@@ -196,6 +196,25 @@ class TopologyTest {
     }
 
     @Test
+    void a03StoresBothInstallationHeightsAndRejectsInvalidPairs() throws Exception {
+        String base = """
+                {"drawingId":"%s", "layerRoles":{"PIPE":"REFRIGERANT_PIPE"}, %s, "requestId":"%s"}
+                """;
+        String created = postAnalysis(base.formatted(drawingId, "\"branchHeightM\":3.2,\"indoorHeightM\":0", UUID.randomUUID()))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        mvc.perform(get("/api/analyses/{id}", JSON.readTree(created).get("analysisId").asString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.branchHeightM").value(3.2))
+                .andExpect(jsonPath("$.input.indoorHeightM").value(0.0));
+        for (String fields : List.of("\"branchHeightM\":3.2", "\"indoorHeightM\":0",
+                "\"branchHeightM\":-1,\"indoorHeightM\":0", "\"branchHeightM\":3.2,\"indoorHeightM\":1e400",
+                "\"branchHeightM\":3.2,\"indoorHeightM\":\"0\"")) {
+            postAnalysis(base.formatted(drawingId, fields, UUID.randomUUID()))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+    }
+
+    @Test
     void confirmedCandidatesAreOnlyForTheSameFloor() throws Exception {
         String req = """
                 {"drawingId":"%s","layerRoles":{"PIPE":"REFRIGERANT_PIPE"},

@@ -11,7 +11,7 @@ import { go } from '../../lib/router';
 import { initialPipingMode, isPipingMode, reanalysisBody } from '../../lib/reanalysis';
 import { useHiddenLayers, useTrash } from '../../store/trashStore';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
-import { parseFloorCount, parseFloorHeight } from '../../lib/floorInputs';
+import { parseFloorCount, parseFloorHeight, parseInstallationHeight } from '../../lib/floorInputs';
 import { candidateLabel, candidateOf, disagreedOf, groupOf, holdText, initialRoleOf, needsCheck, type LayerGroup } from '../../lib/layerRoles';
 import { useUi } from '../../store/uiStore';
 import { confirmedCount } from '../../lib/names';
@@ -32,6 +32,8 @@ export function LayersPage() {
   /** 수직 구간 계산 입력(선택). 다시 분석할 때는 A04 input 값으로, 처음이면 도면에서 찾은 층 수로 미리 채운다 */
   const [floorCount, setFloorCount] = useState('');
   const [floorHeight, setFloorHeight] = useState('');
+  const [branchHeight, setBranchHeight] = useState('');
+  const [indoorHeight, setIndoorHeight] = useState('');
   /** 도면 단위. ''(자동)이면 A03에 보내지 않고 서버가 읽는다 */
   const [unit, setUnit] = useState<'' | 'MM' | 'M'>('');
   const [pipingMode, setPipingMode] = useState<PipingMode>('NEW_ROUTE');
@@ -73,6 +75,8 @@ export function LayersPage() {
     const suggested = a.suggestedInputs?.layerChange ? undefined : a.suggestedInputs?.floorCount?.value;
     setFloorCount(a.input.floorCount != null ? String(a.input.floorCount) : suggested != null ? String(suggested) : '');
     setFloorHeight(a.input.floorHeightM != null ? String(a.input.floorHeightM) : '');
+    setBranchHeight(a.input.branchHeightM != null ? String(a.input.branchHeightM) : '');
+    setIndoorHeight(a.input.indoorHeightM != null ? String(a.input.indoorHeightM) : '');
     setUnit(a.input.unit === 'MM' || a.input.unit === 'M' ? a.input.unit : '');
     setPipingMode(a.suggestedInputs?.layerChange && a.input.pipingMode === 'NEW_ROUTE' ? 'NEW_ROUTE' : initialPipingMode(a));
   }, [a?.analysisId, a?.state, a?.suggestedInputs, a?.input]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -153,7 +157,11 @@ export function LayersPage() {
   const editedCount = a.layers.filter((l) => roles[l.name] && roles[l.name] !== initialRoleOf(l)).length;
   const count = parseFloorCount(floorCount);
   const height = parseFloorHeight(floorHeight);
+  const branch = parseInstallationHeight(branchHeight);
+  const indoor = parseInstallationHeight(indoorHeight);
+  const installationError = branch.error ?? indoor.error ?? ((branch.value == null) !== (indoor.value == null) ? '분기관 높이와 실내기 높이를 함께 입력해 주세요.' : null);
   const floorError = count.error ?? height.error;
+  const inputError = floorError ?? installationError;
   const suggestion = a.suggestedInputs?.floorCount ?? null;
   const change = a.suggestedInputs?.layerChange;
   const showChange = change && !hidden.has(change.layer) && !editedCount && !inputsEdited.current
@@ -176,7 +184,7 @@ export function LayersPage() {
   const usingSuggestion = !!suggestion && count.value === suggestion.value;
   const modeSuggestion = a.suggestedInputs?.pipingMode && isPipingMode(a.suggestedInputs.pipingMode.value) ? a.suggestedInputs.pipingMode : null;
   const openConfirm = () => {
-    if (floorError) return notify(floorError);
+    if (inputError) return notify(inputError);
     setConfirm(true);
   };
   const choose = (name: string, v: LayerRole, suggested = false) => {
@@ -222,13 +230,13 @@ export function LayersPage() {
 
   const submit = async () => {
     const p = project.data;
-    if (!p?.drawing) return;
+    if (!p?.drawing || inputError) return;
     setBusy(true);
     setErr(null);
     try {
       // 역할 확정 · 수정은 항상 새 분석 (A03 + layerRoles). 이전 분석은 덮어쓰지 않음.
       // A04 input(범위 · 단위 · 축척 · 배관 방식 · 배관 잇기 지정)은 그대로 다시 보낸다
-      const r = await api.startAnalysis(projectId, reanalysisBody(a, p, { layerRoles: roles, floorCount: count.value ?? null, floorHeightM: height.value ?? null, unit: unit || null, pipingMode }));
+      const r = await api.startAnalysis(projectId, reanalysisBody(a, p, { layerRoles: roles, floorCount: count.value ?? null, floorHeightM: height.value ?? null, branchHeightM: branch.value, indoorHeightM: indoor.value, unit: unit || null, pipingMode }));
       setConfirm(false);
       await qc.invalidateQueries({ queryKey: qk.project(projectId) });
       await qc.invalidateQueries({ queryKey: qk.projects });
@@ -276,7 +284,7 @@ export function LayersPage() {
         : aiOn && <Info kind="warn">표시할 AI 후보가 없습니다. 역할을 직접 지정해 주세요.</Info>}
       {err != null && <ErrorBox error={err} />}
       <div className="card pad20 stack14">
-        <b>층 수 · 층고 · 도면 단위 · 공사 방식 <span className="mut12">선택 · 수직 구간과 길이 계산용</span></b>
+        <b>층 수 · 층고 · 설치 높이 · 도면 단위 · 공사 방식 <span className="mut12">선택 · 수직 구간과 길이 계산용</span></b>
         <div className="grid3 g12">
           <div className="stack14" style={{ gap: 6 }}>
             <label className="f">층 수
@@ -301,6 +309,24 @@ export function LayersPage() {
             {!floorHeight.trim() && <div className="mut12" role="note">도면에 층고가 없어 직접 입력합니다. 비우면 수직 구간은 보류됩니다.</div>}
           </div>
           <div className="stack14" style={{ gap: 6 }}>
+            <label className="f">분기관 높이 (m)
+              <input type="text" inputMode="decimal" value={branchHeight} placeholder="예: 3.2"
+                onChange={(e) => edit(setBranchHeight)(e.target.value)} aria-invalid={!!installationError} aria-describedby={installationError ? 'installation-error' : undefined} />
+            </label>
+            <div className="mut12">바닥에서 잰 높이입니다.</div>
+          </div>
+          <div className="stack14" style={{ gap: 6 }}>
+            <label className="f">실내기 높이 (m)
+              <input type="text" inputMode="decimal" value={indoorHeight}
+                onChange={(e) => edit(setIndoorHeight)(e.target.value)} aria-invalid={!!installationError} aria-describedby={installationError ? 'installation-error' : undefined} />
+            </label>
+            <div className="row" style={{ flexWrap: 'wrap', gap: 4 }}>
+              {([['천장형', '2.7'], ['덕트형', '3.0'], ['벽걸이형', '2.0'], ['바닥형', '0.0']]).map(([name, value]) =>
+                <button key={name} type="button" className="btn b-ghost sm" onClick={() => edit(setIndoorHeight)(value)}>{name} {value} m</button>)}
+            </div>
+            <div className="mut12">제안값 출처는 LATS CAD 매뉴얼 23쪽입니다.</div>
+          </div>
+          <div className="stack14" style={{ gap: 6 }}>
             <label className="f">도면 단위
               <select value={unit} onChange={(e) => edit(setUnit)(e.target.value as '' | 'MM' | 'M')}>
                 <option value="">자동 (도면에서 읽음)</option>
@@ -311,6 +337,8 @@ export function LayersPage() {
             <div className="mut12">단위가 적혀 있지 않은 도면이면 mm나 m를 골라 주세요.</div>
           </div>
         </div>
+        {installationError && <Info kind="warn" style={{ margin: 0 }}><span id="installation-error" role="alert">{installationError}</span></Info>}
+        <div className="mut12">도면에 LATS 높이 정보가 없는 계통에만 두 설치 높이를 함께 적용합니다. 실내기 유형이 섞이면 해당 구간을 검토 화면에서 고쳐 주세요.</div>
         <div className="stack14" style={{ gap: 6 }}>
           <label className="f">공사 방식
             <select value={pipingMode} onChange={(e) => edit(setPipingMode)(e.target.value as PipingMode)}>
@@ -412,6 +440,7 @@ export function LayersPage() {
           {count.value != null && height.value != null
             ? `층 수 ${count.value} · 층고 ${height.value} m로 수직 구간을 계산합니다.`
             : '층 수와 층고가 모두 있지 않아 수직 구간은 보류됩니다.'}</p>
+        {branch.value != null && indoor.value != null && <p>분기관 {branch.value} m, 실내기 {indoor.value} m로 설치 높이가 없는 계통을 계산합니다.</p>}
         <p className="mut12">이전 분석 <span className="num">{a.analysisId}</span>은 그대로 두고 새 분석을 만듭니다.</p>
         {confirmedCount(a) > 0 && <p className="info warn" role="note">지금까지 확정한 값은 새 분석으로 이어지지 않습니다. 다시 확정해야 합니다.</p>}
         <div className="mact">

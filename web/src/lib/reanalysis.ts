@@ -3,7 +3,7 @@ import { newRequestId } from './util';
 
 /**
  * 같은 작업을 다시 분석(A03)할 본문. 지금 분석의 A04 input(drawingId, documentIds, scope, unit, scale, pipingMode,
- * floorCount, floorHeightM, layerRoles, topologyHints)을 그대로 다시 보내고 바꿀 것만 덮어쓴다.
+ * floorCount, floorHeightM, branchHeightM, indoorHeightM, layerRoles, topologyHints)을 그대로 다시 보내고 바꿀 것만 덮어쓴다.
  * 하나라도 빠지면 서버는 그 값 없이 분석한다. layerRoles가 없으면 첫 분석으로 돌아가므로 늘 채운다.
  * 덮어쓸 값에 undefined를 주면 지금 값을 쓰고, null을 주면 뺀다(층 수 · 층고를 비운 경우)
  */
@@ -11,6 +11,8 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
   layerRoles?: Record<string, LayerRole>;
   floorCount?: number | null;
   floorHeightM?: number | null;
+  branchHeightM?: number | null;
+  indoorHeightM?: number | null;
   /** 도면 단위 MM · M. null이면 보내지 않는다(자동) */
   unit?: string | null;
   /** 공사 방식. undefined면 지금 분석의 값을 다시 보낸다 */
@@ -31,6 +33,8 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
     pipingMode: change.pipingMode ?? i.pipingMode ?? undefined,
     floorCount: pick(change.floorCount, i.floorCount),
     floorHeightM: pick(change.floorHeightM, i.floorHeightM),
+    branchHeightM: pick(change.branchHeightM, i.branchHeightM),
+    indoorHeightM: pick(change.indoorHeightM, i.indoorHeightM),
     layerRoles: roles,
     comparisonSystemKeys: pick(change.comparisonSystemKeys, i.comparisonSystemKeys),
     ...(hints && (hints.links.length || hints.units.length) ? { topologyHints: hints } : {}),

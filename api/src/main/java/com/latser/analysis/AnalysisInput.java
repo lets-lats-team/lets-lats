@@ -19,6 +19,8 @@ public record AnalysisInput(
         PipingMode pipingMode,
         @Schema(example = "4") @Nullable Integer floorCount,
         @Schema(example = "3.6") @Nullable Double floorHeightM,
+        @Schema(example = "3.2") @Nullable Double branchHeightM,
+        @Schema(example = "2.7") @Nullable Double indoorHeightM,
         @Nullable
         Map<String, LayerRole> layerRoles,
         @Nullable

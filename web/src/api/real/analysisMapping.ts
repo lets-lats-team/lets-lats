@@ -119,6 +119,13 @@ function toReviewItems(v: View): ReviewItem[] {
     const points = segment?.points?.filter((p) => p.length >= 2).map(([x, y]) => [x, y] as [number, number]);
     const revision = it.lastRevision;
     const source = it.sourceRefs[0]?.kind;
+    const estimated = [...(segment?.estimated ?? [])];
+    if (!estimated.some(flag => flag.startsWith('installationHeight'))) estimated.push('installationHeightUnverified');
+    let lengthType = LENGTH_TYPE[(adopted ?? original).lengthKind] ?? '평면 계산값';
+    if (!adopted || adopted.lengthM === original.lengthM) {
+      if (estimated.includes('recordedLengthUnchanged')) lengthType = '도면 기록값';
+      else if (estimated.includes('installationHeightInput') && !estimated.includes('installationLengthHeld')) lengthType = '설치 높이 반영값';
+    }
     return [{
       itemId: it.itemId,
       systemId: it.systemKey ?? '',
@@ -127,9 +134,10 @@ function toReviewItems(v: View): ReviewItem[] {
       diameterMm: diameterOf.get(`${it.systemKey ?? ''}|${it.elementId ?? ''}`) ?? '',
       diameterRequired: diameterRequired.has(`${it.systemKey ?? ''}|${it.elementId ?? ''}`),
       planLengthM: original.lengthM ?? 0,
+      originalLengthMissing: original.lengthM == null,
       verticalLengthM: null,
       adoptedLengthM: adopted?.lengthM ?? null,
-      lengthType: LENGTH_TYPE[(adopted ?? original).lengthKind] ?? '평면 계산값',
+      lengthType,
       status: it.status,
       holdCode: (it.holdCode ?? null) as ReviewItem['holdCode'],
       holdReason: it.holdReason ?? '',
@@ -140,6 +148,7 @@ function toReviewItems(v: View): ReviewItem[] {
       elementId: it.elementId ?? undefined,
       elbowCount: (adopted ?? original).elbowCount ?? null,
       riserElbowsEstimated: segment?.riserElbowsEstimated ?? false,
+      estimated,
       crossesFloors: original.lengthKind === 'FIELD_INPUT',
       history: revision ? [{ who: revision.changedBy?.displayName ?? '', what: revision.reason, at: revision.changedAt }] : [],
       updatedBy: revision?.changedBy?.displayName,
@@ -205,6 +214,8 @@ function toInput(i: View['input'] | undefined): Analysis['input'] {
   return {
     floorCount: i?.floorCount ?? null,
     floorHeightM: i?.floorHeightM ?? null,
+    branchHeightM: i?.branchHeightM ?? null,
+    indoorHeightM: i?.indoorHeightM ?? null,
     drawingId: i?.drawingId,
     documentIds: i?.documentIds ?? [],
     comparisonSystemKeys: i?.comparisonSystemKeys,

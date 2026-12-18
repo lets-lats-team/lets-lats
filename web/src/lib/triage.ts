@@ -1,5 +1,45 @@
 import type { Analysis, HoldCode, ReviewItem, WorkSummary } from '../api/contracts';
 
+export function installationHeightWarnings(items: (ReviewItem | undefined)[]): string[] {
+  const missing = items.filter(i => i?.estimated?.includes('installationHeightMissing')).length;
+  const unverified = items.filter(i => i?.estimated?.includes('installationHeightUnverified')).length;
+  return [
+    ...(missing ? [`높이 정보가 빠진 구간 ${missing}개가 있습니다. 설치 높이가 반영되지 않은 값을 확인해 주세요.`] : []),
+    ...(unverified ? [`이전 분석에서 높이 출처를 확인할 수 없는 구간 ${unverified}개가 있습니다. 값을 확인하거나 레이어 역할에서 다시 분석해 주세요.`] : []),
+  ];
+}
+
+export function installationHeightNote(it: ReviewItem | undefined, forHeight = false): string | undefined {
+  if (it?.estimated?.includes('installationHeightUnverified')) {
+    return '이전 분석의 설치 높이 출처 확인 필요';
+  }
+  if (it?.estimated?.includes('installationHeightHeld')) {
+    if (it.estimated.includes('riserDirectionUnknown')) return '입상 방향을 확인할 수 없어 설치 높이 계산 보류';
+    if (it.estimated.includes('mixedRiserHeightHeld')) return '오르내림이 섞인 입상에 적용할 높이 근거가 없어 계산 보류';
+    return '입력한 설치 높이 계산 보류';
+  }
+  if (it?.estimated?.includes('installationHeightMissing')) {
+    return it.crossesFloors
+      ? (it.status === 'HELD' && it.planLengthM === 0 ? '설치 높이 정보 없음, 수직 길이 보류' : '설치 높이 정보 없음, 층고로만 보정')
+      : '높이 정보 없음, 평면 길이만 반영';
+  }
+  if (it?.estimated?.includes('installationHeightInput')) {
+    if (forHeight) return '입력한 설치 높이로 계산';
+    if (it.estimated.includes('installationLengthHeld')) return '설치 높이로 고저차 계산. 길이 보류';
+    return it.estimated.includes('recordedLengthUnchanged')
+      ? '입력한 설치 높이로 계산. 기록 길이에 수직 길이가 포함됐을 수 있어 길이 유지'
+      : '입력한 설치 높이로 계산';
+  }
+}
+export const hasInstallationHeight = (it: ReviewItem) => !!it.estimated?.includes('installationHeightInput')
+  && !it.estimated.includes('recordedLengthUnchanged') && !it.estimated.includes('installationLengthHeld');
+
+export function originalLengthLabel(it: ReviewItem): string {
+  if (it.originalLengthMissing) return '원본 길이';
+  if (it.estimated?.includes('recordedLengthUnchanged')) return '도면 기록값';
+  return hasInstallationHeight(it) ? '계산된 전체 길이' : '평면 계산값';
+}
+
 /**
  * 검토 항목 분류 — "위험한 것부터" 보여 주고, 문제없는 항목은 샘플 근거만 보고 한 번에 확정한다.
  *

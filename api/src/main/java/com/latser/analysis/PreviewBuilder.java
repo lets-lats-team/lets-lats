@@ -61,8 +61,12 @@ final class PreviewBuilder {
             // 층 수를 모르는 기존 분석에는 추정 표시가 빠져 있고 riserFloors가 null이다
             boolean riserElbowsEstimated = s.path("riserFloors").isNull()
                     || s.path("estimated").valueStream().anyMatch(flag -> flag.asString().equals("riserElbows"));
+            List<String> estimated = new ArrayList<>(s.path("estimated").valueStream().filter(JsonNode::isString).map(JsonNode::asString).toList());
+            if (estimated.stream().noneMatch(flag -> flag.startsWith("installationHeight"))) {
+                estimated.add("installationHeightUnverified");
+            }
             elements.add(new Preview.PreviewElement(key, ElementKind.PIPE_SEGMENT, line, null, from, to,
-                    riserElbowsEstimated ? true : null));
+                    riserElbowsEstimated ? true : null, estimated.isEmpty() ? null : estimated));
             // 모듈형 실외기에서 합류부까지의 배관은 구간의 선에 없다
             int i = 0;
             for (JsonNode feed : s.path("outdoorAssembly").path("feeds")) {
@@ -79,7 +83,7 @@ final class PreviewBuilder {
                 }
                 if (points.size() >= 2) {
                     elements.add(new Preview.PreviewElement(key + "-feed-" + i, ElementKind.PIPE_SEGMENT,
-                            line(points), null, null, null, null));
+                            line(points), null, null, null, null, null));
                 }
             }
         }
@@ -93,7 +97,7 @@ final class PreviewBuilder {
         for (JsonNode p : graph.path("pipes")) {
             List<List<Double>> line = line(p.path("points"));
             if (line.size() >= 2) {
-                elements.add(new Preview.PreviewElement("pipe-" + (elements.size() + 1), ElementKind.PIPE_SEGMENT, line, null, null, null, null));
+                elements.add(new Preview.PreviewElement("pipe-" + (elements.size() + 1), ElementKind.PIPE_SEGMENT, line, null, null, null, null, null));
             }
         }
         JsonNode odu = null;
@@ -115,7 +119,7 @@ final class PreviewBuilder {
     private void unit(String id, JsonNode node) {
         ElementKind kind = KINDS.get(node.path("kind").asString());
         if (kind != null) {
-            elements.add(new Preview.PreviewElement(id, kind, List.of(point(node.path("x"), node.path("y"))), tags.get(id), null, null, null));
+            elements.add(new Preview.PreviewElement(id, kind, List.of(point(node.path("x"), node.path("y"))), tags.get(id), null, null, null, null));
         }
     }
 

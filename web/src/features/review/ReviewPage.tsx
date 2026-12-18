@@ -19,7 +19,7 @@ import { LinkBanner } from '../link/LinkBanner';
 import { SystemSelect } from './SystemSelect';
 import { currentSystem, shdBlockers } from '../../lib/system';
 import { diameterText, equipmentModel, itemName, nameOfId } from '../../lib/names';
-import { needsFloorHeight, needsLink } from '../../lib/triage';
+import { installationHeightNote, installationHeightWarnings, needsFloorHeight, needsLink, originalLengthLabel } from '../../lib/triage';
 
 type Filter = 'ALL' | ReviewStatus;
 const FILTERS: [Filter, string][] = [['ALL', '전체'], ['PENDING', '미확인'], ['HELD', '보류'], ['CONFIRMED', '확정']];
@@ -162,7 +162,8 @@ export function ReviewPage() {
               <button key={it.itemId} className={`ti ${selectedItemId === it.itemId ? 'sel' : ''}`} onClick={() => { pick(it.itemId, true); if (innerWidth < 980) setMtab('detail'); }}>
                 <span>
                   <b>{itemName(it)}</b> <span style={{ display: 'inline', color: 'var(--t2)' }}>{nodes[it.from]?.label} → {nodes[it.to]?.label}</span>
-                  <span>{diameterText(it)} · {(it.adoptedLengthM ?? it.planLengthM).toFixed(2)} m · {it.lengthType}</span>
+                  <span>{diameterText(it)} · {it.originalLengthMissing && it.adoptedLengthM == null ? '길이 보류' : `${(it.adoptedLengthM ?? it.planLengthM).toFixed(2)} m · ${it.lengthType}`}</span>
+                  {installationHeightNote(it) && <span className="mut12">{installationHeightNote(it)}</span>}
                 </span>
                 <span title={it.status}><i className="dot" style={{ background: DOT[it.status] }} /></span>
               </button>
@@ -210,7 +211,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
 }) {
   const [mode, setMode] = useState<'EDIT' | 'HOLD' | null>(null);
   const [kind, setKind] = useState<'VERTICAL' | 'ADOPTED'>(it.holdCode === 'NO_VERTICAL_EVIDENCE' ? 'VERTICAL' : 'ADOPTED');
-  const [val, setVal] = useState(it.holdCode === 'NO_VERTICAL_EVIDENCE' ? '7.60' : it.planLengthM.toFixed(2));
+  const [val, setVal] = useState(it.holdCode === 'NO_VERTICAL_EVIDENCE' ? '7.60' : it.originalLengthMissing ? '' : it.planLengthM.toFixed(2));
   const [ev, setEv] = useState('층고표 S-01 · 3.8 m × 2개 층');
   const [reason, setReason] = useState('');
   const canConfirm = !(it.status === 'HELD' && it.adoptedLengthM == null && it.verticalLengthM == null);
@@ -246,7 +247,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
       <div className="sec">
         <h3>길이 종류별 값 · 합산하지 않음</h3>
         <dl className="kv">
-          <dt>평면 계산값</dt><dd>{fmtM(it.planLengthM)}</dd>
+          <dt>{originalLengthLabel(it)}</dt><dd>{it.originalLengthMissing ? '보류' : fmtM(it.planLengthM)}</dd>
           <dt>수직 보정값</dt><dd className={it.verticalLengthM == null ? 'mut' : ''}>{vert}</dd>
           <dt>설계 실장</dt><dd className="mut">—</dd>
           <dt>상당장</dt><dd className="mut">—</dd>
@@ -256,9 +257,10 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
       <div className="sec">
         <h3>원본값 · 채택값</h3>
         <div className="cmp">
-          <div><small>원본값 (판독)</small><b>{fmtM(it.planLengthM)}</b></div>
+          <div><small>원본값 (판독)</small><b>{it.originalLengthMissing ? '보류' : fmtM(it.planLengthM)}</b></div>
           <div className="ad"><small>채택값</small><b>{it.adoptedLengthM != null ? fmtM(it.adoptedLengthM) : '미정'}</b></div>
         </div>
+        {installationHeightNote(it) && <Info kind="warn">{installationHeightNote(it)}</Info>}
         {it.updatedBy && <div className="mut12" style={{ marginTop: 6 }}>수정 {it.updatedBy} · {it.updatedAt}</div>}
       </div>
       <div className="sec">
@@ -313,10 +315,12 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
 function BulkModal({ open, onClose, a, nodes, onConfirm }: { open: boolean; onClose: () => void; a: Analysis; nodes: Record<string, { label: string }>; onConfirm: (ops: ReviewAction[]) => void }) {
   const tgt = a.reviewItems.filter((i) => i.status === 'PENDING');
   const held = a.reviewItems.filter((i) => i.status === 'HELD');
+  const warnings = installationHeightWarnings(tgt);
   return (
     <Modal open={open} onClose={onClose} label="일괄 확정">
       <h2>{currentSystem(a)?.name} 계통 일괄 확정</h2>
       <p>미확인 항목을 확정합니다. 보류 항목은 제외되며, 확정 전 대상과 제외 목록을 확인하세요.</p>
+      {warnings.map(w => <Info key={w} kind="warn">{w}</Info>)}
       <div className="grid3" style={{ marginBottom: 12 }}>
         <div className="kpi ok"><small>확정 대상</small><b className="num">{tgt.length}</b></div>
         <div className="kpi warn"><small>제외 · 보류</small><b className="num">{held.length}</b></div>

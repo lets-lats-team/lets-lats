@@ -158,7 +158,7 @@ def test_cascade_values():
         {"lengthKind": "PLANAR", "lengthM": round(1.6 + 0.1 * math.pi, 3), "elbowCount": 1, "heightDiffM": 0.0, "liquidMm": None, "gasMm": None, "legendSymbol": None},
         {"lengthKind": "PLANAR", "lengthM": 0.9, "elbowCount": 0, "heightDiffM": 0.0, "liquidMm": None, "gasMm": None, "legendSymbol": None},
     ]
-    assert s["graph"]["segments"][0]["estimated"] == ["riserLength", "riserElbows"] and s["graph"]["segments"][0]["riserFloors"] == 2
+    assert s["graph"]["segments"][0]["estimated"] == ["riserLength", "riserElbows", "installationHeightMissing"] and s["graph"]["segments"][0]["riserFloors"] == 2
     root = s["graph"]["root"]
     assert (root["type"], [c["type"] for c in root["children"]]) == ("BRANCH", ["INDOOR", "BRANCH"])
     assert [c["targetKey"] for c in root["children"][1]["children"]] == ["idu-2", "idu-3"]
@@ -197,9 +197,9 @@ def test_riser_without_floor_groups_still_marks_estimated_elbows():
 
     seg, *flat = system(run(doc))["graph"]["segments"]
     assert (seg["riserFloors"], seg["lengthM"], seg["elbowCount"]) == (None, None, 3)
-    assert seg["estimated"] == ["riserElbows"]
-    # 입상이 없는 구간은 층 수가 0이고 추정 표시가 없다(API는 riserFloors null을 추정으로 본다)
-    assert [(s["riserFloors"], s["estimated"]) for s in flat] == [(0, [])] * 4
+    assert seg["estimated"] == ["riserElbows", "installationHeightMissing"]
+    # 입상이 없는 구간은 층 수가 0이고 설치 높이 누락만 표시한다
+    assert [(s["riserFloors"], s["estimated"]) for s in flat] == [(0, ["installationHeightMissing"])] * 4
 
 
 def test_reuse_pipe_makes_diameter_required_and_holds_unread():

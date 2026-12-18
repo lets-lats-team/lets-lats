@@ -8,7 +8,7 @@ import { Guide } from '../../components/Shell';
 import { useSaveReviews } from '../../hooks/queries';
 import { useSession } from '../../api/session';
 import { currentSystem, shdBlockers } from '../../lib/system';
-import { holdText, needsFloorHeight, needsLink } from '../../lib/triage';
+import { holdText, installationHeightNote, installationHeightWarnings, needsFloorHeight, needsLink } from '../../lib/triage';
 import { elementName } from '../../lib/names';
 import { bySeries, KIND_LABEL } from '../../lib/catalog';
 import { go, useRoute } from '../../lib/router';
@@ -35,6 +35,7 @@ function Values({ a }: { a: Analysis }) {
   const actor = useSession((s) => s.account?.displayName) ?? '담당자';
   const save = useSaveReviews(a.analysisId, a);
   const [only, setOnly] = useState(true);
+  const [confirmMissingHeights, setConfirmMissingHeights] = useState(false);
   // 문서 대조 항목은 문서 대조 화면에서 본다
   const items = (a.valueItems ?? []).filter((v) => v.valueType !== 'COMPARISON');
   const show = (v: ValueItem) => !only || v.status !== 'CONFIRMED';
@@ -66,6 +67,8 @@ function Values({ a }: { a: Analysis }) {
   const unsaved = height.filter((v) => drafts[v.itemId]).length;
   /** 한 번에 확정할 고저차: 확정 · 보류가 아니고 서버에 값이 있는 것. 화면에 적고 저장하지 않은 값이 있으면 버튼을 막는다 */
   const heightReady = height.filter((v) => v.status === 'PENDING' && valueOf<'SEGMENT_HEIGHT'>(v).heightDiffM != null);
+  const segmentOf = (v: ValueItem) => a.reviewItems.find(i => i.systemId === v.systemKey && i.elementId === v.elementId);
+  const heightWarnings = installationHeightWarnings(heightReady.map(segmentOf));
   const confirmHeights = () => submit(heightReady.map((v) => ({
     itemId: v.itemId, action: 'CONFIRM', reason: '고저차 일괄 확인',
     full: { valueType: 'SEGMENT_HEIGHT', heightDiffM: valueOf<'SEGMENT_HEIGHT'>(v).heightDiffM ?? null },
@@ -115,14 +118,14 @@ function Values({ a }: { a: Analysis }) {
           <div className="row">
             <h2>고저차 <span className="mut12">구간 양 끝의 높이 차이(m). 아래로 내려가면 음수(예: -12), 위로 올라가면 양수</span></h2>
             <span className="sp" />
-            <button type="button" className="btn b-pri sm" disabled={busy || !heightReady.length || unsaved > 0} onClick={confirmHeights}
+            <button type="button" className="btn b-pri sm" disabled={busy || !heightReady.length || unsaved > 0} onClick={() => heightWarnings.length ? setConfirmMissingHeights(true) : void confirmHeights()}
               aria-describedby={unsaved ? 'height-unsaved' : undefined}
               title={unsaved ? '입력한 값을 먼저 확정해 주세요' : '보류된 항목과 값이 없는 항목은 빼고 한 번에 확정합니다'}>
               {busy ? <BusyLabel>저장 중</BusyLabel> : `값이 있는 고저차 모두 확정 (${heightReady.length})`}
             </button>
           </div>
           {unsaved > 0 && <p id="height-unsaved" className="info warn" role="status">입력한 값을 먼저 확정해 주세요. 값을 고치고 [확정]을 누르지 않은 줄이 {unsaved}개 있습니다.</p>}
-          {height.filter(show).map((v) => <NumberRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} unitLabel="m" busy={busy} submit={submit} onDirty={setDraft} />)}
+          {height.filter(show).map((v) => <NumberRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} heightNote={installationHeightNote(segmentOf(v), true)} unitLabel="m" busy={busy} submit={submit} onDirty={setDraft} />)}
         </div>
       )}
       {visibleDia.length > 0 && (
@@ -140,7 +143,15 @@ function Values({ a }: { a: Analysis }) {
           {visibleDia.map((v) => <DiameterRow key={v.itemId} v={v} label={rowName[v.elementId ?? ''] ?? elementName(v.elementId, v.itemId)} busy={busy} submit={submit} onDirty={setDraft} canConfirm={canConfirmDiameter(v)} />)}
         </div>
       )}
-    </section>
+        <Modal open={confirmMissingHeights} onClose={() => setConfirmMissingHeights(false)} label="고저차 일괄 확정">
+          <h2>고저차 일괄 확정</h2>
+          {heightWarnings.map(w => <Info key={w} kind="warn">{w}</Info>)}
+          <div className="mact">
+            <button className="btn b-ghost sm" onClick={() => setConfirmMissingHeights(false)}>취소</button>
+            <button className="btn b-pri sm" disabled={busy || !heightReady.length || unsaved > 0} onClick={async () => { if (await confirmHeights()) setConfirmMissingHeights(false); }}>{heightReady.length}개 확정</button>
+          </div>
+        </Modal>
+      </section>
   );
 }
 
@@ -200,8 +211,9 @@ function UnitRow({ v, busy, submit }: { v: ValueItem; busy: boolean; submit: Sub
 }
 
 /** 숫자 하나(고저차 m) */
-function NumberRow({ v, label, unitLabel, busy, submit, onDirty }: {
+function NumberRow({ v, label, heightNote, unitLabel, busy, submit, onDirty }: {
   v: ValueItem; label: string; unitLabel: string; busy: boolean; submit: Submit;
+  heightNote?: string;
   /** 저장된 값과 다른 값을 적어 두었는지 알린다(일괄 확정이 적어 둔 값을 덮어쓰지 않게) */
   onDirty: (itemId: string, dirty: boolean) => void;
 }) {
@@ -217,7 +229,7 @@ function NumberRow({ v, label, unitLabel, busy, submit, onDirty }: {
   const ok = n != null && Number.isFinite(n);
   return (
     <div className="vals-row">
-      <span className="vals-name"><b className="num">{label}</b><span className="mut12">도면에서 읽은 값: {(v.original as Of<'SEGMENT_HEIGHT'>).heightDiffM ?? '없음'}</span></span>
+      <span className="vals-name"><b className="num">{label}</b><span className="mut12">{heightNote ?? `도면에서 읽은 값: ${(v.original as Of<'SEGMENT_HEIGHT'>).heightDiffM ?? '없음'}`}</span></span>
       <State v={v} />
       <label className="vals-num"><input type="text" inputMode="decimal" value={s} placeholder="예: -12" aria-label={`${label} 고저차`} onChange={(e) => setS(e.target.value)} /><span>{unitLabel}</span></label>
       {redirected(v) ? <Redirect v={v} /> : <button type="button" className="btn b-pri sm" disabled={busy || !ok}

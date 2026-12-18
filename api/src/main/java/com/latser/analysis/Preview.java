@@ -31,6 +31,7 @@ public record Preview(
             @Schema(example = "OAC-5-1") @Nullable String tag,
             @Schema(description = "구간 시작 노드", example = "node-3") @Nullable String fromNodeId,
             @Schema(description = "구간 끝 노드", example = "node-4") @Nullable String toNodeId,
-            @Schema(description = "판독 엘보 수에 입상 추정치를 더했으면 true", example = "true") @Nullable Boolean riserElbowsEstimated) {
+            @Schema(description = "판독 엘보 수에 입상 추정치를 더했으면 true", example = "true") @Nullable Boolean riserElbowsEstimated,
+            @Schema(description = "구간 계산 안내. installationHeightMissing, installationHeightInput, installationHeightFromDrawing, installationHeightHeld, installationHeightUnverified, installationLengthHeld, recordedLengthUnchanged 등", example = "[\"installationHeightMissing\"]") @Nullable List<String> estimated) {
     }
 }
