@@ -93,6 +93,7 @@ test.describe('이전 분석의 도면 지정값', () => {
   test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 시험');
 
   test('문서 수량 보류로 후보가 비어도 같은 종류의 지정값만 선택하고 직접 확정할 때 저장한다', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
     const saved: unknown[] = [];
     const model = 'RNW1101A2S';
     const kind = 'INDOOR_UNIT';
@@ -138,6 +139,20 @@ test.describe('이전 분석의 도면 지정값', () => {
     const confirm = mismatch.getByRole('button', { name: '확정', exact: true });
     await expect(confirm).toBeDisabled();
     await expect(page.getByRole('button', { name: '고른 0개 확정' })).toBeDisabled();
+    const designated = first.getByRole('button', { name: new RegExp(model) });
+    await expect(designated).toHaveClass(/b-sec/, { timeout: 3000 });
+    expect(await designated.evaluate(el => el.getBoundingClientRect().width)).toBeLessThanOrEqual(240);
+    expect(await designated.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await designated.click();
+    await expect(designated).toHaveClass(/b-pri/);
+    await expect(page.getByRole('button', { name: '고른 1개 확정' })).toBeEnabled();
+    await designated.click();
+    await expect(designated).toHaveAttribute('aria-pressed', 'false');
+    await expect(first.getByRole('button', { name: '확정', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '고른 0개 확정' })).toBeDisabled();
+    await designated.click();
+    await expect(designated).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: '고른 1개 확정' })).toBeEnabled();
     await mismatch.getByRole('button', { name: new RegExp(model), pressed: false }).click();
     await expect(confirm).toBeEnabled();
     expect(saved).toHaveLength(0);
