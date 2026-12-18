@@ -26,8 +26,8 @@ const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {
 
 const accessoryNotice = (
   <Info kind="warn">
-    <b>SHD 초안에는 장비 부속품과 수량이 포함되지 않습니다.</b>{' '}
-    부속품 수량은 LATS 실물 검증 대상에서 제외됩니다. 견적을 작성할 때는 도면과 내역서에서 따로 확인하세요.
+    <b>장비 부속품 수량은 LATS 실물 검증 대상에서 제외됩니다.</b>{' '}
+    견적을 작성할 때는 도면과 내역서에서 따로 확인하세요.
   </Info>
 );
 
