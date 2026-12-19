@@ -5,7 +5,7 @@ import re
 
 from ezdxf.math import Vec2, is_point_in_polygon_2d
 
-from . import cad, cad_geometry, cad_graph, cad_sheets
+from . import cad, cad_geometry, cad_graph, cad_sheets, sheet_evidence
 
 
 # 제조사 CAD의 구조를 알려 주는 확장 데이터 이름만 전달한다. 값과 핸들은 보내지 않는다.
@@ -16,6 +16,7 @@ _APPS = frozenset({
     "LATS_LEGEND", "LATS_TABLE", "LATS_TABLE_NAME", "DVM",
 })
 _DVM_TYPES = frozenset({"INDOOR", "OUTDOOR", "BRANCH", "JOINT", "PIPE", "DRAIN", "REFNET", "HEADER"})
+_DVM_FITTINGS = frozenset({"BRANCH", "JOINT", "REFNET", "HEADER"})
 _DVM_MARKS = ("INDOOR_HANDLE", "OUTDOOR_HANDLE", "PIT_ID", "OWNER_ID", "OBJECT_ID", "MARK_HANDLE",
               "SCHK_PIPE_ID", "SCHK_SYSTEM_ID", "PIPE_ORDER", "SCHK_DRAIN_ID", "SCHK_DRAIN_DIR")
 _DIAGRAM_APPS = ("LATS_RISEROBJ", "LATS_RISERPIPE")
@@ -103,6 +104,56 @@ def recorded_riser_hole_role(row):
                 and row.get("cadEvidence", {}).get("xdata", {}).get("LATS_RISERHOLE") == count)
 
 
+def mixed_sheet_text(row):
+    hints = row.get("cadEvidence", {})
+    kinds = hints.get("titleKinds", {})
+    marks = kinds.get("indoorMark", 0) + kinds.get("outdoorMark", 0)
+    titles = sum(n for k, n in kinds.items() if k not in ("scale", "indoorMark", "outdoorMark", "numericText", "otherText"))
+    return bool(kinds.get("newPlan") and kinds.get("demolitionPlan") and marks > titles
+                and not hints.get("references", {}).get("sheetBorders"))
+
+
+def repeated_control_detail(row):
+    hints = row.get("cadEvidence", {})
+    counts = hints.get("modelspaceCounts", {})
+    count = counts.get("INSERT", 0)
+    repeat = hints.get("repeatContexts", {})
+    return bool(count and counts == {"INSERT": count} and hints.get("sheetInserts") == {"newPlan": count}
+                and repeat.get("samePlacement") == count and repeat.get("multipleControlTexts") == count
+                and not hints.get("blocks", {}).get("typedUnits")
+                and not row["textSamples"])
+
+
+def plan_equipment_hint(row):
+    """신설 도곽에서 실내외기 종류가 함께 확인되는 삽입 레이어의 주된 용도다."""
+    hints = row.get("cadEvidence", {})
+    counts, kinds = hints.get("modelspaceCounts", {}), hints.get("sheetUnits", {})
+    count = counts.get("INSERT", 0)
+    placed = hints.get("sheetInserts", {}).get("newPlan", 0)
+    known = kinds.get("indoor", 0) + kinds.get("outdoor", 0)
+    return bool(count and row["name"] != "0" and not cad._excluded(row["name"]) and not _NON_PLAN.search(row["name"])
+                and not row["textSamples"] and not hints.get("references", {}).get("sheetBorders")
+                and counts == {"INSERT": count} and kinds.get("indoor") and kinds.get("outdoor")
+                and 0 < known <= placed and known > placed - known and not repeated_control_detail(row))
+
+
+def connected_fitting_hint(row):
+    hints = row.get("cadEvidence", {})
+    blocks = hints.get("blocks", {})
+    count = row["entityCounts"].get("INSERT", 0)
+    if (not count or row["name"] == "0" or _NON_PLAN.search(row["name"]) or row["textSamples"]
+            or blocks.get("typedUnits") or hints.get("tables") or hints.get("references", {}).get("diagramContext")
+            or hints.get("xdata", {}).get("LATS_RISERHOLE")):
+        return False
+    if row["entityCounts"] == hints.get("modelspaceCounts") == {"INSERT": count}:
+        if count == blocks.get("connectedFittings") and blocks.get("typedConnectedBranches", 0) * 2 > count:
+            return True
+    return (set(row["entityCounts"]) <= _PATH_TYPES | {"INSERT"}
+            and bool(hints.get("dvmTypes")) and set(hints["dvmTypes"]) <= _DVM_FITTINGS
+            and blocks.get("dvmFittingSymbols") == count
+            and blocks.get("matchedDvmFittings", 0) * 2 > sum(row["entityCounts"].values()))
+
+
 def _unit_definitions(doc, units):
     """실제 장비 INSERT 내부에 포함된 형상 블록 정의까지 확인한다."""
     names = [e.dxf.name for e in units]
@@ -176,6 +227,18 @@ def _linked_refrigerant(doc, entity, contexts):
                      or _typed_unit(target, cad_graph._xdata(target))))
 
 
+def _fitting_links(doc, entity, data, contexts):
+    if (_non_plan(entity) or not data.get("MODEL") or not data.get(cad_graph.VERLOC_KEY)
+            or _typed_unit(entity, data)
+            or any(entity.has_xdata(app) for app in ("LATS_PARENT", "LATS_RISERHOLE", "LATS_IDUEXDATA", "LATS_ODUTEMPERATURE"))
+            or not entity.has_xdata("LATS_PORTLINK")):
+        return 0
+    return len({target.dxf.handle.upper() for c, v in entity.get_xdata("LATS_PORTLINK")
+                if c == 1005 and (target := _linked_entity(doc, v)) is not None
+                and target.dxf.owner == entity.dxf.owner
+                and entity.dxf.handle.upper() in _linked_refrigerant(doc, target, contexts)})
+
+
 def verified_refrigerant_role(row):
     hints = row.get("cadEvidence", {})
     counts = hints.get("modelspaceCounts", {})
@@ -221,7 +284,7 @@ def _table_kind(doc, entity):
     return "otherTables"
 
 
-def _plan_regions(doc):
+def _plan_regions(doc, selection=None):
     """명시된 층 경계 또는 기존 평면도 선별이 성공한 경우에만 위치 단서를 쓴다."""
     polygons = []
     for e in doc.modelspace():
@@ -238,13 +301,8 @@ def _plan_regions(doc):
         polygons.append(points)
     if polygons:
         return lambda p: any(is_point_in_polygon_2d(Vec2(p), polygon) >= 0 for polygon in polygons)
-    scale = cad_graph.INSUNITS_M.get(doc.header.get("$INSUNITS"), 0.001) * 1000
-    try:
-        selection = cad_sheets.select_plans(doc, None, scale)
-    except (ValueError, TypeError, AttributeError):
-        return None
     if selection:
-        frames, _ = selection
+        frames, _, _ = selection
         return lambda p: cad_sheets.contains(frames, p.x, p.y)
     return None
 
@@ -258,8 +316,17 @@ def enrich_layers(doc, layers):
     unit_data = []
     linked_units = set()
     dvm_marks = Counter()
+    dvm_pipe_groups, dvm_fitting_defs = set(), set()
+    dvm_fittings = []
     contexts = _block_contexts(doc)
-    in_plan = _plan_regions(doc)
+    scale = cad_graph.INSUNITS_M.get(doc.header.get("$INSUNITS"), 0.001) * 1000
+    try:
+        selection = cad_sheets.classify_sheets(doc, None, scale)
+    except (ValueError, TypeError, AttributeError):
+        selection = ()
+    in_plan = _plan_regions(doc, selection)
+    titles, title_examples, equipment_headers = sheet_evidence.title_samples(doc)
+    sheet_context = sheet_evidence.summarize(doc, selection, scale)
     space = doc.modelspace()
     for entities, direct in ((space, True), (cad._block_entities(doc), False)):
         for e in entities:
@@ -285,9 +352,16 @@ def enrich_layers(doc, layers):
                     if kind in _PATH_TYPES and True not in contexts.get(e.dxf.owner, ()):
                         if _positive_id(data.get("SCHK_PIPE_ID")) and _positive_id(data.get("SCHK_SYSTEM_ID"), 10):
                             hints["paths"]["dvmRefrigerant"] += 1
+                            if not _non_plan(e):
+                                dvm_pipe_groups.add((e.dxf.owner, _positive_id(data["SCHK_SYSTEM_ID"], 10)))
                         if _positive_id(data.get("SCHK_DRAIN_ID")) and data.get("SCHK_DRAIN_DIR"):
                             hints["paths"]["dvmDrain"] += 1
                     if kind == "INSERT" and True not in contexts.get(e.dxf.owner, ()) and not _non_plan(e):
+                        definition = (layer, e.dxf.name.casefold())
+                        if obj in _DVM_FITTINGS:
+                            dvm_fitting_defs.add(definition)
+                        if (not obj or obj in _DVM_FITTINGS) and (system := _positive_id(data.get("SCHK_SYSTEM_ID"), 10)):
+                            dvm_fittings.append((definition, (e.dxf.owner, system)))
                         for key in ("INDOOR_HANDLE", "OUTDOOR_HANDLE"):
                             if mark := _positive_id(data.get(key)):
                                 dvm_marks[(e.dxf.owner, key, mark)] += 1
@@ -304,6 +378,10 @@ def enrich_layers(doc, layers):
                             hints["references"]["branchParents"] += 1
             if kind == "INSERT":
                 data = cad_graph._xdata(e) if e.xdata else {}
+                if direct and (links := _fitting_links(doc, e, data, contexts)):
+                    hints["blocks"]["connectedFittings"] += 1
+                    if links >= 2 and _typed_branch(e, data):
+                        hints["blocks"]["typedConnectedBranches"] += 1
                 if _typed_branch(e, data) and True not in contexts.get(e.dxf.owner, ()):
                     hints["blocks"]["typedBranches"] += 1
                 if _non_plan(e) or cad._excluded(e.dxf.name):
@@ -336,6 +414,10 @@ def enrich_layers(doc, layers):
                 p = e.dxf.insert
                 if math.isfinite(p.x) and math.isfinite(p.y):
                     hints["anchors"]["inside" if in_plan(p) else "outside"] += 1
+    dvm_defs_per_layer = Counter(layer for layer, _ in dvm_fitting_defs)
+    for definition, group in dvm_fittings:
+        if definition in dvm_fitting_defs and dvm_defs_per_layer[definition[0]] == 1 and group in dvm_pipe_groups:
+            evidence[definition[0]]["blocks"]["matchedDvmFittings"] += 1
     definitions = _unit_definitions(doc, typed_units)
     dvm_ids = Counter((layer, e.dxf.owner, _positive_id(data.get("OBJECT_ID"), 10)) for layer, e, data in unit_data)
     marker_owners = Counter((e.dxf.owner, data["OBJECT_TYPE"] + "_HANDLE", m)
@@ -359,6 +441,9 @@ def enrich_layers(doc, layers):
                 for c, v in entity.get_xdata("LATS_PORTLINK") if c == 1005)):
             evidence[layer]["blocks"]["verifiedUnits"] += 1
     for layer, entity in other_inserts:
+        if ((layer, entity.dxf.name.casefold()) in dvm_fitting_defs and not _non_plan(entity)
+                and True not in contexts.get(entity.dxf.owner, ())):
+            evidence[layer]["blocks"]["dvmFittingSymbols"] += 1
         if evidence[layer]["blocks"].get("typedUnits") and entity.dxf.owner not in definitions:
             evidence[layer]["blocks"]["otherOuterInserts"] += 1
     for layer, owners in geometry_owners.items():
@@ -374,5 +459,16 @@ def enrich_layers(doc, layers):
         name = row["name"].casefold()
         hints = {k: dict(v) for k, v in evidence[name].items() if v}
         hints["modelspaceCounts"] = dict(modelspace[name])
-        out.append({**row, "cadEvidence": hints, "_original": row.get("_original", row)})
+        context = sheet_context.get(name, {})
+        for key, counts in context.items():
+            hints[key] = {**hints.get(key, {}), **counts}
+        result = {**row, "cadEvidence": hints, "_original": row.get("_original", row)}
+        if name in titles:
+            hints["titleKinds"] = dict(titles[name])
+            result["_contextSamples"] = list(dict.fromkeys(title_examples[name] + row["textSamples"]))[:cad.TEXT_SAMPLE_LIMIT]
+        if name in equipment_headers:
+            hints["equipmentHeaderKinds"] = sorted(equipment_headers[name])
+            result["_contextSamples"] = list(dict.fromkeys(
+                list(equipment_headers[name].values()) + result.get("_contextSamples", row["textSamples"])))[:cad.TEXT_SAMPLE_LIMIT]
+        out.append(result)
     return out

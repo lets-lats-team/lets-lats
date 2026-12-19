@@ -20,7 +20,7 @@ from . import checks
 
 HERE = Path(__file__).resolve().parent
 log = logging.getLogger("worker")
-PROMPT_VERSION = "l1-v5"
+PROMPT_VERSION = "l1-v6"
 SAMPLE_CHARS = 200          # 글자 예시 하나를 보낼 때 최대 글자 수
 REASON_CHARS = 80           # 판단 이유는 화면 한 줄로 보인다. 프롬프트는 40자를 요구하고 넘치면 여기서 자른다
 # 응답은 레이어마다 이름, 역할, 근거, 확신, 이유를 쓰므로 출력 한도(8192토큰, 추론 포함) 안에 들도록 작업 하나에 넣는 레이어 수를 묶는다.
@@ -42,7 +42,8 @@ def diagram_copies(layers: list[dict]) -> set[str]:
         evidence = row.get("cadEvidence", {})
         xdata = evidence.get("xdata", {})
         references = evidence.get("references", {})
-        if references.get("planParents") or references.get("planObjects"):
+        if (references.get("planParents") or references.get("planObjects")
+                or any(evidence.get(key, {}).get("newPlan") for key in ("sheetInserts", "sheetPaths", "sheetTexts"))):
             # 명시적으로 평면을 참조하는 개체가 섞였으면 레이어 전체를 제외하지 않는다.
             continue
         # 계통도 주석에는 평면 주석에 없는 TEXT나 지시선이 추가될 수 있다.
@@ -74,11 +75,22 @@ class L1LayerModule:
     def __init__(self, prompt_version: str = PROMPT_VERSION):
         self.prompt_version = prompt_version
         self.system_prompt = (HERE / "prompts" / f"{prompt_version}.md").read_text(encoding="utf-8")
-        schema = "l1-v3" if prompt_version in ("l1-v4", "l1-v5") else prompt_version
+        schema = "l1-v3" if prompt_version in ("l1-v4", "l1-v5", "l1-v6") else prompt_version
         self.schema = json.loads((HERE / "schemas" / f"{schema}.json").read_text(encoding="utf-8"))
 
     def for_layers(self, ctx: RoleContext, doc: DocumentRef):
         """사본 제외와 입력 한도 적용 후 남은 장비 단서가 있어야 새 지침을 쓴다."""
+        if self.prompt_version == "l1-v6":
+            tasks = self.prepare(ctx, doc)
+            evidence = [row.get("cadEvidence", {}) for t in tasks for row in t.private["layers"].values()]
+            has_context = any(any(h.get(key) for key in ("sheetInserts", "sheetPaths", "sheetTexts", "repeatContexts"))
+                              or h.get("references", {}).get("sheetBorders")
+                              or {"newPlan", "demolitionPlan"} <= set(h.get("titleKinds", {})) for h in evidence)
+            structured = any(any(k != "DVM" for k in h.get("xdata", {})) or h.get("dvmTypes") or h.get("dvmFields")
+                             or h.get("tables") or h.get("anchors") for h in evidence)
+            if has_context or (not structured and any("modelspaceCounts" in h for h in evidence)):
+                return self, tasks
+            return L1LayerModule("l1-v5").for_layers(ctx, doc)
         if self.prompt_version == "l1-v5":
             tasks = self.prepare(ctx, doc)
             def has_evidence(row):
@@ -111,19 +123,29 @@ class L1LayerModule:
             original = layer.get("_original", layer)
             counts = layer.get("equipmentHints", {})
             fields = ("unitBlocks", "formBlocks", "hpBlocks", "hpTexts")
-            enriched = self.prompt_version in ("l1-v4", "l1-v5") and all(
+            enriched = self.prompt_version in ("l1-v4", "l1-v5", "l1-v6") and all(
                 type(counts.get(k)) is int and counts[k] >= 0 for k in fields)
-            layout = self.prompt_version == "l1-v5" and "cadEvidence" in layer
+            layout = self.prompt_version in ("l1-v5", "l1-v6") and "cadEvidence" in layer
             # 추가 단서 때문에 한도를 넘으면 장비 단서가 있는 원래 입력부터 시도한다.
             variants = []
             if layout:
+                layer = dict(layer)
+                if self.prompt_version == "l1-v6":
+                    layer["textSamples"] = layer.get("_contextSamples", layer["textSamples"])
+                else:
+                    hints = {k: v for k, v in layer["cadEvidence"].items()
+                             if k not in ("titleKinds", "sheetInserts", "sheetPaths", "sheetTexts", "sheetUnits",
+                                          "repeatContexts", "equipmentHeaderKinds")}
+                    if "references" in hints:
+                        hints["references"] = {k: v for k, v in hints["references"].items() if k != "sheetBorders"}
+                    layer["cadEvidence"] = hints
                 variants.append((layer, enriched, True))
             if enriched:
                 variants.append(({k: v for k, v in layer.items() if k != "cadEvidence"}, True, False))
             variants.append((original, False, False))
             for row, extra, cad_extra in variants:
-                sent = {"name": row["name"], "entityCounts": row["entityCounts"],
-                        "textSamples": [s[:SAMPLE_CHARS] for s in row["textSamples"]]}
+                row = {**row, "textSamples": [s[:SAMPLE_CHARS] for s in row["textSamples"]]}
+                sent = {"name": row["name"], "entityCounts": row["entityCounts"], "textSamples": row["textSamples"]}
                 if extra:
                     sent["equipmentHints"] = {k: counts[k] for k in fields}
                 if cad_extra:
@@ -157,6 +179,33 @@ class L1LayerModule:
             # 근거, 확신, 이유는 value에 넣지 않고 raw에서 읽는다. 교차 확인(G5)이 value를 비교하므로 역할이 같아도 불일치가 된다
             out.append(Candidate(value=value, raw=item, evidence=[task.source], hold_code=hold))
         return out
+
+    def evidence_retry_tasks(self, tasks, results, ctx):
+        """배관 후보의 원문 인용 오류만 같은 입력으로 한 번 다시 확인한다."""
+        if self.prompt_version != "l1-v6":
+            return []
+        counts = {}
+        for result in results:
+            counts[result.pair_key] = counts.get(result.pair_key, 0) + 1
+        eligible = {r.pair_key: r for r in results if r.pair_key is not None and counts[r.pair_key] == 1
+                    and r.hold_code == "AI_NO_EVIDENCE" and r.agreed is not False
+                    and len({c.value["role"] for c in r.candidates.values()}) == 1
+                    and next(iter(r.candidates.values())).value["role"] in checks.PIPE_ROLES}
+        retry = []
+        instruction = "근거 인용을 다시 확인하세요. textSamples의 실제 문자열 하나 이상을 그대로 evidence에 넣으세요. 역할도 다시 검토하세요."
+        for task in tasks:
+            rows = {name: row for name, row in task.private["layers"].items()
+                    if name in eligible and row["textSamples"] and not checks.role_hold(
+                        next(iter(eligible[name].candidates.values())).value["role"], row)}
+            if not rows:
+                continue
+            lines = [line for line in task.parts[0].text.split("\n") if json.loads(line)["name"] in rows]
+            body = "\n".join(lines)
+            if ctx.count_tokens(self.system_prompt + instruction + body) <= ctx.limits().max_prompt_tokens:
+                retry.append(task.model_copy(update={"target_key": task.target_key + "-evidence",
+                    "parts": [Part(kind="text", text=instruction), Part(kind="text", text=body)],
+                    "private": {"layers": rows}}))
+        return retry
 
     @staticmethod
     def reason(raw: dict) -> str | None:

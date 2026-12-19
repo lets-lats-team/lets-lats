@@ -134,6 +134,12 @@ def test_diagram_copy_is_kept_when_base_does_not_cover_it():
         "ALONE_DIA", "EMPTY_BASE_DIA", "BASE", "PIPE", "PIPE_DIA", "_DIA", "P\u0131PE_DIA"]
 
 
+def test_diagram_named_layer_with_confirmed_plan_entities_is_kept():
+    layers = [lay("PIPE", LINE=5), {**lay("PIPE_DIA", LINE=3), "cadEvidence": {"sheetPaths": {"newPlan": 1}}},
+              lay("TAG", TEXT=4), {**lay("TAG_DIA", TEXT=3), "cadEvidence": {"sheetTexts": {"newPlan": 2}}}]
+    assert diagram_copies(layers) == set()
+
+
 def test_layers_split_when_prompt_too_long():
     many = [{"name": f"L{i:02}", "entityCounts": {"LINE": 1}, "textSamples": []} for i in range(30)]
     room = len(MODULE.system_prompt) + 400
@@ -151,12 +157,14 @@ def test_exact_fit_stays_in_one_task():
 
 
 def test_long_samples_are_cut_and_still_count_as_evidence():
-    """레이어 하나가 입력 한도를 넘지 않게 보내는 예시만 자른다. G2는 원래 예시와 비교한다(버그 검토 7번)"""
-    big = {"name": "메모", "entityCounts": {"MTEXT": 1}, "textSamples": ["가" * 100_000]}
+    """입력 한도에 맞춰 자른 예시에서 실제로 보낸 부분만 근거로 인정한다."""
+    big = {"name": "메모", "entityCounts": {"MTEXT": 1}, "textSamples": ["가" * 100_000 + "보내지않은문자"]}
     task, = MODULE.prepare(FakeContext(layers=[big]), DOC)
     assert len(task.parts[0].text) + len(MODULE.system_prompt) <= RoleLimits().max_prompt_tokens
     r, = harness.run_task(MODULE, task, FakeProvider([ok(layer("메모", "ANNOTATION", "가" * 50))]))
     assert r.status == "PENDING"
+    r, = harness.run_task(MODULE, task, FakeProvider([ok(layer("메모", "ANNOTATION", "보내지않은문자"))]))
+    assert r.hold_code == "AI_NO_EVIDENCE"
     tiny = RoleLimits(max_prompt_tokens=len(MODULE.system_prompt) + 10)
     assert MODULE.prepare(FakeContext(layers=[big], role_limits=tiny), DOC) == []   # 잘라도 넘으면 보내지 않는다
 

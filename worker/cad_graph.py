@@ -1390,7 +1390,7 @@ def _geometry(g, verts, edges):
             "terminals": ends, "candidates": candidates}
 
 
-def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None) -> dict:
+def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None, select_unconfirmed_plans=False) -> dict:
     """배관 성분마다 연결된 계통이나 담당자가 이어 볼 보류 계통을 돌려준다."""
     insunits = INPUT_UNIT.get(str(inp.get("unit") or "")) or str(doc.header.get("$INSUNITS", 0))
     if not insunits.isascii() or not insunits.isdigit() or len(insunits) > 4:
@@ -1404,8 +1404,10 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         installations = None
     reuse = inp.get("pipingMode") == "REUSE_PIPE"
     frames = ()
-    protect = inp.get("pipingMode") == "NEW_ROUTE" and inp.get("layerRoles") is not None
-    if protect:
+    mode = inp.get("pipingMode")
+    protect = mode == "NEW_ROUTE" and inp.get("layerRoles") is not None
+    if ((inp.get("layerRoles") is not None or select_unconfirmed_plans)
+            and (mode in ("NEW_ROUTE", "REPLACE_AFTER_DEMO") or (select_unconfirmed_plans and not mode))):
         try:
             if selection := cad_sheets.select_plans(doc, inp.get("topologyHints"), scale * 1000):
                 frames, borders = selection
