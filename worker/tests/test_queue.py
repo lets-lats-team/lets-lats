@@ -515,8 +515,8 @@ def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monke
     assert layers == {
         "0": (None, None), "Defpoints": (None, None),          # 개체가 없어 보내지 않은 레이어는 SQL NULL
         "공조배관": (None, {"role": "REFRIGERANT_PIPE", "evidenceSamples": [], "status": "SURE", "reason": "시험 이유",
-                         "holdCode": None, "model": "gpt-6-luna", "promptVersion": "l1-v3"})}
-    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v5",
+                         "holdCode": None, "model": "gpt-6-luna", "promptVersion": "l1-v6"})}
+    assert row(raw, analysis)["ai_config_json"] == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v6",
                                                                               "effort": "medium"}}
 
 
@@ -574,7 +574,7 @@ def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
     seg1 = next(i for i in items if i["target_key"] == "ODU-1:seg-1:length")
     assert (seg1["shd_required"], seg1["original_json"]["lengthKind"]) == (True, "FIELD_INPUT")
     assert row(raw, analysis)["topology_meta_json"] == {"unmatchedLinkHints": 0, "unmatchedUnitHints": 0}
-    assert "s3s4-13 s9-4" in row(raw, analysis)["parser_version"]
+    assert "s3s4-14 s9-4" in row(raw, analysis)["parser_version"]
 
 
 def test_topology_meta_stores_unmatched_hints_and_is_null_on_first_analysis(db, raw, tmp_path):

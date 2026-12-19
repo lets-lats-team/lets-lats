@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-13 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-14 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -116,8 +116,22 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
         start_log, start_usd = len(budget.log), budget.usd
         ctx = WorkerContext(job["id"], layers, routing.limits("L1"))
         module, tasks = module.for_layers(ctx, doc)
-        results = run_role(module, ctx, doc, routing.provider("L1"), budget, routing.verifier_provider("L1"),
-                           tasks=tasks)
+        primary, verifier = routing.provider("L1"), routing.verifier_provider("L1")
+        results = run_role(module, ctx, doc, primary, budget, verifier, tasks=tasks)
+        try:
+            if retry_tasks := module.evidence_retry_tasks(tasks, results, ctx):
+                retried = run_role(module, ctx, doc, primary, budget, verifier, tasks=retry_tasks)
+                retry_names = {name for task in retry_tasks for name in task.private["layers"]}
+                retry_counts = Counter(r.pair_key for r in retried)
+                repaired = {r.pair_key: r for r in retried if r.pair_key in retry_names and retry_counts[r.pair_key] == 1
+                            and r.status == "PENDING" and r.hold_code is None and r.agreed is not False}
+                for i, original in enumerate(results):
+                    if (original.hold_code == "AI_NO_EVIDENCE" and (replacement := repaired.get(original.pair_key))
+                            and {m: c.value for m, c in original.candidates.items()}
+                            == {m: c.value for m, c in replacement.candidates.items()}):
+                        results[i] = replacement
+        except Exception:  # noqa: BLE001
+            log.exception("analysis %s L1 근거 재확인 실패", job["id"])
     except Exception:  # noqa: BLE001
         layers[:] = [row.get("_original", row) for row in layers]
         log.exception("analysis %s L1 실패, 레이어 역할 후보 없이 진행", job["id"])
@@ -126,6 +140,8 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
     log.info("analysis %s L1 호출 %s, $%.5f", job["id"], budget.log[start_log:], budget.usd - start_usd)
     out = {}
     seen = Counter(r.pair_key for r in results if r.pair_key is not None)
+    confirmed = {r.pair_key for r in results if r.hold_code is None and (verifier is None or r.agreed is True)}
+    sent_layers = {name: row for task in tasks for name, row in task.private["layers"].items()}
     for r in results:
         if r.pair_key is None or not r.candidates:
             continue
@@ -145,6 +161,28 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
             out[r.pair_key]["disagreedRoles"] = [x.value["role"] for x in r.candidates.values() if x.value["role"] in LAYER_ROLES]
     for layer in layers:
         if candidate := out.get(layer["name"]):
+            sent_layer = sent_layers.get(layer["name"], layer)
+            if candidate["status"] != "HELD":
+                hints = layer.get("cadEvidence", {})
+                tables = hints.get("tables", {})
+                if (candidate["role"] == "LEGEND_TABLE" and hints.get("equipmentHeaderKinds")
+                        and not (tables.get("legendBlocks") or tables.get("legendTables"))):
+                    candidate.update(status="HELD", holdCode="CAD_MIXED_LAYER",
+                                     reason="장비 사양과 수량 항목이 있어 기호 대응표 여부를 확인해야 합니다")
+                elif candidate["role"] in ("TITLE_BLOCK", "DEMOLITION") and layer_evidence.mixed_sheet_text(layer):
+                    candidate.update(role="ANNOTATION", status="UNSURE",
+                                     reason="신설 및 철거 제목과 장비 표기가 섞인 문자 레이어입니다")
+                elif candidate["role"] == "UNIT_LABEL" and layer_evidence.repeated_control_detail(layer):
+                    candidate.update(status="HELD", holdCode="AI_NO_EVIDENCE",
+                                     reason="반복 제어 상세 그림의 실제 장비 여부를 확인해야 합니다")
+                elif (candidate["role"] == "UNKNOWN" and layer["name"] in confirmed
+                      and layer_evidence.plan_equipment_hint(layer)):
+                    candidate.update(role="UNIT_LABEL", status="UNSURE", evidenceSamples=[],
+                                     reason="신설 배관 평면도의 실내외기 형상 기록을 확인했습니다")
+                elif (candidate["role"] == "UNKNOWN" and layer["name"] in confirmed
+                      and layer_evidence.connected_fitting_hint(layer)):
+                    candidate.update(role="BRANCH_FITTING", status="UNSURE", evidenceSamples=[],
+                                     reason="분기관 종류와 냉매 계통 기록을 확인했습니다")
             recorded_role = None
             verified = False
             if layer_evidence.typed_unit_role(layer):
@@ -159,20 +197,19 @@ def suggest_layer_roles(job: dict, layers: list[dict], module, routing, budget=N
             if (seen[layer["name"]] == 1 and candidate["role"] != "DEMOLITION"
                     and "DEMOLITION" not in candidate.get("disagreedRoles", [])
                     and (candidate["status"] != "HELD" or verified and (
-                        candidate["holdCode"] == "AI_DISAGREE" and not evidence_hold(candidate["evidenceSamples"], layer) or
-                        candidate["holdCode"] == "AI_NO_EVIDENCE" and not layer["textSamples"]))
+                          candidate["holdCode"] == "AI_DISAGREE" and not evidence_hold(candidate["evidenceSamples"], sent_layer) or
+                          candidate["holdCode"] == "AI_NO_EVIDENCE" and not sent_layer["textSamples"]))
                     and recorded_role and (candidate["role"] != recorded_role or candidate["status"] != "SURE")):
                 reason = {"UNIT_LABEL": "도면의 장비 종류 기록으로 판정했습니다",
                           "UNKNOWN": "도면에 기록된 입상 구멍입니다",
                           "REFRIGERANT_PIPE": "도면의 냉매 배관 기록으로 판정했습니다"}[recorded_role]
-                samples = candidate["evidenceSamples"] if layer["textSamples"] else []
+                samples = candidate["evidenceSamples"] if sent_layer["textSamples"] else []
                 candidate.update(role=recorded_role, status="SURE", holdCode=None, evidenceSamples=samples, reason=reason)
                 candidate.pop("disagreedRoles", None)
             hold_gas_pipe(layer, candidate)
     # 후보가 나온 레이어만 근거 검사에 쓴 예시를 저장한다. 내부 집계는 저장하지 않는다.
     layers[:] = [row.get("_original", row) for row in layers]
-    samples = {name: row["textSamples"] for task in tasks for name, row in task.private["layers"].items()
-               if name in out and "_original" in row}
+    samples = {name: row["textSamples"] for name, row in sent_layers.items() if name in out}
     for i, row in enumerate(layers):
         if row["name"] in samples:
             layers[i] = {**row, "textSamples": samples[row["name"]]}
@@ -211,7 +248,7 @@ def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict) ->
     def build(skip_held: bool) -> dict:
         started = time.perf_counter()
         roles = {n: c["role"] for n, c in candidates.items() if not (skip_held and c["status"] == "HELD")}
-        found = cad_graph.build(doc, roles, inp)
+        found = cad_graph.build(doc, roles, inp, select_unconfirmed_plans=True)
         log.info("analysis %s 냉매 배관 미리 구성(보류 후보 %s) %.1f ms", job_id, "제외" if skip_held else "포함",
                  (time.perf_counter() - started) * 1000)
         return found
@@ -221,6 +258,9 @@ def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict) ->
         full = build(False) if any(c["status"] == "HELD" for c in candidates.values()) else strict
     except Exception:  # noqa: BLE001 - 후보 정리는 선택 기능이라 실패해도 분석은 계속한다
         log.warning("analysis %s 냉매 배관 미리 구성 실패, 후보 그대로 진행", job_id, exc_info=True)
+        return
+    if strict.get("planFrames") != full.get("planFrames"):
+        log.info("analysis %s 보류 후보에 따라 평면도 범위가 달라져 배관 역할 보류 검사를 건너뜀", job_id)
         return
     indoor = set(strict["indoorPipeLayers"])
     pipes = {n for n, c in candidates.items() if c["role"] == "REFRIGERANT_PIPE"}

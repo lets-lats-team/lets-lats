@@ -385,7 +385,7 @@ def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatc
     assert r["correct"] == {"mean": 2.5, "min": 2, "max": 3, "values": [3, 2]}
     assert r["meanLatencyMs"] == round(sum(x["latencyMs"] for x in r["runs"]) / 2) and all(
         x["meanLatencyMs"] == round(x["latencyMs"] / x["calls"]) for x in r["runs"])
-    assert r["subtotal"]["values"] == [2, 2] and (r["provider"], r["prompt"], r["effort"], r["attrib"]) == ("luna", "l1-v3", "medium", True)
+    assert r["subtotal"]["values"] == [2, 2] and (r["provider"], r["prompt"], r["effort"], r["attrib"]) == ("luna", "l1-v6", "medium", True)
     text = out.read_text(encoding="utf-8")
     assert json.loads(text)["correct"]["mean"] == 2.5 and "비밀실명" not in text
     # --effort는 설정을 바꿔 실제 어댑터 생성까지 간다. off는 설정의 effort를 지운다
@@ -395,7 +395,7 @@ def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatc
     for effort in ("low", "off"):
         r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--provider", "haiku", "--effort", effort,
                           "--max-tokens", "16000"])
-        assert (r["prompt"], r["runs"][0]["calls"], r["correct"]["values"]) == ("l1-v3", 1, [3])    # 형식 재요청 없이 v3 응답을 채점
+        assert (r["prompt"], r["runs"][0]["calls"], r["correct"]["values"]) == ("l1-v6", 1, [3])
     assert made == [("haiku", "low"), ("haiku", None)]
     # 12종 밖 역할 값은 남기지 않고, 모델이 빠뜨린 레이어는 틀림이지만 보류로 세지 않는다
     leak = {"task": "LAYER_ROLE", "layers": [{"name": "PIPE", "role": "비밀역할", "evidence": [], "sure": True, "reason": "시험 이유"}]}
@@ -416,7 +416,7 @@ def test_l1_eval_repeats_and_writes_report_without_evidence(tmp_path, monkeypatc
         {"name": "PIPE", "role": "REFRIGERANT_PIPE", "evidence": [], "sure": True, "reason": "이름과 선"},
         {"name": "PIPE_DIA", "role": "REFRIGERANT_PIPE", "evidence": [], "sure": False, "reason": "비밀이유"},
         {"name": "ROOM", "role": "ROOM_NAME", "evidence": ["없는 글자"], "sure": True, "reason": "비밀이유"}]}
-    r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--out", str(out)], provider=Spy([v3], name="gpt-6-luna"))
+    r = l1_eval.main([str(tmp_path / "d.dxf"), str(tmp_path / "a.json"), "--prompt", "l1-v3", "--out", str(out)], provider=Spy([v3], name="gpt-6-luna"))
     assert [x["sure"] for x in r["runs"][0]["rows"]] == [True, False, True] and r["prompt"] == "l1-v3"
     assert [x["aiStatus"] for x in r["runs"][0]["rows"]] == ["SURE", "UNSURE", "HELD"]
     assert r["runs"][0]["flagged"] == {"count": 2, "wrong": 2, "flaggedWrong": 2, "right": 1, "flaggedRight": 0}

@@ -102,6 +102,52 @@ def test_new_graph_and_background_share_transformed_frames():
         assert cad_graph.build(doc, ROLES, inp)["stats"]["pipes"] == 6
 
 
+def test_replacement_separates_pipe_plans_from_demolition_and_auxiliary():
+    doc = plans()
+    m = doc.modelspace()
+    doc.blocks.get("frame").query("TEXT").first.dxf.text = "도   면   명"
+    for t in m.query("TEXT"):
+        t.dxf.text = t.dxf.text.replace("냉난방배관 철거", "냉난방 철거")
+    m.add_blockref("frame", (100, 4100), dxfattribs={"xscale": 2, "yscale": 2})
+    m.add_text("1층 냉난방배관 부대공사 평면도").set_placement((500, 4200))
+    m.add_line((500, 4500), (600, 4500), dxfattribs={"layer": "P"})
+    result = cad_graph.build(doc, ROLES, {**NEW, "pipingMode": "REPLACE_AFTER_DEMO"})
+    assert result["stats"]["pipes"] == 3
+    preview = cad_graph.build(doc, ROLES, {}, select_unconfirmed_plans=True)
+    assert preview["stats"]["pipes"] == 3
+    frames, _, kinds = cad_sheets.classify_sheets(doc, None, 1.0)
+    assert len(frames) == 1 and set(kinds.values()) == {"newPlan", "demolitionPlan", "auxiliaryPlan"}
+
+
+@pytest.mark.parametrize("title", ["도면목록표", "1층 냉난방 부대공사 평면도", "냉난방 배관 계통도"])
+def test_conflicting_sheet_title_does_not_drop_other_plans(title):
+    doc = plans()
+    doc.modelspace().add_text(title, height=15).set_placement((1200, 200))
+    assert not cad_sheets.select_plans(doc, None, 1.0)
+    assert cad_graph.build(doc, ROLES, NEW)["stats"]["pipes"] == 6
+
+
+@pytest.mark.parametrize("variant", ["floor_alias", "third_title", "wrapped_title"])
+def test_index_with_actual_plan_titles_does_not_silently_exclude_floor(variant):
+    doc = plans()
+    m = doc.modelspace()
+    texts = list(m.query("TEXT"))
+    for y, index in ((100, 0), (2100, 3)):
+        m.add_text("도면목록표", height=12).set_placement((1200, y+250))
+        if variant == "floor_alias":
+            texts[index].dxf.text = "지상" + texts[index].dxf.text
+        elif variant == "wrapped_title":
+            texts[index+1].dxf.text = "1층 냉난방배관"
+            m.add_text("평면도" if index == 0 else "철거 평면도", height=10).set_placement((1800, y+180))
+        else:
+            m.add_text(texts[index].dxf.text, height=12).set_placement((1200, y+350))
+    for y, title in ((4100, "2층 냉난방배관 평면도"), (6100, "2층 냉난방배관 철거 평면도")):
+        m.add_blockref("frame", (100, y), dxfattribs={"xscale": 2, "yscale": 2})
+        m.add_text(title, height=30).set_placement((500, y+100))
+        m.add_text(title, height=10).set_placement((1800, y+200))
+    assert not cad_sheets.select_plans(doc, None, 1.0)
+
+
 def test_nested_pipe_and_remote_equipment_origin():
     doc = plans()
     m = doc.modelspace()

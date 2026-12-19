@@ -594,14 +594,14 @@ def test_ai_enabled_without_key_skips_l1(dxf, monkeypatch):
 
 def saved(role="UNIT_LABEL", evidence=("RNW0721C2S",), status="SURE", reason="시험 이유", hold=None):
     return {"DVM_PIPE": {"role": role, "evidenceSamples": list(evidence), "status": status, "reason": reason,
-                         "holdCode": hold, "model": "gpt-6-luna", "promptVersion": "l1-v3"}}
+                         "holdCode": hold, "model": "gpt-6-luna", "promptVersion": "l1-v6"}}
 
 
 def test_ai_enabled_saves_candidates_with_status(dxf, fake_model):
     fake_model.responses = [unit_label()]
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(dxf))
-    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v5", "effort": "medium"}}
+    assert db.ai_config == {"aiEnabled": True, "L1": {"model": "gpt-6-luna", "promptVersion": "l1-v6", "effort": "medium"}}
     assert db.candidates == saved()
     assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     assert "빈 레이어" not in fake_model.requests[0]["parts"][0].text      # 개체가 없는 레이어는 보내지 않는다
@@ -631,7 +631,7 @@ def test_equipment_evidence_is_saved_only_on_first_analysis(dxf, fake_model, fai
     assert set(stored) == {"name", "entityCounts", "textSamples"}
     for key in ("_original", "equipmentHints", "cadEvidence", "실내기_원본", "EHP-20HP"):
         assert key not in str((db.calls, db.candidates))
-    assert db.candidates["DVM_PIPE"]["promptVersion"] == "l1-v4"
+    assert db.candidates["DVM_PIPE"]["promptVersion"] == "l1-v6"
     assert db.candidates["DVM_PIPE"]["status"] == "SURE"
     db = FakeDb(analysis={**AI_JOB, "input_json": {"layerRoles": {}}})
     jobs.run_once(db, FakeStorage(dxf))
@@ -796,7 +796,7 @@ def test_held_indoor_layer_candidate_does_not_decide_which_pipe_layers_are_reach
 
 def test_layer_reached_only_without_the_held_candidate_is_not_held(monkeypatch):
     # 보류 후보를 넣었을 때만 닿지 않게 된 배관은 보류 대상이 아니다
-    monkeypatch.setattr(jobs.cad_graph, "build", lambda doc, roles, inp: {"indoorPipeLayers": [] if "ID" in roles else ["pipe_a"]})
+    monkeypatch.setattr(jobs.cad_graph, "build", lambda doc, roles, inp, **kwargs: {"indoorPipeLayers": [] if "ID" in roles else ["pipe_a"]})
     candidates = {"PIPE_A": {"role": "REFRIGERANT_PIPE", "status": "SURE"}, "PIPE_B": {"role": "REFRIGERANT_PIPE", "status": "SURE"},
                   "ID": {"role": "UNIT_LABEL", "status": "HELD"}}
     jobs.drop_unreached_pipe_layers("t", None, candidates, {})
@@ -808,6 +808,17 @@ def test_no_change_when_no_refrigerant_layer_reaches_indoor_unit(tmp_path, fake_
     db = FakeDb(analysis=AI_JOB)
     jobs.run_once(db, FakeStorage(reach_dxf(tmp_path)))
     assert (db.candidates["PIPE_B"]["role"], db.candidates["PIPE_B"]["reason"]) == ("REFRIGERANT_PIPE", "시험")
+
+
+def test_pipe_preview_does_not_compare_different_plan_ranges(monkeypatch):
+    def build(doc, roles, inp, **kwargs):
+        return {"indoorPipeLayers": ["pipe_a"], "planFrames": () if "ID" in roles else ((0, 0, 1, 1),)}
+    monkeypatch.setattr(jobs.cad_graph, "build", build)
+    candidates = {"PIPE_A": {"role": "REFRIGERANT_PIPE", "status": "SURE"},
+                  "PIPE_B": {"role": "REFRIGERANT_PIPE", "status": "SURE"},
+                  "ID": {"role": "UNIT_LABEL", "status": "HELD"}}
+    jobs.drop_unreached_pipe_layers("t", None, candidates, {})
+    assert candidates["PIPE_B"]["status"] == "SURE"
 
 
 def test_held_refrigerant_candidate_is_left_for_the_user(tmp_path, fake_model):

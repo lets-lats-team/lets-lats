@@ -5,7 +5,7 @@ import ezdxf
 
 from worker.cad import layer_summary
 from worker import jobs
-from worker.layer_evidence import (enrich_layers, recorded_dvm_pipe_role, recorded_riser_hole_role, typed_unit_role,
+from worker.layer_evidence import (connected_fitting_hint, enrich_layers, recorded_dvm_pipe_role, recorded_riser_hole_role, typed_unit_role,
                                    verified_refrigerant_role, verified_unit_role)
 from worker.roles.contract import AIResult, Candidate, DocumentRef, Evidence, RoleLimits
 from worker.roles.l1_layer.checks import role_hold
@@ -323,3 +323,221 @@ def test_branch_evidence_distinguishes_riser_holes_and_nonplan_annotations(monke
     space.add_blockref(block.name, (20, 0), dxfattribs={"layer": "hole"})
     layers = {row["name"]: row for row in enrich_layers(doc, layer_summary(doc))}
     assert not recorded_riser_hole_role(layers["hole"])
+
+
+def test_representative_titles_and_repeated_detail_context_use_general_cad_prompt(monkeypatch):
+    doc = ezdxf.new(units=4)
+    frame = doc.blocks.new("frame")
+    frame.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700)], close=True)
+    frame.add_text("도 면 명")
+    symbol = doc.blocks.new("equipment")
+    symbol.add_circle((0, 0), 10)
+    doc.blocks.new("실내기").add_circle((0, 0), 10)
+    doc.blocks.new("실외기").add_circle((0, 0), 10)
+    space = doc.modelspace()
+    for removal in (True, False):
+        for index in range(1, 13):
+            y = 2000 * (index + (0 if removal else 13))
+            title = f"{index}층 냉난방 {'철거' if removal else '배관'} 평면도"
+            space.add_blockref("frame", (0, y), dxfattribs={"layer": "0"})
+            space.add_text(title, height=30, dxfattribs={"layer": "mixed"}).set_placement((100, y + 50))
+            space.add_text(title, height=10, dxfattribs={"layer": "0"}).set_placement((900, y + 100))
+            space.add_blockref("실내기", (700, y+450), dxfattribs={"layer": "actual"})
+            space.add_blockref("실외기", (800, y+450), dxfattribs={"layer": "actual"})
+            space.add_blockref(symbol.name, (900, y+450), dxfattribs={"layer": "actual"})
+            if not removal:
+                space.add_blockref(symbol.name, (300, y + 300), dxfattribs={"layer": "detail"})
+                space.add_text("유선 리모컨").set_placement((320, y + 300))
+                space.add_text("전선관 매립").set_placement((330, y + 300))
+                space.add_line((500, y + 300), (600, y + 300), dxfattribs={"layer": "pipe"})
+                space.add_lwpolyline([(500, y+350, 0.25), (600, y+350, 0)], format="xyb", dxfattribs={"layer": "curved"})
+                for i in range(3):
+                    space.add_text(f"IAC-{i}", dxfattribs={"layer": "mixed"}).set_placement((500 + 100*i, y+400))
+    rows = enrich_layers(doc, layer_summary(doc))
+    by_name = {r["name"]: r for r in rows}
+    assert all("철거" in text for text in by_name["0"]["textSamples"])
+    assert by_name["0"]["cadEvidence"]["references"]["sheetBorders"] == 24
+    assert by_name["0"]["cadEvidence"]["titleKinds"] == {"demolitionPlan": 12, "newPlan": 12, "otherText": 24}
+    assert by_name["detail"]["cadEvidence"]["repeatContexts"] == {"samePlacement": 12, "controlText": 12, "controlClues": 2, "multipleControlTexts": 12}
+    assert by_name["pipe"]["cadEvidence"]["sheetPaths"] == {"newPlan": 12}
+    assert by_name["curved"]["cadEvidence"]["sheetPaths"] == {"newPlan": 12}
+    assert by_name["actual"]["cadEvidence"]["sheetUnits"] == {"indoor": 12, "outdoor": 12}
+    ref = DocumentRef(id=uuid4(), role="DRAWING", file_name="a.dxf", extension="dxf")
+    module, tasks = L1LayerModule().for_layers(WorkerContext(uuid4(), rows, RoleLimits()), ref)
+    assert module.prompt_version == "l1-v6"
+    actual = next(task.private["layers"]["0"] for task in tasks if "0" in task.private["layers"])
+    assert any("철거" in text for text in actual["textSamples"])
+    assert any("배관" in text for text in actual["textSamples"])
+    assert len(actual["textSamples"]) <= 10
+
+    job = {"id": uuid4(), "document_id": ref.id, "file_name": ref.file_name}
+    evidence = Evidence(kind="CAD", document_id=ref.id, location={"handle": None, "layer": "*"})
+    results = [AIResult(role="L1", target_key="layers#1", pair_key=name, status="PENDING", hold_code=None,
+                        candidates={"gpt-6-luna": Candidate(value={"name": name, "role": role},
+                            raw={"evidence": samples, "sure": False, "reason": "역할 후보"}, evidence=[evidence])},
+                        agreed=None, source=evidence, calls=[])
+               for name, role, samples in (("mixed", "TITLE_BLOCK", ["1층 냉난방 철거 평면도"]),
+                                           ("detail", "UNIT_LABEL", []), ("actual", "UNKNOWN", []))]
+    monkeypatch.setattr(jobs, "run_role", lambda *args, **kwargs: results)
+    candidates = jobs.suggest_layer_roles(job, rows, L1LayerModule(), Routing())
+    assert candidates["mixed"]["role"] == "ANNOTATION" and candidates["mixed"]["status"] == "UNSURE"
+    assert candidates["detail"]["status"] == "HELD"
+    assert candidates["actual"]["role"] == "UNIT_LABEL" and candidates["actual"]["status"] == "UNSURE"
+
+    from worker.layer_evidence import plan_equipment_hint
+    assert not plan_equipment_hint({**by_name["actual"], "name": "기존장비"})
+    assert not plan_equipment_hint({**by_name["actual"], "name": "장비범례"})
+    assert not plan_equipment_hint({**by_name["actual"], "textSamples": ["기존 장비"]})
+
+
+def test_same_control_label_at_several_repeated_positions_is_one_clue():
+    from worker import sheet_evidence
+    doc = ezdxf.new(units=4)
+    symbol = doc.blocks.new("symbol")
+    symbol.add_circle((0, 0), 100)
+    regions = {(0, 0, 20000, 20000): "newPlan", (0, 30000, 20000, 50000): "newPlan"}
+    for _, y, _, _ in regions:
+        for x in (2000, 16000):
+            doc.modelspace().add_blockref(symbol.name, (x, y+2000), dxfattribs={"layer": "detail"})
+            doc.modelspace().add_text("유선 리모컨").set_placement((x+200, y+2000))
+        doc.modelspace().add_text("전선관 매립").set_placement((10000, y+17000))
+    hints = sheet_evidence.summarize(doc, ({}, list(regions), regions), 1.0)
+    assert hints["detail"]["repeatContexts"] == {"samePlacement": 4, "controlText": 4, "controlClues": 1}
+
+
+def test_connected_fitting_hint_requires_reciprocal_pipe_records(monkeypatch):
+    doc = ezdxf.new()
+    for app in ("LATS_VERLOC", "LATS_MODELDATA", "LATS_NODELINK", "LATS_PIPEINDEX", "LATS_PORTLINK", "LATS_RISERHOLE"):
+        doc.appids.add(app)
+    doc.blocks.new("symbol").add_circle((0, 0), 1)
+    space = doc.modelspace()
+    fittings = []
+    for i, kind in enumerate((5, 5, 6)):
+        fitting = space.add_blockref("symbol", (i * 10, 0), dxfattribs={"layer": "joints"})
+        fitting.set_xdata("LATS_MODELDATA", [(1000, "AB1234")])
+        fitting.set_xdata("LATS_VERLOC", [(1002, "{"), (1070, 4), (1070, kind), (1040, 3.2),
+                                           (1040, -0.3), (1040, 0.0), (1002, "}")])
+        fittings.append(fitting)
+    for i, fitting in enumerate(fittings):
+        pipes = []
+        for other in fittings:
+            if other is fitting:
+                continue
+            pipe = space.add_line(fitting.dxf.insert, other.dxf.insert, dxfattribs={"layer": "pipe"})
+            pipe.set_xdata("LATS_NODELINK", [(1005, fitting.dxf.handle), (1005, other.dxf.handle)])
+            pipe.set_xdata("LATS_PIPEINDEX", [(1000, "6.35"), (1000, "12.7")])
+            pipes.append((1005, pipe.dxf.handle))
+        fitting.set_xdata("LATS_PORTLINK", pipes)
+    rows = enrich_layers(doc, layer_summary(doc))
+    actual = next(row for row in rows if row["name"] == "joints")
+    assert connected_fitting_hint(actual)
+    assert not connected_fitting_hint({**actual, "name": "기존 분기관"})
+    job = {"id": uuid4(), "document_id": uuid4(), "file_name": "a.dxf"}
+    evidence = Evidence(kind="CAD", document_id=job["document_id"], location={"handle": None, "layer": "*"})
+    result = AIResult(role="L1", target_key="layers#1", pair_key="joints", status="PENDING", hold_code=None,
+                      candidates={"gpt-6-luna": Candidate(value={"name": "joints", "role": "UNKNOWN"},
+                          raw={"evidence": [], "sure": False}, evidence=[evidence])}, agreed=None, source=evidence, calls=[])
+    monkeypatch.setattr(jobs, "run_role", lambda *args, **kwargs: [result])
+    candidate = jobs.suggest_layer_roles(job, rows, L1LayerModule(), Routing())["joints"]
+    assert (candidate["role"], candidate["status"]) == ("BRANCH_FITTING", "UNSURE")
+    routing = Routing()
+    monkeypatch.setattr(routing, "verifier_provider", lambda role: object())
+    result.hold_code = "AI_DISAGREE"
+    result.agreed = False
+    result.status = "HELD"
+    candidate = jobs.suggest_layer_roles(job, enrich_layers(doc, layer_summary(doc)), L1LayerModule(), routing)["joints"]
+    assert candidate["role"] == "UNKNOWN"
+    fittings[0].set_xdata("LATS_RISERHOLE", [(1070, 1)])
+    actual = next(row for row in enrich_layers(doc, layer_summary(doc)) if row["name"] == "joints")
+    assert not connected_fitting_hint(actual)
+
+
+def test_pipe_evidence_retry_keeps_role_and_requires_valid_source(monkeypatch):
+    doc = ezdxf.new()
+    doc.modelspace().add_line((0, 0), (50, 0), dxfattribs={"layer": "pipe"})
+    doc.modelspace().add_text("Ø9.52", dxfattribs={"layer": "pipe"})
+    rows = enrich_layers(doc, layer_summary(doc))
+    rows.append({"name": "note", "entityCounts": {"TEXT": 1}, "textSamples": ["문자\u2028구분"]})
+    job = {"id": uuid4(), "document_id": uuid4(), "file_name": "a.dxf"}
+    calls = []
+    retry_role = "REFRIGERANT_PIPE"
+
+    def fake_run(module, ctx, doc, provider, budget, verifier, *, tasks):
+        calls.append(tasks)
+        task = tasks[0]
+        raw = {"name": "pipe", "role": "REFRIGERANT_PIPE" if len(calls) == 1 else retry_role,
+               "evidence": ["Ø99"] if len(calls) == 1 else ["Ø9.52"], "sure": True}
+        candidate, = module.postprocess(task, {"layers": [raw]})
+        return [AIResult(role="L1", target_key=task.target_key, pair_key="pipe",
+                         status="HELD" if candidate.hold_code else "PENDING", hold_code=candidate.hold_code,
+                         candidates={"gpt-6-luna": candidate}, agreed=None, source=task.source, calls=[])]
+
+    monkeypatch.setattr(jobs, "run_role", fake_run)
+    result = jobs.suggest_layer_roles(job, list(rows), L1LayerModule(), Routing())["pipe"]
+    assert result["status"] == "SURE" and result["evidenceSamples"] == ["Ø9.52"]
+    assert len(calls) == 2
+    assert calls[1][0].private["layers"]["pipe"]["textSamples"] == ["Ø9.52"]
+    calls.clear()
+    retry_role = "DRAIN_PIPE"
+    result = jobs.suggest_layer_roles(job, list(rows), L1LayerModule(), Routing())["pipe"]
+    assert result["status"] == "HELD" and result["role"] == "REFRIGERANT_PIPE"
+
+
+def test_dvm_fitting_hint_requires_same_definition_and_pipe_system():
+    doc = ezdxf.new()
+    doc.appids.add("DVM")
+    doc.appids.add("LATS_RISERHOLE")
+    doc.blocks.new("fitting").add_circle((0, 0), 1)
+    doc.blocks.new("other").add_circle((0, 0), 3)
+    floor = doc.blocks.new("floor")
+    doc.modelspace().add_blockref(floor.name, (0, 0))
+    first = floor.add_blockref("fitting", (0, 0), dxfattribs={"layer": "joint"})
+    first.set_xdata("DVM", [(1000, "OBJECT_TYPE"), (1000, "JOINT"), (1000, "SCHK_SYSTEM_ID"), (1070, 2)])
+    second = floor.add_blockref("fitting", (5, 0), dxfattribs={"layer": "joint"})
+    second.set_xdata("DVM", [(1000, "SCHK_SYSTEM_ID"), (1070, 2)])
+    third = floor.add_blockref("fitting", (10, 0), dxfattribs={"layer": "joint"})
+    pipe = floor.add_line((0, 0), (5, 0), dxfattribs={"layer": "pipe"})
+    pipe.set_xdata("DVM", [(1000, "SCHK_PIPE_ID"), (1000, "AB"), (1000, "SCHK_SYSTEM_ID"), (1070, 2)])
+    def hint():
+        return connected_fitting_hint(next(r for r in enrich_layers(doc, layer_summary(doc)) if r["name"] == "joint"))
+    assert hint()
+    second.set_xdata("DVM", [(1000, "SCHK_SYSTEM_ID"), (1070, 3)])
+    assert not hint()
+    second.set_xdata("DVM", [(1000, "SCHK_SYSTEM_ID"), (1070, 2)])
+    third.set_xdata("LATS_RISERHOLE", [(1070, 1)])
+    assert not hint()
+    third.discard_xdata("LATS_RISERHOLE")
+    other = floor.add_blockref("other", (15, 0), dxfattribs={"layer": "joint"})
+    assert not hint()
+    other.set_xdata("DVM", [(1000, "OBJECT_TYPE"), (1000, "JOINT"), (1000, "SCHK_SYSTEM_ID"), (1070, 2)])
+    assert not hint()
+
+
+def test_equipment_table_headers_represented_and_legend_candidate_held(monkeypatch):
+    doc = ezdxf.new()
+    space = doc.modelspace()
+    for i in range(12):
+        space.add_text(str(i), dxfattribs={"layer": "schedule"})
+    headers = ["장비번호", "(모델명)", "수량", "냉방 능력(kW)"]
+    for header in headers:
+        space.add_text(header, dxfattribs={"layer": "schedule"})
+    space.add_line((0, 0), (20, 0), dxfattribs={"layer": "schedule"})
+    space.add_text("A Ø9.52 / Ø15.88", dxfattribs={"layer": "legend"})
+    rows = enrich_layers(doc, layer_summary(doc))
+    job = {"id": uuid4(), "document_id": uuid4(), "file_name": "a.dxf"}
+    def fake_run(module, ctx, doc, primary, budget, verifier, *, tasks):
+        task = tasks[0]
+        sent = task.private["layers"]["schedule"]
+        assert set(headers) <= set(sent["textSamples"])
+        results = []
+        for name, quote in (("schedule", "수량"), ("legend", "A Ø9.52 / Ø15.88")):
+            candidate, = module.postprocess(task, {"layers": [
+                {"name": name, "role": "LEGEND_TABLE", "evidence": [quote], "sure": True}]})
+            assert candidate.hold_code is None
+            results.append(AIResult(role="L1", target_key=task.target_key, pair_key=name, status="PENDING",
+                hold_code=None, candidates={"gpt-6-luna": candidate}, agreed=None, source=task.source, calls=[]))
+        return results
+    monkeypatch.setattr(jobs, "run_role", fake_run)
+    result = jobs.suggest_layer_roles(job, rows, L1LayerModule(), Routing())
+    assert result["schedule"]["holdCode"] == "CAD_MIXED_LAYER"
+    assert result["legend"]["status"] == "SURE"

@@ -145,8 +145,8 @@ def main(argv=None, provider=None) -> dict:
         ap.error("Haiku 생각을 켤 때는 생각 토큰이 들어갈 --max-tokens(예: 16000)를 준다. 생각을 끄려면 --effort off")
     module = L1LayerModule(args.prompt)
     doc = read_dxf(args.drawing)
-    layers = layer_summary(doc, attribs=not args.no_attrib, equipment=args.prompt in ("l1-v4", "l1-v5"))
-    if args.prompt == "l1-v5":
+    layers = layer_summary(doc, attribs=not args.no_attrib, equipment=args.prompt in ("l1-v4", "l1-v5", "l1-v6"))
+    if args.prompt in ("l1-v5", "l1-v6"):
         layers = enrich_layers(doc, layers)
     runs = []
     for i in range(1, args.runs + 1):
