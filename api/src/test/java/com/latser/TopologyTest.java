@@ -69,11 +69,16 @@ class TopologyTest {
         insertGraph(analysisId, "ODU-1", """
                 {"mmPerUnit": 1000.0,
                  "root": {"type": "INDOOR", "targetKey": "idu-1", "segmentKey": "seg-1"},
+                 "automaticLinks": [{"id":"AUTO-1234567890abcdef","from":[1000,2000],"to":[4000,2000],"floors":-2,
+                   "reason":"이름표 1번", "handles":["A","B"]}],
+                 "systemNames": ["1"],
                  "pipes": [{"points": [[1.0, 2.0], [4.0, 2.0]]}],
                  "terminals": [{"x": 1.0, "y": 2.0, "kind": "OUTDOOR"}, {"x": 4.0, "y": 2.0, "kind": "INDOOR"}],
                  "candidates": [{"x": 1.00001, "y": 2.0, "kind": "OUTDOOR"}, {"x": 4.0, "y": 2.0, "kind": "INDOOR"}]}""");
         insertGraph(analysisId, "PIPE-1", """
                 {"mmPerUnit": 1000.0, "holdReason": "NO_OUTDOOR",
+                 "excludedAutomaticLinks": [{"id":"AUTO-abcdef1234567890","from":[6000,1000],"to":[4000,2000],
+                   "floors":1,"reason":"이름표 2번", "handles":["C","D"]}],
                  "pipes": [{"points": [[6.0, 1.0], [8.0, 1.0]]}],
                  "terminals": [{"x": 6.0, "y": 1.0, "kind": "OPEN"}],
                  "suggestions": [{"from":[6000,1000],"to":[6360,1000],"candidate":"GAP-1234567890abcdef","floors":0}],
@@ -91,10 +96,16 @@ class TopologyTest {
                 .andExpect(jsonPath("$.fragments[0].systemKey").value("ODU-1"))
                 .andExpect(jsonPath("$.fragments[0].holdReason").value(nullValue()))
                 .andExpect(jsonPath("$.fragments[0].indoorUnitCount").value(1))
+                .andExpect(jsonPath("$.fragments[0].automaticLinks[0].id").value("AUTO-1234567890abcdef"))
+                .andExpect(jsonPath("$.fragments[0].automaticLinks[0].floors").value(-2))
+                .andExpect(jsonPath("$.fragments[0].automaticLinks[0].from[0]").value(1000.0))
+                .andExpect(jsonPath("$.fragments[0].systemNames[0]").value("1"))
                 .andExpect(jsonPath("$.fragments[0].units[0].x").value(1000.01))
                 .andExpect(jsonPath("$.fragments[1].systemKey").value("PIPE-1"))
                 .andExpect(jsonPath("$.fragments[1].holdReason").value("NO_OUTDOOR"))
                 .andExpect(jsonPath("$.fragments[1].indoorUnitCount").value(0))
+                .andExpect(jsonPath("$.fragments[1].excludedAutomaticLinks[0].id").value("AUTO-abcdef1234567890"))
+                .andExpect(jsonPath("$.fragments[1].excludedAutomaticLinks[0].reason").value("이름표 2번"))
                 .andExpect(jsonPath("$.fragments[1].terminals[0].kind").value("OPEN"))
                 .andExpect(jsonPath("$.fragments[0].suggestions", hasSize(0)))
                 .andExpect(jsonPath("$.fragments[1].suggestions[0].to[0]").value(6360.0))
@@ -174,7 +185,8 @@ class TopologyTest {
         String req = """
                 {"drawingId": "%s",
                  "layerRoles": {"PIPE": "REFRIGERANT_PIPE"},
-                 "topologyHints": {"links": [{"from": [1000.0, 2000.0], "to": [3500.0, 2000.0], "floors": 2}]},
+                 "topologyHints": {"links": [{"from": [1000.0, 2000.0], "to": [3500.0, 2000.0], "floors": 2}],
+                   "excludedAutoLinks":["AUTO-1234567890abcdef"]},
                  "requestId": "%s"}""".formatted(drawingId, UUID.randomUUID());
         String created = mvc.perform(post("/api/projects/{id}/analyses", projectId)
                         .contentType(MediaType.APPLICATION_JSON).content(req))
@@ -186,6 +198,7 @@ class TopologyTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.input.topologyHints.links", hasSize(1)))
                 .andExpect(jsonPath("$.input.topologyHints.links[0].floors").value(2))
+                .andExpect(jsonPath("$.input.topologyHints.excludedAutoLinks[0]").value("AUTO-1234567890abcdef"))
                 .andExpect(jsonPath("$.input.topologyHints.units", hasSize(0)));
 
         // 기존 DB 행(input_json에 topologyHints 키 없음)도 A04가 null로 정상 반환한다

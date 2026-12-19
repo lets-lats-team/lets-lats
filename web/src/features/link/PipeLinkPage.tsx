@@ -15,7 +15,7 @@ import { useUi } from '../../store/uiStore';
 import { TopologyViewer, type PickRef } from './TopologyViewer';
 import { confirmedCount } from '../../lib/names';
 
-const EMPTY: TopologyHints = { links: [], units: [] };
+const EMPTY: TopologyHints = { links: [], units: [], excludedAutoLinks: [] };
 
 /**
  * 배관 잇기: 자동으로 못 이은 배관 묶음의 열린 끝을 담당자가 실외기나 다른 열린 끝과 잇는다.
@@ -48,7 +48,7 @@ export function PipeLinkPage() {
   // 이전에 적용한 지정(A04 input.topologyHints)부터 시작한다. 분석은 매번 처음부터 하므로 전부 다시 보낸다
   const applied = a?.input.topologyHints ?? null;
   useEffect(() => {
-    setHints({ links: [...(applied?.links ?? [])], units: [...(applied?.units ?? [])] });
+    setHints({ links: [...(applied?.links ?? [])], units: [...(applied?.units ?? [])], excludedAutoLinks: [...(applied?.excludedAutoLinks ?? [])] });
     setPick(null);
     setUnitPicks([]);
     setZeroOpen(false);
@@ -125,8 +125,9 @@ export function PipeLinkPage() {
   ];
   const done = list.filter(({ fr }) => fr.holdReason === null);
   const sum = linkSummary(t);
-  const changed = JSON.stringify(hints) !== JSON.stringify({ links: applied?.links ?? [], units: applied?.units ?? [] });
-  const total = hints.links.length + hints.units.length;
+  const excluded = hints.excludedAutoLinks ?? [];
+  const changed = JSON.stringify(hints) !== JSON.stringify({ links: applied?.links ?? [], units: applied?.units ?? [], excludedAutoLinks: applied?.excludedAutoLinks ?? [] });
+  const total = hints.links.length + hints.units.length + excluded.length;
 
   const nameOf = (p: Point, kind: 'end' | 'outdoor') => {
     const k = ptKey(...p);
@@ -254,7 +255,7 @@ export function PipeLinkPage() {
         <button className="btn b-pri sm" disabled={!changed} onClick={() => setConfirm(true)}>적용 · 새 분석 ({total})</button>
       </div>
 
-      {applied && (applied.links.length > 0 || applied.units.length > 0) && (
+      {applied && (applied.links.length > 0 || applied.units.length > 0 || !!applied.excludedAutoLinks?.length) && (
         <Info kind={sum.unlinked ? 'warn' : 'ok'}>
           <b>완성된 계통 {sum.systems}개, 아직 못 이은 배관 {sum.unlinked}묶음</b>
           {sum.unmatched > 0 && <> · 지정 {sum.unmatched}개는 맞는 배관을 찾지 못했습니다. 아래 목록에서 지우고 다시 지정해 주세요.</>}
@@ -359,6 +360,30 @@ export function PipeLinkPage() {
         </div>
 
         <aside className="lk-hints card" aria-label="지정한 목록">
+          {list.some(({ fr }) => fr.automaticLinks?.length) && <b className="lk-h">자동 연결 근거</b>}
+          {list.flatMap(({ fr }) => (fr.automaticLinks ?? []).map((link) => (
+            <div key={link.id}>
+              <button type="button" className="lk-item" onClick={() => showLinks([link])}>
+                <b>{fr.systemNames?.join(', ') || fr.systemKey}</b>
+                <span className="lk-why">{link.reason}</span>
+              </button>
+              <button type="button" className="btn b-sec sm" disabled={!excluded.includes(link.id) && excluded.length >= 500}
+                onClick={() => setHints({ ...hints, excludedAutoLinks: excluded.includes(link.id) ? excluded.filter((id) => id !== link.id) : [...excluded, link.id] })}>
+                {excluded.includes(link.id) ? '해제 취소' : '자동 연결 해제'}
+              </button>
+            </div>
+          )))}
+          {excluded.filter((id) => !frags.some((fr) => fr.automaticLinks?.some((link) => link.id === id))).map((id) => {
+            const fragment = frags.find((fr) => fr.excludedAutomaticLinks?.some((link) => link.id === id));
+            const link = fragment?.excludedAutomaticLinks?.find((item) => item.id === id);
+            return <div key={id}>
+              {link && fragment ? <button type="button" className="lk-item" onClick={() => showLinks([link])}>
+                <b>{fragment.systemNames?.join(', ') || fragment.systemKey}</b>
+                <span className="lk-why">{link.reason}</span>
+              </button> : <span className="lk-why">해제한 연결 {id.slice(-6)}</span>}
+              <button type="button" className="btn b-sec sm" onClick={() => setHints({ ...hints, excludedAutoLinks: excluded.filter((key) => key !== id) })}>해제한 자동 연결 다시 허용</button>
+            </div>;
+          })}
           <b className="lk-h">지정 <span className="num">{total}</span>개 {changed && <span className="mut12">적용 전</span>}</b>
           {total === 0 && <p className="mut12">아직 지정한 것이 없습니다.</p>}
           <ul>
@@ -385,7 +410,7 @@ export function PipeLinkPage() {
 
       <Modal open={confirm} onClose={() => !busy && setConfirm(false)} label="배관 잇기 적용">
         <h2>배관 잇기를 적용할까요?</h2>
-        <p><b>이은 곳 {hints.links.length}개, 실외기 · 장비 지정 {hints.units.length}개</b>를 모두 보내 새 분석을 시작합니다.</p>
+        <p><b>이은 곳 {hints.links.length}개, 실외기 및 장비 지정 {hints.units.length}개, 자동 연결 해제 {excluded.length}개</b>를 모두 보내 새 분석을 시작합니다.</p>
         <p className="mut13">DWG 변환부터 다시 하므로 시간이 걸립니다. 이전 분석은 그대로 남고, 레이어 역할이 확정된 분석이라 AI는 다시 부르지 않습니다.</p>
         {confirmedCount(a) > 0 && <p className="info warn" role="note">지금까지 확정한 값은 새 분석으로 이어지지 않습니다. 다시 확정해야 합니다.</p>}
         <div className="mact">
@@ -405,6 +430,7 @@ function FragmentItem({ fr, on, used, onClick }: { fr: TopologyFragment; on: boo
       <button type="button" className={`lk-item ${on ? 'on' : ''}`} onClick={onClick} aria-label={`${fr.systemKey} 묶음 보기`}>
         <span className="lk-name"><b>{fr.systemKey}</b><span className="mut12">실내기 {fr.indoorUnitCount}대</span></span>
         <span className="lk-why">{holdLabel(fr.holdReason)}{ends.length > 0 && <> · 열린 끝 {ends.length}{linked ? ` (이음 ${linked})` : ''}</>}</span>
+        {fr.connectionReasons?.map((reason) => <span className="lk-why" key={reason}>{reason}</span>)}
       </button>
     </li>
   );

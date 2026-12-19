@@ -1,0 +1,119 @@
+"""계통 이름표의 실패 원인별로 작은 DXF에서 실제 자동 연결을 확인한다."""
+
+from unittest.mock import patch
+
+import ezdxf
+import pytest
+from ezdxf.enums import TextEntityAlignment
+
+from worker import cad_graph
+from worker.cad_text import ScheduleRow
+
+
+@pytest.mark.parametrize("case", [
+    "quantity", "adjacent", "control", "center", "reused", "wrong", "missing", "ehp",
+])
+def test_automatic_link_drawings(case):
+    doc = ezdxf.new(units=4)
+    space = doc.modelspace()
+    roles = {"U": "UNIT_LABEL", "P": "REFRIGERANT_PIPE", "TEXT": "ANNOTATION", "B": "BRANCH_FITTING"}
+    for symbol in ("ODU", "IDU"):
+        block = doc.blocks.new(symbol)
+        block.add_lwpolyline([(-200, -200), (200, -200), (200, 200), (-200, 200)], close=True)
+    doc.blocks.new("branch").add_point((0, 0))
+    frames, borders = {}, []
+
+    def text(value, x, y, layer="TEXT"):
+        entity = space.add_text(value, height=100, dxfattribs={"layer": layer})
+        if case == "center":
+            entity.set_placement((x, y), align=TextEntityAlignment.MIDDLE_CENTER)
+            entity.dxf.insert = (100000, 100000)
+        else:
+            entity.set_placement((x, y))
+
+    def stack(identifier, kind, capacity, x, y, quantity=1):
+        for value, offset in ((identifier, 170), (kind, 0), (capacity, -210)):
+            text(value, x, y + offset)
+        if quantity > 1:
+            text(f"X{quantity}", x + 350, y - 110)
+
+    def ehp(number, power, x, y):
+        text("EHP", x, y)
+        text(f"{power}HP", x, y + 170)
+        text(str(number), x, y + 430)
+        space.add_circle((x, y + 430), 100, dxfattribs={"layer": "TEXT"})
+        text("2", x + 300, y + 430, "B")
+        space.add_circle((x + 300, y + 430), 100, dxfattribs={"layer": "B"})
+
+    def unit(kind, x, y):
+        space.add_blockref(kind, (x, y), dxfattribs={"layer": "U"})
+
+    def pipe(start, end):
+        space.add_line(start, end, dxfattribs={"layer": "P"})
+
+    for dy in (0, 6000) if case == "reused" else (0,):
+        plan = (0, dy, 5000, dy + 5000)
+        roof = (6000, dy, 11000, dy + 5000)
+        diagram = (12000, dy, 22000 if case == "control" else 17000, dy + 5000)
+        frames.update({plan: "1층", roof: "옥상"})
+        borders.extend((plan, roof, diagram))
+        quantity = 3 if case == "wrong" else 2 if case in ("quantity", "missing") else 1
+        unit("ODU", 8000, 2500 + dy)
+        pipe((8200, 2500 + dy), (9500, 2500 + dy))
+        unit("IDU", 1200, 2500 + dy)
+        if quantity == 1:
+            pipe((1400, 2500 + dy), (4000, 2500 + dy))
+        else:
+            unit("IDU", 2800, 3900 + dy)
+            space.add_blockref("branch", (2800, 2500 + dy), dxfattribs={"layer": "B"})
+            pipe((1400, 2500 + dy), (2800, 2500 + dy))
+            pipe((2800, 3700 + dy), (2800, 2500 + dy))
+            if quantity == 2:
+                pipe((2800, 2500 + dy), (4000, 2500 + dy))
+            else:
+                unit("IDU", 3500, 3900 + dy)
+                space.add_blockref("branch", (3500, 2500 + dy), dxfattribs={"layer": "B"})
+                pipe((2800, 2500 + dy), (3500, 2500 + dy))
+                pipe((3500, 3700 + dy), (3500, 2500 + dy))
+                pipe((3500, 2500 + dy), (4000, 2500 + dy))
+
+        if case == "ehp":
+            ehp(1, 6, 1200, 1300 + dy)
+            ehp(1, 12, 8000, 1300 + dy)
+            ehp(1, 6, 14000, 1300 + dy)
+            ehp(1, 12, 15500, 1300 + dy)
+        else:
+            if case == "wrong":
+                for x, number in ((1200, "1F-1"), (2800, "1F-1"), (3500, "1F-2")):
+                    stack(number, "IAC", "6", x, 1300 + dy)
+            else:
+                stack("1F-1", "IAC", "6", 1200, 1300 + dy, quantity if case == "quantity" else 1)
+            capacity = "18" if quantity == 3 else "12"
+            stack("1F-1", "OAC", capacity, 8000, 1300 + dy)
+            stack("1F-1", "IAC", "6", 14000, 1300 + dy, quantity)
+            stack("1F-1", "OAC", capacity, 15500, 1300 + dy)
+            if case == "wrong":
+                text("100%", 15500, 2000 + dy)
+        text("배관계통도" if case == "control" else "냉난방 배관 계통도", 13000, 200 + dy)
+        if case == "control":
+            text("제어계통도", 18000, 200 + dy)
+            stack("1F-1", "IAC", "6", 19500, 1300 + dy)
+            stack("1F-1", "OAC", "12", 20500, 1300 + dy)
+        if case == "adjacent":
+            stack("1F-1", "IAC", "6", 19000, 1300 + dy, 5)
+
+    original_read = cad_graph._read_text
+
+    def read_text(doc, roles):
+        labels, rows = original_read(doc, roles)
+        if case == "ehp":
+            rows += [ScheduleRow("INDOOR_UNIT", "6HP EHP", None, None, None, 1),
+                     ScheduleRow("OUTDOOR_UNIT", "12HP EHP", None, None, None, 1)]
+        return labels, rows
+
+    with (patch.object(cad_graph.cad_sheets, "select_plans", lambda *_: (frames, tuple(borders))),
+          patch.object(cad_graph, "_read_text", read_text)):
+        result = cad_graph.build(doc, roles, {"layerRoles": roles, "unit": "MM", "pipingMode": "NEW_ROUTE", "floorHeightM": 3})
+    expected = 2 if case == "reused" else 1
+    assert result["stats"]["trees"] == expected
+    assert sum(len(row["graph"].get("automaticLinks", [])) for row in result["systems"]) == expected

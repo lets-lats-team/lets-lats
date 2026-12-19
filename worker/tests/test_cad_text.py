@@ -10,6 +10,25 @@ from worker.cad_text import Label, ScheduleRow, equipment_schedule, labels
 from worker.model_match import for_unit
 
 
+def test_schedule_prefers_repeated_hp_and_ehp_mark_over_left_short_text():
+    from worker.cad_text import _col_bounds, _infer_columns
+
+    centers = [0, 100, 200, 300, 400, 500, 600]
+    def cell(text, column, y):
+        return Label(text, "", "TEXT", "LEGEND_TABLE", centers[column], y, 10, text, "OTHER")
+    headers = [cell("수량(대)", 5, 300), cell("냉방용량(kW)", 6, 300)]
+    body = []
+    for i, hp in enumerate(("2.0HP", "3.2HP", "6.0HP")):
+        y = 200-i*40
+        row = {j: [cell(word, j, y)] for j, word in enumerate(("DRAWN", "DESIGNED", "CHECKED", "TITLE"))}
+        row[4] = [cell(hp, 4, y), cell("EHP", 4, y-10)]
+        row[5] = [cell("2", 5, y)]
+        row[6] = [cell("9.0", 6, y)]
+        body.append(row)
+    result = _infer_columns(headers, body, centers, _col_bounds(centers), 10)
+    assert result["mark_col"] == 4
+
+
 def _add_row(msp, xs: list[float], y: float, values: list[str], height: float = 20.0, layer: str = "0"):
     for x, val in zip(xs, values):
         if val:

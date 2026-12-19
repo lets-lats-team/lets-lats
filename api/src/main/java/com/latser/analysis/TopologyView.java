@@ -24,7 +24,24 @@ public record TopologyView(
             List<Terminal> terminals,
             List<Unit> units,
             @Schema(description = "같은 후보 번호의 접속을 모두 확인한 뒤 함께 적용한다. 좌표 단위는 mm다")
-            List<TopologyHints.LinkHint> suggestions) {
+            List<TopologyHints.LinkHint> suggestions,
+            List<AutomaticLink> automaticLinks,
+            @Schema(description = "담당자가 해제한 자동 연결의 좌표와 근거")
+            List<AutomaticLink> excludedAutomaticLinks,
+            @Schema(example = "[\"2F-01\"]")
+            List<String> systemNames,
+            @Schema(example = "[\"이을 끝을 확인해야 합니다.\"]")
+            List<String> connectionReasons) {
+    }
+
+    @Schema(name = "TopologyAutomaticLink", description = "배관 계통도와 이름표로 확인한 자동 연결과 근거")
+    public record AutomaticLink(
+            @Schema(example = "AUTO-1234567890abcdef") String id,
+            @Schema(example = "[1000.0, 2000.0]") List<Double> from,
+            @Schema(example = "[3500.0, 2000.0]") List<Double> to,
+            @Schema(example = "-2") int floors,
+            @Schema(example = "배관 계통도와 이름표 2F-01의 소속이 같아 자동으로 이었습니다.") String reason,
+            @Schema(example = "[\"AF01\", \"AF02\"]") List<String> handles) {
     }
 
     @Schema(name = "TopologyPipe", description = "배관 폴리라인(mm)")

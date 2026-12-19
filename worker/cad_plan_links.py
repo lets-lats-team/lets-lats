@@ -9,7 +9,7 @@ from .cad_sheets import contains
 
 
 _CAPACITY = re.compile(r"(?<![A-Z0-9.])(?:(\d{1,3})\s*[~-]\s*)?(\d{1,3})\s*HP(?![A-Z0-9])", re.I)
-_ROW = re.compile(r"(\d{1,3})\(([1-9]\d?)F(?:-([1-9]\d?))?\)-(\d{1,3})HP")
+_ROW = re.compile(r"(\d{1,3})\((B?[1-9]\d?)F(?:-([1-9]\d?))?\)-(\d{1,3})HP")
 
 
 def _shaft(block, transform, center, tol):
@@ -151,6 +151,8 @@ def assemble(g, root, opened=()):
 
 def _numbers(reader):
     """층별 표에서 입상 번호를 찾는다. 다른 도곽에 있는 글자는 쓰지 않는다."""
+    if len(reader.frames) != len(set(reader.frames.values())):
+        return
     labels, rows = defaultdict(list), defaultdict(list)
     for e in reader.doc.modelspace():
         if e.dxftype() != "TEXT":
@@ -164,7 +166,7 @@ def _numbers(reader):
             if contains([box], p.x, p.y):
                 if row:
                     number, level, suffix, hp = row.groups()
-                    rows[floor, number].append((int(level), suffix, int(hp)))
+                    rows[floor, number].append((1-int(level[1:]) if level.startswith("B") else int(level), suffix, int(hp)))
                 else:
                     labels[floor].append((text, p.x, p.y, e.dxf.height, e.dxf.handle))
     numbered = defaultdict(list)
@@ -181,6 +183,7 @@ def _numbers(reader):
                 numbered[number].append((floor, ("n", i), handle))
             usage.update(h for _, h in hits)
     levels = {f: int(f[:-1]) for f in reader.frames.values() if re.fullmatch(r"[1-9]\d?층", f)}
+    levels.update((f, 1-int(f[2:-1])) for f in reader.frames.values() if re.fullmatch(r"지하[1-9]\d?층", f))
     if not levels:
         return
     if "옥상" in reader.frames.values():

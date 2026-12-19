@@ -15,11 +15,15 @@ import java.util.List;
 @Schema(description = "A04 분석에 적용된 배관 잇기와 장비 종류 지정. 좌표는 mm, y축 위쪽(GET /topology와 같다). floors는 층(to) - 층(from)이다")
 public record TopologyHints(
         @NotNull @Size(max = 500) List<@NotNull @Valid LinkHint> links,
-        @NotNull @Size(max = 500) List<@NotNull @Valid UnitHint> units) {
+        @NotNull @Size(max = 500) List<@NotNull @Valid UnitHint> units,
+        @Schema(description = "담당자가 해제한 자동 연결의 식별자", example = "[\"AUTO-1234567890abcdef\"]")
+        @JsonInclude(JsonInclude.Include.NON_EMPTY)
+        @Nullable @Size(max = 500) List<@NotNull @Pattern(regexp = "AUTO-[0-9a-f]{16}") String> excludedAutoLinks) {
 
     public TopologyHints {
         links = links == null ? List.of() : List.copyOf(links);
         units = units == null ? List.of() : List.copyOf(units);
+        excludedAutoLinks = excludedAutoLinks == null ? List.of() : List.copyOf(excludedAutoLinks);
     }
 
     @Schema(name = "TopologyLinkHint", description = "열린 끝과 열린 끝 또는 실외기를 잇는 지정")

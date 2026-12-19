@@ -98,6 +98,16 @@ def test_new_graph_and_background_share_transformed_frames():
     bg = cad_background.build(doc, ROLES, 1, result["planFrames"])
     assert bg["bounds"] == {"minX": 400, "minY": 700, "maxX": 700, "maxY": 750}
     assert len(bg["rooms"]) == 1
+
+
+def test_before_and_after_revision_selects_only_installed_pipes():
+    doc = plans()
+    for entity in doc.modelspace().query("TEXT"):
+        if "철거" in entity.dxf.text:
+            entity.dxf.text = entity.dxf.text.replace(" 철거", "") + " (변경전)"
+        else:
+            entity.dxf.text += " (1차변경후)"
+    assert cad_graph.build(doc, ROLES, NEW)["stats"]["pipes"] == 3
     for inp in ({"pipingMode": "NEW_ROUTE"}, {**NEW, "pipingMode": "REUSE_PIPE"}, {}):
         assert cad_graph.build(doc, ROLES, inp)["stats"]["pipes"] == 6
 
@@ -117,6 +127,18 @@ def test_replacement_separates_pipe_plans_from_demolition_and_auxiliary():
     assert preview["stats"]["pipes"] == 3
     frames, _, kinds = cad_sheets.classify_sheets(doc, None, 1.0)
     assert len(frames) == 1 and set(kinds.values()) == {"newPlan", "demolitionPlan", "auxiliaryPlan"}
+
+
+def test_invalid_manual_point_does_not_restore_demolition_and_diagram():
+    doc = plans()
+    m = doc.modelspace()
+    m.add_blockref("frame", (100, 4100), dxfattribs={"xscale": 2, "yscale": 2})
+    m.add_text("냉난방 배관 계통도", height=30).set_placement((500, 4200))
+    m.add_line((500, 4500), (600, 4500), dxfattribs={"layer": "P"})
+    hints = {"units": [{"kind": "INDOOR", "x": 500, "y": 2500}]}
+    result = cad_graph.build(doc, ROLES, {**NEW, "topologyHints": hints})
+    assert result["stats"]["pipes"] == 3
+    assert result["stats"]["unmatchedUnitHints"] == 1
 
 
 @pytest.mark.parametrize("title", ["도면목록표", "1층 냉난방 부대공사 평면도", "냉난방 배관 계통도"])

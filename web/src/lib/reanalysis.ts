@@ -37,7 +37,7 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
     indoorHeightM: pick(change.indoorHeightM, i.indoorHeightM),
     layerRoles: roles,
     comparisonSystemKeys: pick(change.comparisonSystemKeys, i.comparisonSystemKeys),
-    ...(hints && (hints.links.length || hints.units.length) ? { topologyHints: hints } : {}),
+    ...(hints && (hints.links.length || hints.units.length || hints.excludedAutoLinks?.length) ? { topologyHints: hints } : {}),
     requestId: newRequestId(),
   };
 }
@@ -63,6 +63,6 @@ export function initialPipingMode(a: Analysis): PipingMode {
  */
 export function a03Body(body: StartAnalysisBody): StartAnalysisBody {
   const out = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined && v !== null)) as unknown as StartAnalysisBody;
-  if (!out.topologyHints || (!out.topologyHints.links.length && !out.topologyHints.units.length)) delete out.topologyHints;
+  if (!out.topologyHints || (!out.topologyHints.links.length && !out.topologyHints.units.length && !out.topologyHints.excludedAutoLinks?.length)) delete out.topologyHints;
   return out;
 }

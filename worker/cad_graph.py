@@ -12,10 +12,12 @@ from ezdxf.math import Matrix44, Vec3
 
 from . import cad
 from . import cad_geometry as geo
+from . import cad_mark_roles
 from . import cad_connections
 from . import cad_equipment
 from . import cad_plan_links
 from . import cad_sheets
+from . import cad_system_marks
 from . import cad_terminals
 from . import cad_text
 
@@ -84,6 +86,9 @@ class Node:
     fitting_ports: tuple = ()
     branch_models: tuple = ()
     form_indoor: bool = False       # 이름에 실내기 형식만 있음. 다른 종류 단서가 없고 접속점이 있거나 표기 글자 없는 형상일 때만 쓴다
+    owner_invalid: bool = False
+    owner_ambiguous: bool = False
+    support: bool = False
 
     @property
     def kind(self) -> str:
@@ -211,13 +216,20 @@ def role_map(doc, roles: dict) -> dict:
 class _Reader:
     """모델 공간을 블록 안까지 세계 좌표로 편다. 변환은 INSERT 행렬을 곱해 쌓는다. 층 묶음(group)은 가장 바깥 INSERT 핸들이다"""
 
-    def __init__(self, doc, roles: dict, frames=(), borders=(), *, protect_units=False, bounds_cache=None):
+    def __init__(self, doc, roles: dict, frames=(), borders=(), *, protect_units=False, bounds_cache=None,
+                 entity_roles=None, context_marks=None):
         self.doc = doc
         self.frames = frames
         self.borders = borders
         self.block_bounds = {}
         self.bounds_cache = bounds_cache
         self.role = role_map(doc, roles)
+        self.entity_roles = entity_roles or {}
+        self.context_marks = context_marks or {}
+        self.context_fittings = []
+        self._same_dvm_units = set()
+        self.unconfirmed_plan = False
+        self.sheet_kinds = {}
         self.protect_units = protect_units
         self.pending_ports = []
         self.forms = defaultdict(set)
@@ -232,7 +244,9 @@ class _Reader:
         self.junctions = {}
         self.shafts = set()
         self.hp_units = {}
+        self.ehp_symbols = None
         self.manual_points = ()
+        self.manual_link_points = ()
         self.pipe_blocks = []
         self.pipe_text = []
         self.pipe_owners = {}
@@ -250,7 +264,7 @@ class _Reader:
         self._visit(doc.modelspace(), Matrix44(), "", 0)
 
     def role_of(self, e) -> str | None:
-        return self.role.get(e.dxf.layer.casefold())
+        return self.entity_roles.get(e.dxf.handle, self.role.get(e.dxf.layer.casefold()))
 
     def _block_any(self, name: str, cache: dict, test) -> bool:
         """test를 만족하는 개체가 블록 안 어디든(중첩 포함) 있는지. 건축 배경 블록을 펴지 않으려고 이름별로 기억한다.
@@ -328,6 +342,8 @@ class _Reader:
         kind = e.dxftype()
         layer = inherited if e.dxf.layer == "0" else e.dxf.layer
         role = self.role.get(layer.casefold())
+        if not group:
+            role = self.entity_roles.get(e.dxf.handle, role)
         if self.frames and role in (*NODE_ROLES, "REFRIGERANT_PIPE"):
             shape = kind in ("LINE", "ARC", "CIRCLE", "LWPOLYLINE", "POLYLINE", "SPLINE")
             node = kind == "INSERT" and role in NODE_ROLES
@@ -357,6 +373,9 @@ class _Reader:
                 else:
                     self.floor_unusable = True
         if kind == "INSERT":
+            if not group and self.entity_roles.get(e.dxf.handle) == "BRANCH_FITTING":
+                self.context_fittings.append(e)
+                return
             xdata = _xdata(e)
             if self.protect_units and role in (None, "UNKNOWN") and not self._multi and e.mcount == 1:
                 if self.frames and not group:
@@ -436,12 +455,25 @@ class _Reader:
         attribs = {a.dxf.tag.upper(): a.dxf.text.strip() for a in insert.attribs}
         at = _xy(matrix.transform(insert.ocs().to_wcs(insert.dxf.insert)))
         node = Node(insert.dxf.handle, group, geo.display_name(layer), role, at, xdata, attribs)
+        if (self.frames and role == "UNIT_LABEL" and "OBJECT_ID" in xdata and "OWNER_ID" in xdata
+                and "OUTDOOR_HANDLE" not in xdata and "INDOOR_HANDLE" not in xdata):
+            transform = insert.matrix44() @ matrix
+            key = (group, layer, insert.dxf.name, tuple(round(value, 6) for value in transform),
+                   tuple(sorted((str(k), repr(v)) for k, v in xdata.items())), tuple(sorted(attribs.items())))
+            if key in self._same_dvm_units:
+                return
+            self._same_dvm_units.add(key)
         node.label_group = group or node.handle
+        if self.frames and role == "UNIT_LABEL" and not xdata and geo.equipment_support(insert.dxf.name):
+            node.support = True
+            node.hint = "UNIT"
         if role == "BRANCH_FITTING":
             node.branch_models = tuple(a.dxf.text.strip() for a in insert.attribs
                                        if a.dxf.tag.upper() in (MARK_MODEL, "MODEL", "MODEL_NAME"))
         if role == "UNIT_LABEL":
             node.clues = geo.unit_kinds(layer) | geo.unit_kinds(insert.dxf.name)
+            if not group and (mark := self.context_marks.get(node.handle)):
+                node.clues.add(mark.kind)
             node.clues |= geo.unit_kinds(str(xdata.get("OBJECT_TYPE", "")))
             if "OWNER_ID" in xdata or "LATS_IDUEXDATA" in xdata:
                 node.clues.add("INDOOR")
@@ -457,7 +489,8 @@ class _Reader:
         if explicit_mark and node.attribs and "OBJECT_TYPE" not in xdata:
             node.clues.clear()
         if node.kind != "TAG" and not explicit_mark:
-            points = self._points(insert, matrix)
+            depth = MAX_NEST if self.frames and node.kind == "OUTDOOR" and not xdata else 2
+            points = self._points(insert, matrix, depth)
             if points:
                 node.physical = True
             node.ports = [at, *points]
@@ -481,15 +514,20 @@ class _Reader:
                             node.ports = [node.at]
             if node.kind == "MARK":
                 node.ports = []
+            if node.support:
+                node.ports = []
             node.ports.extend(node.fitting_ports)
+            if not group and (mark := self.context_marks.get(node.handle)) and mark.ports:
+                node.ports.extend(mark.ports)
+                node.physical = True
         if self.frames:
             cad_plan_links.classify(self, node, insert, insert.matrix44() @ matrix)
         self.nodes.append(node)
 
-    def _points(self, insert, matrix: Matrix44) -> list:
-        """장비 블록 안 POINT와 한 단계 안쪽 블록의 POINT (설계 8장)"""
+    def _points(self, insert, matrix: Matrix44, depth=2) -> list:
+        """장비 블록 안 POINT를 지정된 깊이까지 실제 배치 좌표로 읽는다."""
         found, stack = [], [(insert, matrix)]
-        for _ in range(2):
+        for _ in range(depth):
             nested = []
             for ins, outer in stack:
                 block = self.doc.blocks.get(ins.dxf.name)
@@ -631,6 +669,13 @@ class _Graph:
         self.suggestions = {}
         self.confirmations = []
         self.unmeasured = set()
+        self.name_links = {}
+        self.excluded_name_links = {}
+        self.system_names = {}
+        self.name_reasons = {}
+        self.end_aliases = defaultdict(list)
+        self.unit_memberships = {}
+        self.diagram_members = {}
         self.adj: dict = defaultdict(list)
         tol, self.tie = PORT_MM / scale_mm, TIE_MM / scale_mm
         self.port_tol = tol
@@ -639,7 +684,11 @@ class _Graph:
             reader.nodes.append(Node(h, group, layer, "BRANCH_FITTING", center, {}, {}, ports=ports))
         reader.pipes = [p for i, p in enumerate(reader.pipes) if i not in removed]
         reader.pipes = cad_terminals.without_callouts(reader.pipes, reader.pipe_text, scale_mm)
-        reader.pipes, fittings = cad_terminals.fittings(reader.pipes, scale_mm)
+        contextual = [Pipe(e.dxf.handle, "", points, layer=e.dxf.layer) for e in reader.context_fittings
+                      if (points := cad_terminals.inserted_outline(e, scale_mm))]
+        reader.pipes, fittings = cad_terminals.fittings(reader.pipes+contextual, scale_mm)
+        context_handles = {pipe.handle for pipe in contextual}
+        reader.pipes = [pipe for pipe in reader.pipes if pipe.handle not in context_handles]
         for pipe, center, points, hint in fittings:
             reader.nodes.append(Node(pipe.handle, pipe.group, "", "BRANCH_FITTING", center, {}, {}, ports=points, hint=hint))
         ports = _Grid(tol)
@@ -664,6 +713,7 @@ class _Graph:
         pending, single = self._bodies(ends, join_of, loose, scale_mm)
         self.module_feeds = {}
         self.module_ports = {}
+        self.module_outlets = {}
         for k in range(0, len(ends), 2):
             a, b = ends[k][2] or join_of[k], ends[k + 1][2] or join_of[k + 1]
             self._edge(a, b, ("pipe", ends[k][0]))
@@ -673,7 +723,7 @@ class _Graph:
         for v in pending:
             self.kind[v] = "PENDING_UNIT"
         for i, n in enumerate(reader.nodes):
-            if n.kind == "OUTDOOR" or (n.kind == "INDOOR" and (n.xdata or n.own_mark)):
+            if n.kind == "OUTDOOR" or (n.kind == "INDOOR" and (n.xdata or n.own_mark or n.handle in reader.context_marks)):
                 self._vertex(("n", i))      # 배관이 없는 실외기(레이어명 판별 포함)와 실내기를 계통(보류)과 고립 수에 남긴다
         self.parallel = {}
         self.paired_lengths = {}
@@ -744,7 +794,7 @@ class _Graph:
         index = geo.BoxIndex(2000 / unit)
         for i, n in enumerate(r.nodes):
             # 표기는 장비가 아니고 접속점을 아는 합류구는 외곽 상자에 닿은 배관을 받지 않는다
-            if n.bounds and n.kind != "MARK" and not n.fitting_ports and not (r.frames and n.kind == "PASS"):
+            if n.bounds and n.kind != "MARK" and not n.support and not n.fitting_ports and not (r.frames and n.kind == "PASS"):
                 index.add(n.bounds, i)
         shapes = cad_terminals.outlines(r.shapes, [(group, p) for _, group, p in free], unit)
         start = len(r.nodes)
@@ -783,6 +833,8 @@ class _Graph:
                 a, b, c, d = bounds
                 n = Node(h, g, geo.display_name(layer), "UNIT_LABEL", ((a + c) / 2, (b + d) / 2), {}, {}, bounds=bounds,
                          clues=geo.unit_kinds(layer), label_group=g, form_indoor=geo.indoor_form(layer))
+                if mark := r.context_marks.get(h):
+                    n.clues.add(mark.kind)
                 attached[i] = len(r.nodes)
                 r.nodes.append(n)
             ni = attached.get(i, i)
@@ -979,7 +1031,7 @@ class _Graph:
         nodes = self.r.nodes
         pits = defaultdict(list)
         for i, n in enumerate(nodes):
-            if "PIT_ID" in n.xdata:
+            if "PIT_ID" in n.xdata and not n.owner_invalid:
                 pits[(_pit_scope(n), str(n.xdata["PIT_ID"]))].append(i)
 
         def root(i):
@@ -1151,6 +1203,7 @@ def _link_hints(g, rows, radius, mm_per_unit=1.0):
                 g.kind[v] == "OUTDOOR"):
             target = _outdoor_end(g, v) if g.kind[v] == "OUTDOOR" else v
             points = [g.at[v]]
+            points.extend(g.end_aliases.get(target, ()))
             if target != v:
                 points.extend(g.module_ports.get(v, ()))
             # _geometry는 배관 끝 좌표를 OPEN/OUTDOOR 끝점으로 내므로 기준점과 500mm 넘게 떨어진 PIT/장비 끝점도 함께 등록한다
@@ -1217,6 +1270,8 @@ def _link_hints(g, rows, radius, mm_per_unit=1.0):
 
 def _outdoor_end(g, root):
     """실외기에서 분기 없이 이어지는 배관의 유일한 말단을 잇기 위치로 쓴다."""
+    if root in g.module_outlets:
+        return g.module_outlets[root]
     if len(g.adj[root]) == 1:
         v, e = root, g.adj[root][0]
         while g.edges[e][2][0] == "pipe":
@@ -1232,11 +1287,50 @@ def _outdoor_end(g, root):
 
 
 def _owner(n):
+    if n.owner_invalid:
+        return None
     x = n.xdata
     value = x.get("SYSTEM_ID", x.get("SCHK_SYSTEM_ID", x.get("OWNER_ID")))
     if value is None and n.kind == "OUTDOOR" and n.role == "UNIT_LABEL":
         value = x.get("OBJECT_ID")
     return str(value) if value is not None else x.get("LATS_RELATIONOBJECT")
+
+
+def _validate_owner_refs(reader):
+    if not reader.frames:
+        return
+    roots = {_owner(node) for node in reader.nodes if node.kind == "OUTDOOR"} - {None}
+    roots.update(str(node.xdata["OBJECT_ID"]) for node in reader.nodes if node.kind == "UNIT" and
+                 "OWNER_ID" not in node.xdata and "OBJECT_ID" in node.xdata)
+    unconfirmed = [box for box, kind in reader.sheet_kinds.items() if kind == "unconfirmed"]
+    if unconfirmed:
+        for entity in reader.doc.modelspace().query("INSERT"):
+            if not cad_sheets.contains(unconfirmed, *_xy(entity.dxf.insert)):
+                continue
+            data = _xdata(entity)
+            kinds = (geo.unit_kinds(entity.dxf.name) | geo.unit_kinds(entity.dxf.layer)
+                     | geo.unit_kinds(str(data.get("OBJECT_TYPE", ""))))
+            if "OBJECT_ID" in data and "OWNER_ID" not in data and (
+                    kinds == {"OUTDOOR"} or "LATS_ODUTEMPERATURE" in data):
+                roots.add(str(data["OBJECT_ID"]))
+    copies = Counter(node.xdata.get("OBJECT_ID") for node in reader.nodes if node.kind == "INDOOR"
+                     and (node.physical or node.bounds) and node.xdata.get("OBJECT_ID") is not None)
+    pit_names = defaultdict(set)
+    for node in reader.nodes:
+        if "PIT_ID" in node.xdata and "OD_ID" in node.xdata:
+            pit_names[str(node.xdata["OD_ID"])].update(value for value in node.attribs.values() if re.fullmatch(r"P\d+",value))
+    for node in reader.nodes:
+        value, data = _owner(node), node.xdata
+        if (node.kind == "INDOOR" and value is not None and "OWNER_ID" in data
+                and not ({"SYSTEM_ID", "SCHK_SYSTEM_ID", "LATS_RELATIONOBJECT"} & data.keys())
+                and copies[data.get("OBJECT_ID")] > 1 and data.get("MARK_HANDLE")
+                and reader.doc.entitydb.get(str(data["MARK_HANDLE"]).upper()) is None):
+            node.owner_invalid = value not in roots
+            node.owner_ambiguous = value in roots
+        if "PIT_ID" in data and "OD_ID" in data:
+            scope = str(data["OD_ID"])
+            if scope not in roots and len(pit_names[scope]) > 1:
+                node.owner_invalid = True
 
 
 def _pit_scope(n):
@@ -1296,7 +1390,7 @@ def _join_owned_fragments(g):
                 key = ("LATS", n.handle.upper())
                 owners.add(key)
                 root_ids.add(key)
-            if n.role == "UNIT_LABEL" and "OWNER_ID" in x:
+            if n.role == "UNIT_LABEL" and "OWNER_ID" in x and not n.owner_invalid and not n.owner_ambiguous:
                 owners.add(("DVM", str(x["OWNER_ID"])))
             if v in outside and n.role == "UNIT_LABEL" and "OBJECT_ID" in x:
                 key = ("DVM", str(x["OBJECT_ID"]))
@@ -1305,7 +1399,8 @@ def _join_owned_fragments(g):
         ends = [v for v in verts if len(g.adj[v]) == 1 and g.kind[v] in ("OPEN", "PASS", "JOIN", "PENDING_UNIT")
                 and g.edges[g.adj[v][0]][2][0] == "pipe"]
         membership = {_owner(g.r.nodes[v[1]]) for v in verts if v[0] == "n"} - {None}
-        endpoint = ends[0] if (len(ends) == len(owners) == 1 and g.kind[ends[0]] != "PENDING_UNIT" and len(membership) <= 1
+        uncertain = any(v[0] == "n" and g.r.nodes[v[1]].owner_ambiguous for v in verts)
+        endpoint = ends[0] if (not uncertain and len(ends) == len(owners) == 1 and g.kind[ends[0]] != "PENDING_UNIT" and len(membership) <= 1
                                and len(edges) == len(verts) - 1) else None
         has_indoor = any(g.kind[v] in ("INDOOR", "UNIT") for v in verts)
         for key in owners:
@@ -1384,7 +1479,18 @@ def _geometry(g, verts, edges):
                 continue
             ends.append({"x": x, "y": y, "handle": p.handle, "kind": kind})
     suggestions = [row for v in sorted(verts) for row in g.suggestions.get(v, ())]
+    name_links = [g.name_links[e] for e in sorted(edges) if e in g.name_links]
+    excluded_links = [g.excluded_name_links[v] for v in sorted(verts) if v in g.excluded_name_links]
+    names = sorted({g.system_names[v] for v in verts if v in g.system_names})
+    reasons = sorted({g.name_reasons[v] for v in verts if v in g.name_reasons})
+    memberships = [g.unit_memberships[v] for v in sorted(verts) if v in g.unit_memberships]
+    diagram_members = [entry for v in sorted(verts) for entry in g.diagram_members.get(v, ())]
     return {**({"suggestions": suggestions} if suggestions else {}),
+            **({"automaticLinks": name_links} if name_links else {}),
+            **({"excludedAutomaticLinks": excluded_links} if excluded_links else {}),
+            **({"systemNames": names, "connectionReasons": reasons} if names or reasons else {}),
+            **({"unitMemberships": memberships} if memberships else {}),
+            **({"diagramMembers": diagram_members} if diagram_members else {}),
             "pipes": [{"handle": h, "layer": p.layer, "points": [list(v) for v in geo.samples(p.points)]}
                       for p in pipes for h in [p.handle, *p.duplicates]],
             "terminals": ends, "candidates": candidates}
@@ -1404,16 +1510,33 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         installations = None
     reuse = inp.get("pipingMode") == "REUSE_PIPE"
     frames = ()
+    sheet_kinds = {}
+    labels, rows = _read_text(doc, roles)
     mode = inp.get("pipingMode")
     protect = mode == "NEW_ROUTE" and inp.get("layerRoles") is not None
     if ((inp.get("layerRoles") is not None or select_unconfirmed_plans)
             and (mode in ("NEW_ROUTE", "REPLACE_AFTER_DEMO") or (select_unconfirmed_plans and not mode))):
         try:
-            if selection := cad_sheets.select_plans(doc, inp.get("topologyHints"), scale * 1000):
-                frames, borders = selection
+            if selection := cad_sheets.select_plans(doc, inp.get("topologyHints"), scale * 1000, True):
+                frames, borders = selection[:2]
+                sheet_kinds = selection[2] if len(selection) > 2 else {}
                 reader = _Reader(doc, roles, frames, borders, protect_units=True, bounds_cache=bounds_cache)
-                reader.manual_points = tuple(cad_sheets.hint_points(inp.get("topologyHints") or {}, scale * 1000))
-                if not reader.pipes:
+                if inp.get("layerRoles") is not None:
+                    try:
+                        rows = cad_system_marks.scoped_ehp_schedule(reader, labels, sheet_kinds, rows)
+                        entity_roles, context_marks = cad_mark_roles.infer(reader, labels, scale * 1000,
+                                                                          powers=cad_system_marks.schedule_powers(rows))
+                        if entity_roles:
+                            reader = _Reader(doc, roles, frames, borders, protect_units=True, bounds_cache=bounds_cache,
+                                             entity_roles=entity_roles, context_marks=context_marks)
+                    except Exception:
+                        log.warning("개체 역할을 추가로 확인하지 못해 확정한 평면 범위에서 기존 역할을 사용함", exc_info=True)
+                hints = inp.get("topologyHints") or {}
+                reader.manual_points = tuple(cad_sheets.hint_points(hints, scale * 1000))
+                reader.manual_link_points = tuple(cad_sheets.hint_points({"links": hints.get("links") or []}, scale * 1000))
+                reader.unconfirmed_plan = "unconfirmed" in sheet_kinds.values()
+                reader.sheet_kinds = sheet_kinds
+                if not reader.pipes and not reader.context_marks and "diagram" not in sheet_kinds.values():
                     frames = ()
         except Exception:
             log.warning("평면도 범위를 확정하지 못해 전체 도면을 읽음", exc_info=True)
@@ -1421,12 +1544,13 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     if not frames:
         reader = _Reader(doc, roles, protect_units=protect)
     raw_count = len(reader.pipes)
-    owners = {str(n.xdata["OWNER_ID"]) for n in reader.nodes if "OWNER_ID" in n.xdata}
+    _validate_owner_refs(reader)
+    owners = {str(n.xdata["OWNER_ID"]) for n in reader.nodes if "OWNER_ID" in n.xdata and not n.owner_invalid and not n.owner_ambiguous}
     for n in reader.nodes:
         if n.role == "UNIT_LABEL" and str(n.xdata.get("OBJECT_ID")) in owners:
             n.clues.add("OUTDOOR")
     legend = _legend(reader.legend)
-    labels, rows = _read_text(doc, roles)
+    all_labels = labels
     if frames:
         labels = [label for label in labels if cad_sheets.contains(frames, label.x, label.y)]
     schedule = defaultdict(set)
@@ -1439,6 +1563,9 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     hints = hints if isinstance(hints, dict) else {}
     radius = 500 / mm_per_unit
     unmatched_units = _unit_hints(g, hints.get("units"), radius, mm_per_unit)
+    for node in reader.nodes:
+        if node.support and node.hint == "UNIT":
+            node.hint = "MARK"
     marks = _unit_marks(reader, scale, labels)
     _resolve_mark_models(marks, reader.nodes, rows)
     for i, mark in marks.items():
@@ -1453,12 +1580,21 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     if frames:
         cad_plan_links.connect(g)
     g.outdoor_assemblies(PORT_MM / mm_per_unit)
-    unmatched_links = _link_hints(g, [row for row in links if row.get("candidate") is None], radius, mm_per_unit)
-    manual = g.directed_risers.copy() if protect else set()
-    if frames:
-        cad_connections.gaps(g)
-    unmatched_links += len(g.confirmations)
-    _join_owned_fragments(g)
+    unmatched_links, manual = 0, set()
+
+    def apply_links():
+        nonlocal unmatched_links, manual
+        if frames:
+            cad_system_marks.normalize_ends(g)
+        unmatched_links = _link_hints(g, [row for row in links if row.get("candidate") is None], radius, mm_per_unit)
+        manual = g.directed_risers.copy() if protect else set()
+        if frames:
+            cad_connections.gaps(g)
+        unmatched_links += len(g.confirmations)
+        _join_owned_fragments(g)
+        return unmatched_links == unmatched_units == 0
+
+    cad_system_marks.connect(g, all_labels, marks, hints, rows, before_links=apply_links)
     _attach_tags(reader, scale, labels, g)
     systems, orphan, used = [], [], set()
     short, visible = [], {}
@@ -1499,8 +1635,16 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             continue
         verts, edges = g.component(v)
         used.update(verts)
-        if not edges:
+        if not edges and not any(g.kind[u] == "INDOOR" and (u in g.system_names or
+                                u[0] == "n" and (reader.nodes[u[1]].handle in reader.context_marks
+                                                  or reader.nodes[u[1]].hint == "INDOOR")) for u in verts):
             continue
+        if not edges:
+            for u in verts:
+                if g.kind[u] == "INDOOR":
+                    detail = ("장비 이름표는 확인했지만 연결된 배관을 찾지 못했습니다." if u in g.system_names
+                              else "장비 형상을 확인했습니다. 이름표와 연결 배관을 확인해야 합니다.")
+                    g.name_reasons[u] = " ".join(dict.fromkeys(message for message in (g.name_reasons.get(u),detail) if message))
         layers, indoors = _pipe_layers(g, edges), sum(g.kind[v] == "INDOOR" for v in verts)
         if indoors:
             indoor_layers.update(layers)
@@ -1534,7 +1678,10 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             orphan.append(row)
             if len(orphan) == 50:
                 break
-    for i, (_, _, verts, edges) in enumerate(orphan[:50], 1):
+    visible_orphans = orphan[:50]
+    if frames:
+        visible_orphans.extend(row for row in orphan[50:] if any(g.kind[u] in ("INDOOR", "UNIT") for u in row[2]))
+    for i, (_, _, verts, edges) in enumerate(visible_orphans, 1):
         key = f"PIPE-{i}"
         graph = _geometry(g, verts, edges)
         nodes = [dict(n, targetKey=f"candidate-{j}") for j, n in enumerate(graph["candidates"], 1)]
@@ -1557,8 +1704,18 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
                       "indoorUnits": sum(k == "INDOOR" for k in g.kind.values()),
                       "pipes": raw_count, "nodes": len(reader.nodes), "skippedEntities": reader.skipped,
                       "unmatchedUnitHints": unmatched_units, "unmatchedLinkHints": unmatched_links}}
+    if held := [v for v in g.kind if v[0] == "n" and g.kind[v] == "INDOOR" and
+                v not in g.system_names and v in g.name_reasons]:
+        result["membershipHeld"] = [{"handle":reader.nodes[v[1]].handle,"reason":g.name_reasons[v]} for v in held]
     if frames:
         result["planFrames"] = tuple(frames)
+        if existing := [v for v in g.kind if g.kind[v] == "EXISTING_UNIT"]:
+            result["existingUnits"] = [{"handle": reader.nodes[v[1]].handle, "x": g.at[v][0], "y": g.at[v][1],
+                                        "reason": g.name_reasons[v]} for v in existing]
+        if reader.entity_roles:
+            result["contextualRoles"] = reader.entity_roles
+        if unconfirmed := [box for box, kind in sheet_kinds.items() if kind == "unconfirmed"]:
+            result["unconfirmedPlanFrames"] = unconfirmed
     if collect_units:
         units, unknown = [], False
         for i, node in enumerate(reader.nodes):

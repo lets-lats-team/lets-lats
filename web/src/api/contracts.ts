@@ -346,6 +346,10 @@ export interface TopologyFragment {
   terminals: TopologyTerminal[];
   units: TopologyUnit[];
   suggestions?: TopologyLink[];
+  automaticLinks?: TopologyAutomaticLink[];
+  excludedAutomaticLinks?: TopologyAutomaticLink[];
+  systemNames?: string[];
+  connectionReasons?: string[];
 }
 export interface Topology {
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
@@ -357,7 +361,8 @@ export interface Topology {
 /** from · to는 받은 terminals(실외기면 units) 좌표 그대로. floors: 실외기가 위면 양수, 같은 층 0, 아래면 음수 */
 export interface TopologyLink { from: Point; to: Point; floors: number; candidate?: string | null }
 export interface TopologyUnitHint { x: number; y: number; kind: 'OUTDOOR' | 'INDOOR' }
-export interface TopologyHints { links: TopologyLink[]; units: TopologyUnitHint[] }
+export interface TopologyAutomaticLink { id: string; from: Point; to: Point; floors: number; reason: string; handles: string[] }
+export interface TopologyHints { links: TopologyLink[]; units: TopologyUnitHint[]; excludedAutoLinks?: string[] | null }
 /** floorCount: 도면 글자에서 찾은 지상 층 수(value)와 근거 문구(evidenceText) */
 export type SuggestedInputs = components['schemas']['SuggestedInputs'];
 export type FloorCountSuggestion = components['schemas']['FloorCountSuggestion'];

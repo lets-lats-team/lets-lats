@@ -36,6 +36,37 @@ def fitting_ports(block, transform):
     return ()
 
 
+def inserted_outline(insert, unit):
+    """작은 삽입 블록의 선과 호가 하나의 닫힌 외곽을 이루는지 확인한다."""
+    block = insert.block()
+    if not block or insert.mcount != 1 or not 3 <= len(block) <= 30:
+        return []
+    parts = []
+    for entity in block:
+        if entity.dxftype() not in ("LINE", "ARC", "LWPOLYLINE", "POLYLINE"):
+            return []
+        points, bad = geo.polyline_points(entity, insert.matrix44())
+        if bad or len(points) < 2:
+            return []
+        parts.append(list(geo.samples(points)))
+    tol = 1/unit
+    ring = parts.pop()
+    while parts:
+        matches = [(i, reverse) for i, part in enumerate(parts) for reverse in (False, True)
+                   if math.dist(ring[-1], part[-1 if reverse else 0]) <= tol]
+        if len(matches) != 1:
+            return []
+        i, reverse = matches[0]
+        part = parts.pop(i)
+        ring.extend((part[::-1] if reverse else part)[1:])
+    if math.dist(ring[0], ring[-1]) > tol:
+        return []
+    bounds = geo.box(ring)
+    if max(bounds[2]-bounds[0], bounds[3]-bounds[1]) > 1500/unit:
+        return []
+    return [(*p, 0) for p in [*ring[:-1], ring[0]]]
+
+
 def _straight(pipe):
     return len(pipe.points) == 2 and not pipe.points[0][2]
 
@@ -220,7 +251,8 @@ def fittings(pipes, unit):
         if size > 1500 / unit or min(c - a, d - b) < 10 / unit:
             continue
         center = ((a + c) / 2, (b + d) / 2)
-        ports, lines = [], set()
+        ports, lines, inserted = [], set(), []
+        path = list(geo.samples(pts))
         for j, end in index.near(center, math.hypot(c - a, d - b) / 2 + 1 / unit):
             other = pipes[j]
             if j == i or other.group != pipe.group:
@@ -229,6 +261,27 @@ def fittings(pipes, unit):
             if min(geo.project(p, x, y)[0] for x, y in zip(pts, pts[1:])) <= 1 / unit:
                 ports.append(p)
                 lines.add(j)
+            elif geo.outline_distance(p,[path],True) == 0:
+                q = other.points[1 if end == 0 else -2][:2]
+                if geo.outline_distance(q,[path],True) == 0:
+                    continue
+                # 실제 배관이 입구를 가로질러 분기관 몸체 안에서 끝난 경우에만 접속을 인정한다.
+                faces = []
+                for x,y in zip(pts,pts[1:]):
+                    if x[2] or not _perpendicular(x,y,p,q):
+                        continue
+                    _,fraction = geo.project(p,x,y)
+                    face = tuple(a+fraction*(b-a) for a,b in zip(x[:2],y[:2]))
+                    distance,position = geo.project(face,(*p,0),(*q,0))
+                    if 0 < fraction < 1 and 0 < position < 1 and distance <= 1/unit:
+                        faces.append(face)
+                if len(faces) == 1:
+                    inserted.append((j,p))
+        if len(ports) == 2 and len(inserted) == 1 and inserted[0][0] not in lines:
+            j,p = inserted[0]
+            if pipes[j].layer == pipe.layer:
+                lines.add(j)
+                ports.append(p)
         if len(lines) == len(set(ports)) == len(ports) and len(ports) >= 3:
             found.append((pipe, center, ports, None))
             symbols.add(i)
@@ -472,6 +525,52 @@ def split_tees(reader, unit, port_grid):
                 if max(t for _, t in positions) - min(t for _, t in positions) < 0.001:
                     _, pos = min(positions)
                     cuts[k][pos] = p
+    if reader.frames:
+        # 접속점을 가진 분기관의 직진 두 포트가 한 배관 중간에 놓이면 분기관 중심에서 배관을 나눈다.
+        # 끝점이 없는 단순 교차나 개체 참조가 있는 배관은 변경하지 않는다.
+        candidates = []
+        for n,node in enumerate(reader.nodes):
+            if (node.kind != "BRANCH" or not node.physical or node.fitting_ports
+                    or node.xdata.keys() & {"LATS_RELATIONOBJECT","LATS_PARENT","OUTDOOR_HANDLE","INDOOR_HANDLE"}):
+                continue
+            points = list(dict.fromkeys(node.ports[1:]))
+            if (len(points) != 3
+                    or any(math.dist(p,q) <= 500*tol for p in points for q in reader.manual_link_points)
+                    or any(math.dist(p,q) <= tol for p in points for q in reader.manual_points)):
+                continue
+            for i,first in enumerate(points):
+                for j,second in enumerate(points[i+1:],i+1):
+                    side = next(p for k,p in enumerate(points) if k not in (i,j))
+                    mains = []
+                    for k,part in index.near(first,tol) & index.near(second,tol):
+                        pipe = reader.pipes[k]
+                        a,b = pipe.points[part:part+2]
+                        if pipe.group != node.group or pipe.bad or a[2] or pipe.handle in reader.pipe_ends or pipe.handle in reader.pipe_owners:
+                            continue
+                        if any(math.dist(point,p[:2]) <= tol for point in (first,second) for p in (pipe.points[0],pipe.points[-1])):
+                            continue
+                        if any(other != k and any(math.dist(point,p[:2]) <= tol for p in (reader.pipes[other].points[0],reader.pipes[other].points[-1]))
+                               for point in (first,second) for other,_ in index.near(point,tol)):
+                            continue
+                        d,u = geo.project(first,a,b)
+                        e,v = geo.project(second,a,b)
+                        if max(d,e) <= tol and 0 < u < 1 and 0 < v < 1 and math.dist(first,second) > tol:
+                            mains.append((k,part,(u+v)/2))
+                    branches = {k for k,_ in index.near(side,tol) if reader.pipes[k].group == node.group and
+                                not reader.pipes[k].bad and reader.pipes[k].handle not in reader.pipe_ends and reader.pipes[k].handle not in reader.pipe_owners and
+                                any(math.dist(side,p[:2]) <= tol for p in (reader.pipes[k].points[0],reader.pipes[k].points[-1]))}
+                    if len(mains) == 1 and len(branches) == 1 and mains[0][0] not in branches:
+                        k,part,t = mains[0]
+                        a,b = reader.pipes[k].points[part:part+2]
+                        p = tuple(x+t*(y-x) for x,y in zip(a[:2],b[:2]))
+                        if all(other == n for _,(other,_) in port_grid.near(p)):
+                            candidates.append((n,k,part+t,p))
+        claims = Counter(n for n,_,_,_ in candidates)
+        for n,k,pos,p in candidates:
+            if claims[n] != 1 or any(math.dist(p,q) <= tol for q in cuts[k].values()):
+                continue
+            cuts[k][pos] = p
+            port_grid.add(p,(n,True))
     if reader.y_shapes:
         _junction_cuts(reader, index, cuts, port_grid, tol)
     if not cuts:

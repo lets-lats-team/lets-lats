@@ -23,6 +23,11 @@ def unit_kinds(name):
             if re.search(pattern, name)}
 
 
+def equipment_support(name):
+    name = display_name(name).upper()
+    return bool(re.search(r"(?:실외기|OUTDOOR|ODU).*(?:가대|기초|받침대|SUPPORT|BASE)",name))
+
+
 # 분기관, 밸브, 환기 부품도 2WAY, 4WAY 이름을 쓰므로 이런 낱말이 들면 실내기 형식으로 보지 않는다
 _NOT_INDOOR = re.compile("SPLT|SPLITTER|분기|분배|VALVE|VLV|밸브|BRANCH|JOINT|HEADER|헤더|REFNET|MANIFOLD|DISTRIBUTOR|"
                          "DIFFUSER|디퓨저|디퓨져|ANEMO|아네모|GRILLE|그릴|DAMPER|댐퍼|LOUVER|루버|Y관|Y형")
