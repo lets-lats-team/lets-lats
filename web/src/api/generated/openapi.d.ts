@@ -2189,8 +2189,50 @@ export interface components {
             /** @example OAC-5-1 */
             systemKey: string;
         };
+        /** @description 배관 계통도와 이름표로 확인한 자동 연결과 근거 */
+        TopologyAutomaticLink: {
+            /**
+             * Format: int32
+             * @example -2
+             */
+            floors: number;
+            /**
+             * @example [
+             *       1000,
+             *       2000
+             *     ]
+             */
+            from: number[];
+            /**
+             * @example [
+             *       "AF01",
+             *       "AF02"
+             *     ]
+             */
+            handles: string[];
+            /** @example AUTO-1234567890abcdef */
+            id: string;
+            /** @example 배관 계통도와 이름표 2F-01의 소속이 같아 자동으로 이었습니다. */
+            reason: string;
+            /**
+             * @example [
+             *       3500,
+             *       2000
+             *     ]
+             */
+            to: number[];
+        };
         /** @description 계통 또는 아직 실외기에 이어지지 않은 배관 묶음 */
         TopologyFragment: {
+            automaticLinks: components["schemas"]["TopologyAutomaticLink"][];
+            /**
+             * @example [
+             *       "이을 끝을 확인해야 합니다."
+             *     ]
+             */
+            connectionReasons: string[];
+            /** @description 담당자가 해제한 자동 연결의 좌표와 근거 */
+            excludedAutomaticLinks: components["schemas"]["TopologyAutomaticLink"][];
             /**
              * @description null이면 완성된 계통. NO_OUTDOOR, DISCONNECTED, CYCLE, MULTIPLE_OUTDOOR, NOT_BINARY, UNKNOWN_UNIT_KIND 등
              * @example NO_OUTDOOR
@@ -2207,16 +2249,36 @@ export interface components {
             suggestions: components["schemas"]["TopologyLinkHint"][];
             /** @example OAC-5-1 */
             systemKey: string;
+            /**
+             * @example [
+             *       "2F-01"
+             *     ]
+             */
+            systemNames: string[];
             terminals: components["schemas"]["TopologyTerminal"][];
             units: components["schemas"]["TopologyUnit"][];
         };
         /** @description A04 분석에 적용된 배관 잇기와 장비 종류 지정. 좌표는 mm, y축 위쪽(GET /topology와 같다). floors는 층(to) - 층(from)이다 */
         TopologyHints: {
+            /**
+             * @description 담당자가 해제한 자동 연결의 식별자
+             * @example [
+             *       "AUTO-1234567890abcdef"
+             *     ]
+             */
+            excludedAutoLinks?: string[] | null;
             links: components["schemas"]["TopologyLinkHint"][];
             units: components["schemas"]["TopologyUnitHint"][];
         };
         /** @description A03 배관 잇기와 장비 종류 지정 입력. 좌표는 mm, y축 위쪽(GET /topology와 같다). floors는 층(to) - 층(from)이다 */
         TopologyHintsInput: {
+            /**
+             * @description 담당자가 해제한 자동 연결의 식별자
+             * @example [
+             *       "AUTO-1234567890abcdef"
+             *     ]
+             */
+            excludedAutoLinks?: string[] | null;
             links?: components["schemas"]["TopologyLinkHint"][] | null;
             units?: components["schemas"]["TopologyUnitHint"][] | null;
         };

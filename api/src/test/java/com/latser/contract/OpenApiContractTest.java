@@ -64,9 +64,10 @@ class OpenApiContractTest {
     @Test
     void topologyHintsInputAllowsOptionalAndOutputRequiresArrays() {
         JsonNode input = schemas.path("TopologyHintsInput");
-        assertThat(strings(input.path("required"))).doesNotContain("links", "units");
+        assertThat(strings(input.path("required"))).doesNotContain("links", "units", "excludedAutoLinks");
         assertThat(isNullable(prop("TopologyHintsInput", "links"))).isTrue();
         assertThat(isNullable(prop("TopologyHintsInput", "units"))).isTrue();
+        assertThat(isNullable(prop("TopologyHintsInput", "excludedAutoLinks"))).isTrue();
 
         JsonNode output = schemas.path("TopologyHints");
         assertThat(strings(output.path("required"))).contains("links", "units");
@@ -343,7 +344,8 @@ class OpenApiContractTest {
                 Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments"),
                 Set.of());
         assertShape("TopologyFragment",
-                Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units", "suggestions"),
+                Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units", "suggestions",
+                        "automaticLinks", "excludedAutomaticLinks", "systemNames", "connectionReasons"),
                 Set.of("holdReason"));
         assertShape("TopologyLinkHint", Set.of("from", "to", "floors"), Set.of("candidate"));
         assertShape("Layer", Set.of("name", "entityCounts", "textSamples"), Set.of("role", "aiCandidate"));

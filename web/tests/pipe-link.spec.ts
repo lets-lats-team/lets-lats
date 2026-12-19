@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Analysis, Project, Topology, TopologyHints } from '../src/api/contracts';
+import type { Analysis, Point, Project, Topology, TopologyHints } from '../src/api/contracts';
 import { a03Body, reanalysisBody } from '../src/lib/reanalysis';
 import { brokenTopology } from '../src/api/mock/topology';
 import { canAddLinks, groupSelected, holdLabel, linkScope, linkSummary } from '../src/lib/topology';
@@ -265,6 +265,43 @@ test.describe('같은 층 연결 후보', () => {
     await expect.poll(() => posted.length).toBe(1);
     expect(posted[0]).toMatchObject({ topologyHints: { links } });
   });
+
+  test('자동 연결 이유를 보고 해제한 식별자를 재분석에 보낸다', async ({ page, isMobile }, testInfo) => {
+    const topology = brokenTopology();
+    const link = { id: 'AUTO-1234567890abcdef', from: [1000, 2000] as Point,
+      to: [3500, 2000] as Point, floors: -2, reason: '배관 계통도와 이름표 2F-01의 소속이 같아 자동으로 이었습니다.', handles: ['A', 'B'] };
+    const fragment = { ...topology.fragments[0], holdReason: null, systemNames: ['2F-01'], automaticLinks: [link] };
+    const posted = await show(page, { ...topology, fragments: [fragment] });
+    await page.goto('/#review?p=pr-1');
+    await expect(page.getByText('자동으로 이은 곳이 1개 있습니다.')).toBeVisible();
+    await page.getByRole('button', { name: '배관 잇기', exact: true }).click();
+    if (isMobile) await page.getByRole('button', { name: '지정 0', exact: true }).click();
+    const saved = page.getByRole('complementary', { name: '지정한 목록' });
+    await expect(saved.getByText(link.reason)).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('automatic-link.png') });
+    await page.getByRole('button', { name: '자동 연결 해제', exact: true }).click();
+    await page.getByRole('button', { name: /적용.*새 분석/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ topologyHints: { excludedAutoLinks: [link.id] } });
+  });
+
+  test('재분석 뒤 해제한 자동 연결 이름과 이유를 보고 다시 허용한다', async ({ page, isMobile }) => {
+    const topology = brokenTopology();
+    const link = { id: 'AUTO-1234567890abcdef', from: [1000, 2000] as Point, to: [3500, 2000] as Point,
+      floors: -2, reason: '배관 계통도와 이름표 2F-01의 소속이 같습니다.', handles: ['A', 'B'] };
+    const fragment = { ...topology.fragments[0], systemNames: ['2F-01'], excludedAutomaticLinks: [link] };
+    const posted = await show(page, { ...topology, fragments: [fragment] },
+      { links: [], units: [], excludedAutoLinks: [link.id] });
+    if (isMobile) await page.getByRole('button', { name: '지정 1', exact: true }).click();
+    const saved = page.getByRole('complementary', { name: '지정한 목록' });
+    await expect(saved.getByText(link.reason)).toBeVisible();
+    await saved.getByRole('button', { name: '해제한 자동 연결 다시 허용' }).click();
+    await page.getByRole('button', { name: /적용.*새 분석/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).not.toHaveProperty('topologyHints');
+  });
 });
 
 /* ---------- 화면 (Mock) ---------- */
@@ -397,7 +434,7 @@ test.describe('배관 잇기 화면', () => {
     // 모아서 한 번에 적용 → 새 분석이 끝나면 결과
     await page.getByRole('button', { name: '적용 · 새 분석 (5)' }).click();
     const dialog = page.getByRole('dialog', { name: '배관 잇기 적용' });
-    await expect(dialog).toContainText('이은 곳 3개, 실외기 · 장비 지정 2개');
+    await expect(dialog).toContainText('이은 곳 3개, 실외기 및 장비 지정 2개, 자동 연결 해제 0개');
     await expect(dialog).toContainText('AI는 다시 부르지 않습니다');
     await dialog.getByRole('button', { name: '적용' }).click();
     await expect(page.getByText('완성된 계통 5개, 아직 못 이은 배관 4묶음')).toBeVisible();

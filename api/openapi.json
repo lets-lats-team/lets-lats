@@ -6707,10 +6707,95 @@
           "systemKey"
         ]
       },
+      "TopologyAutomaticLink" : {
+        "type" : "object",
+        "description" : "배관 계통도와 이름표로 확인한 자동 연결과 근거",
+        "properties" : {
+          "floors" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : -2
+          },
+          "from" : {
+            "type" : "array",
+            "example" : [
+              1000.0,
+              2000.0
+            ],
+            "items" : {
+              "type" : "number",
+              "format" : "double",
+              "example" : 1000.0
+            }
+          },
+          "handles" : {
+            "type" : "array",
+            "example" : [
+              "AF01",
+              "AF02"
+            ],
+            "items" : {
+              "type" : "string",
+              "example" : "AF01"
+            }
+          },
+          "id" : {
+            "type" : "string",
+            "example" : "AUTO-1234567890abcdef"
+          },
+          "reason" : {
+            "type" : "string",
+            "example" : "배관 계통도와 이름표 2F-01의 소속이 같아 자동으로 이었습니다."
+          },
+          "to" : {
+            "type" : "array",
+            "example" : [
+              3500.0,
+              2000.0
+            ],
+            "items" : {
+              "type" : "number",
+              "format" : "double",
+              "example" : 3500.0
+            }
+          }
+        },
+        "required" : [
+          "floors",
+          "from",
+          "handles",
+          "id",
+          "reason",
+          "to"
+        ]
+      },
       "TopologyFragment" : {
         "type" : "object",
         "description" : "계통 또는 아직 실외기에 이어지지 않은 배관 묶음",
         "properties" : {
+          "automaticLinks" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/TopologyAutomaticLink"
+            }
+          },
+          "connectionReasons" : {
+            "type" : "array",
+            "example" : [
+              "이을 끝을 확인해야 합니다."
+            ],
+            "items" : {
+              "type" : "string",
+              "example" : "이을 끝을 확인해야 합니다."
+            }
+          },
+          "excludedAutomaticLinks" : {
+            "type" : "array",
+            "description" : "담당자가 해제한 자동 연결의 좌표와 근거",
+            "items" : {
+              "$ref" : "#/components/schemas/TopologyAutomaticLink"
+            }
+          },
           "holdReason" : {
             "type" : "string",
             "description" : "null이면 완성된 계통. NO_OUTDOOR, DISCONNECTED, CYCLE, MULTIPLE_OUTDOOR, NOT_BINARY, UNKNOWN_UNIT_KIND 등",
@@ -6740,6 +6825,16 @@
             "type" : "string",
             "example" : "OAC-5-1"
           },
+          "systemNames" : {
+            "type" : "array",
+            "example" : [
+              "2F-01"
+            ],
+            "items" : {
+              "type" : "string",
+              "example" : "2F-01"
+            }
+          },
           "terminals" : {
             "type" : "array",
             "items" : {
@@ -6754,10 +6849,14 @@
           }
         },
         "required" : [
+          "automaticLinks",
+          "connectionReasons",
+          "excludedAutomaticLinks",
           "indoorUnitCount",
           "pipes",
           "suggestions",
           "systemKey",
+          "systemNames",
           "terminals",
           "units"
         ]
@@ -6766,6 +6865,22 @@
         "type" : "object",
         "description" : "A04 분석에 적용된 배관 잇기와 장비 종류 지정. 좌표는 mm, y축 위쪽(GET /topology와 같다). floors는 층(to) - 층(from)이다",
         "properties" : {
+          "excludedAutoLinks" : {
+            "type" : "array",
+            "description" : "담당자가 해제한 자동 연결의 식별자",
+            "example" : [
+              "AUTO-1234567890abcdef"
+            ],
+            "items" : {
+              "type" : "string",
+              "description" : "담당자가 해제한 자동 연결의 식별자",
+              "example" : "AUTO-1234567890abcdef",
+              "pattern" : "AUTO-[0-9a-f]{16}"
+            },
+            "maxItems" : 500,
+            "minItems" : 0,
+            "nullable" : true
+          },
           "links" : {
             "type" : "array",
             "items" : {
@@ -6792,6 +6907,22 @@
         "type" : "object",
         "description" : "A03 배관 잇기와 장비 종류 지정 입력. 좌표는 mm, y축 위쪽(GET /topology와 같다). floors는 층(to) - 층(from)이다",
         "properties" : {
+          "excludedAutoLinks" : {
+            "type" : "array",
+            "description" : "담당자가 해제한 자동 연결의 식별자",
+            "example" : [
+              "AUTO-1234567890abcdef"
+            ],
+            "items" : {
+              "type" : "string",
+              "description" : "담당자가 해제한 자동 연결의 식별자",
+              "example" : "AUTO-1234567890abcdef",
+              "pattern" : "AUTO-[0-9a-f]{16}"
+            },
+            "maxItems" : 500,
+            "minItems" : 0,
+            "nullable" : true
+          },
           "links" : {
             "type" : "array",
             "items" : {

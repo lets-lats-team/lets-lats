@@ -102,13 +102,31 @@ final class TopologyBuilder {
                     suggestions.add(new TopologyHints.LinkHint(from, to, 0, key));
                 }
             }
-            fragments.add(new TopologyView.Fragment(entry.systemKey(), holdReason, indoorCount, pipes, terminals, units, suggestions));
+            fragments.add(new TopologyView.Fragment(entry.systemKey(), holdReason, indoorCount, pipes, terminals, units,
+                    suggestions, automaticLinks(graph.path("automaticLinks")), automaticLinks(graph.path("excludedAutomaticLinks")),
+                    strings(graph.path("systemNames")), strings(graph.path("connectionReasons"))));
         }
 
         Preview.Bounds bounds = Double.isFinite(minX)
                 ? new Preview.Bounds(minX, minY, maxX, maxY)
                 : new Preview.Bounds(0.0, 0.0, 0.0, 0.0);
         return new TopologyView(bounds, unmatchedLinkHints, unmatchedUnitHints, fragments);
+    }
+
+    private static List<TopologyView.AutomaticLink> automaticLinks(JsonNode rows) {
+        List<TopologyView.AutomaticLink> automaticLinks = new ArrayList<>();
+        for (JsonNode row : rows) {
+            List<Double> from = point(row.path("from"));
+            List<Double> to = point(row.path("to"));
+            String id = row.path("id").asString("");
+            String reason = row.path("reason").asString("");
+            if (!from.isEmpty() && !to.isEmpty() && id.matches("AUTO-[0-9a-f]{16}") && !reason.isEmpty()
+                    && row.path("floors").isIntegralNumber()) {
+                automaticLinks.add(new TopologyView.AutomaticLink(id, from, to, row.path("floors").asInt(),
+                        reason, strings(row.path("handles"))));
+            }
+        }
+        return automaticLinks;
     }
 
     /** 1.00001 * 1000 같은 IEEE 754 곱셈 꼬리 잡음을 없애면서 원본 정밀도를 그대로 유지한다 */
@@ -126,6 +144,16 @@ final class TopologyBuilder {
         double x = p.path(0).asDouble();
         double y = p.path(1).asDouble();
         return Double.isFinite(x) && Double.isFinite(y) ? List.of(x, y) : List.of();
+    }
+
+    private static List<String> strings(JsonNode values) {
+        List<String> result = new ArrayList<>();
+        for (JsonNode value : values) {
+            if (value.isString()) {
+                result.add(value.asString());
+            }
+        }
+        return result;
     }
 
     record GraphEntry(String systemKey, JsonNode graph) {

@@ -250,6 +250,23 @@ def test_bare_concave_fitting_and_break_symbol_are_not_measured_as_pipe():
     assert len(g["pipes"]) == 3
 
 
+@pytest.mark.parametrize("tip,connected", [((2100, 0), True), ((2600, 0), False)])
+def test_bare_fitting_pipe_ends_inside_after_crossing_a_face(tip, connected):
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (4000, 0))
+    unit(m, (4000, 200))
+    outline = [(2000, -50), (2500, -50), (2500, 50), (2300, 50),
+               (2500, 150), (2500, 250), (2000, 50)]
+    m.add_lwpolyline(outline, close=True, dxfattribs={"layer": "PIPE"})
+    line(m, (0, 0), tip)
+    line(m, (2500, 0), (4000, 0))
+    line(m, (2500, 200), (4000, 200))
+    result = cg.build(doc, ROLES, {})
+    assert bool(result["stats"]["trees"]) == connected
+
+
 def test_convex_pipe_loop_with_three_taps_is_a_cycle():
     doc = blank()
     m = doc.modelspace()

@@ -1,6 +1,8 @@
 # Let's LATS
 
-설비도면(DWG/DXF)에서 실외기 계통의 장비, 배관 연결, 길이를 읽어 LATS에 넣을 계통 초안을 만든다. 담당자는 원본 위치를 보며 값을 확인하고, 확인한 계통은 LATS에서 가져올 수 있는 SHD 파일과 검토표(CSV)로 내보낸다.
+설비도면(DWG/DXF)에서 실외기 계통의 장비, 배관 연결, 길이를 읽어 LATS에 넣을 계통 초안을 만든다. 담당자는 원본 위치를 보며 값을 확인하고 확인한 계통을 LATS에서 가져올 수 있는 SHD 파일과 검토표(CSV)로 내보낸다.
+
+배관 계통도와 평면도의 장비 이름 및 배관 연결 근거가 일치하면 층 사이의 열린 배관 끝을 자동으로 잇는다. 실제 길이를 알 수 없는 구간은 확인이 필요하다. 배관 잇기 화면에서 자동 연결 근거와 남은 연결의 확인 사유를 볼 수 있다. 자동 연결을 해제하거나 담당자가 연결을 지정한 뒤 새 분석을 적용할 수 있다.
 
 ## 구성
 
@@ -19,7 +21,7 @@ React 화면 → Nginx → Spring Boot API → PostgreSQL 작업 큐 → Python 
 
 ## 로컬 개발 환경
 
-PostgreSQL 17.12와 S3 호환 저장소(MinIO)를 Docker Compose로 띄운다. `up --wait`와 Compose 파일의 최상위 `name`을 지원하는 Docker Compose(v2.3.3 이상)가 필요하고, 전체 기동은 v5.6.0에서 확인했다.
+PostgreSQL 17.12와 S3 호환 저장소(MinIO)를 Docker Compose로 띄운다. `up --wait`와 Compose 파일의 최상위 `name`을 지원하는 Docker Compose(v2.3.3 이상)가 필요하다. 전체 기동은 v5.6.0에서 확인했다.
 
 1. `.env.example`을 복사해 `.env`를 만들고 "로컬 Compose" 항목의 값을 채운다. 값이 비어 있으면 Compose가 기동을 멈춘다.
 2. 저장소 루트에서 실행한다. Compose 파일이 `deploy/`에 있어 `--env-file .env`를 꼭 붙인다. 터미널에 같은 이름의 환경 변수가 있으면 `.env`보다 그 값이 먼저 쓰인다.

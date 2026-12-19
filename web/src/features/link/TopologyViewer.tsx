@@ -271,6 +271,11 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           <g key={fr.systemKey + f} className={`tv-frag ${fr.holdReason === null ? 'done' : ''} ${focusOn(focus, f) ? 'on' : ''} ${emphasis(f)}`} data-frag={f}>
             {fr.pipes.map((p, i) => <polyline key={i} points={p.points.map(([x, y]) => L(x, y).join(',')).join(' ')} className="tv-pipe" />)}
             {fr.pipes.map((p, i) => <polyline key={'h' + i} points={p.points.map(([x, y]) => L(x, y).join(',')).join(' ')} className="tv-pipe-hit" />)}
+            {(fr.automaticLinks ?? []).filter((link) => !hints.excludedAutoLinks?.includes(link.id)).map((link) => {
+              const [x1, y1] = L(...link.from);
+              const [x2, y2] = L(...link.to);
+              return <line key={link.id} x1={x1} y1={y1} x2={x2} y2={y2} className="tv-link"><title>{link.reason}</title></line>;
+            })}
             {fr.units.filter((un) => un.kind === 'INDOOR').map((un, i) => {
               const [x, y] = L(un.x, un.y);
               const size = R.small * 1.6;

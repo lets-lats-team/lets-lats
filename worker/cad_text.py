@@ -1251,25 +1251,28 @@ def _infer_columns(
     # 4. 기호 열 찾기
     mark_col: int | None = None
     best_mark_score = 0
-    for j in range(min(n_cols, 4)):
-        if j in used_cols or is_under_component(j):
-            continue
+    for j in range(n_cols):
         own_joined = " ".join(hdr_texts(j)).upper()
         has_mark_hdr = any(w in own_joined for w in ("기호", "장비번호", "기기번호", "MARK", "TAG"))
         non_empty = [cell for cell in col_vals[j] if cell]
         if not non_empty:
+            continue
+        ehp_marks = sum(bool(re.fullmatch(r"(?:\d+(?:\.\d+)?HPEHP|EHP\d+(?:\.\d+)?HP)",
+                                         _compact("".join(cell)).upper())) for cell in non_empty)
+        repeated_ehp = ehp_marks >= 2 and ehp_marks * 2 >= len(non_empty)
+        if j in used_cols or (not repeated_ehp and (j >= 4 or is_under_component(j))):
             continue
         short_codes = sum(
             1 for cell in non_empty
             if len(" ".join(cell)) <= 22 and not all(_PURE_NUM.match(_compact(t)) for t in cell)
         )
         ratio = short_codes / len(non_empty)
-        if not has_mark_hdr and (j > 0 or ratio < 0.7):
+        if not repeated_ehp and not has_mark_hdr and (j > 0 or ratio < 0.7):
             continue
         ko_words = sum(1 for cell in non_empty if sum(1 for ch in " ".join(cell) if "\uac00" <= ch <= "\ud7a3") >= 3)
         if not has_mark_hdr and ko_words > len(non_empty) * 0.5:
             continue
-        score = (50 if has_mark_hdr else 10) + int(ratio * 20) - j * 3
+        score = (100 if repeated_ehp else 50 if has_mark_hdr else 10) + int(ratio * 20) - j * 3
         if score > best_mark_score:
             best_mark_score = score
             mark_col = j
