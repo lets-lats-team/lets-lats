@@ -1,10 +1,10 @@
-import type { Topology, TopologyFragment, TopologyLink } from '../api/contracts';
+import type { Point, Topology, TopologyFragment, TopologyLink, TopologySuggestion } from '../api/contracts';
 
 export const ptKey = (x: number, y: number) => `${x}:${y}`;
 export const canAddLinks = (count: number, links: TopologyLink[]) => count + links.length <= 500;
 
 export function connectionGroups(t: Topology) {
-  const groups = new Map<string, { members: Set<number>; links: TopologyLink[] }>();
+  const groups = new Map<string, { members: Set<number>; links: TopologySuggestion[] }>();
   t.fragments.forEach((fr, f) => {
     for (const link of fr.suggestions ?? []) {
       if (!link.candidate) continue;
@@ -66,6 +66,7 @@ export function linkScope(t: Topology, value: string) {
     const done = key.startsWith('done:');
     if (!done && (outdoors !== 1 || parts.some((p) => p.holdReason === 'NO_OUTDOOR' || p.holdReason === 'MULTIPLE_OUTDOOR'))) {
       indexes.forEach((f) => unknown.add(f));
+      if (key === value) options.set(key, `${fragmentName(parts[0])} (소속 미확인)`);
       continue;
     }
     const count = parts.reduce((n, p) => n + p.indoorUnitCount, 0);
@@ -93,9 +94,29 @@ export function linkScope(t: Topology, value: string) {
 
 export function groupSelected(group: TopologyLink[], links: TopologyLink[]) {
   const selected = links.filter((l) => l.candidate === group[0].candidate);
-  return selected.length === group.length && group.every((row) => selected.some((l) =>
-    l.floors === 0 && l.from[0] === row.from[0] && l.from[1] === row.from[1]
-    && l.to[0] === row.to[0] && l.to[1] === row.to[1]));
+  return selected.length === group.length && group.every((row) => selected.some((l) => sameLink(l, row)));
+}
+
+export const sameLink = (a: TopologyLink, b: TopologyLink) => a.floors === b.floors
+  && (a.candidate ?? null) === (b.candidate ?? null) && ptKey(...a.from) === ptKey(...b.from) && ptKey(...a.to) === ptKey(...b.to);
+
+export const plainLink = ({ from, to, floors, candidate, fromLabel, toLabel }: TopologyLink): TopologyLink => ({ from, to, floors,
+  ...(candidate ? { candidate } : {}), ...(fromLabel ? { fromLabel: fromLabel.slice(0, 500) } : {}), ...(toLabel ? { toLabel: toLabel.slice(0, 500) } : {}) });
+
+export function fragmentName(fr: TopologyFragment, includeKey = true) {
+  const floors = [...new Set([...fr.units, ...fr.terminals].map((p) => p.floor).filter(Boolean))];
+  const names = fr.systemNames?.join(', ') || (includeKey ? fr.systemKey : '');
+  const outdoor = [...fr.units, ...fr.terminals].some((p) => p.kind === 'OUTDOOR');
+  return [floors.join(', '), outdoor ? '실외기' : '', fr.indoorUnitCount ? `실내기 ${fr.indoorUnitCount}대` : '', names, fr.rooms?.[0]]
+    .filter(Boolean).join(' ') || fr.systemKey;
+}
+
+export function pointOwner(fragments: TopologyFragment[], point: Point) {
+  const key = ptKey(...point);
+  const terminals = fragments.filter((fr) => [...fr.terminals, ...fr.units].some((p) => ptKey(p.x, p.y) === key));
+  if (terminals.length) return terminals.length === 1 ? terminals[0] : undefined;
+  const pipes = fragments.filter((fr) => fr.pipes.some((line) => line.points.some((p) => ptKey(...p) === key)));
+  return pipes.length === 1 ? pipes[0] : undefined;
 }
 
 /** 묶음 보류 사유. 새 값이 더해질 수 있어 모르는 값은 "확인 필요" */
@@ -104,6 +125,13 @@ const HOLD: Record<string, string> = {
   NOT_BINARY: '한 점에서 셋 이상으로 갈라짐', UNKNOWN_UNIT_KIND: '장비 종류 모름',
 };
 export const holdLabel = (reason: string | null) => (reason === null ? '완성' : HOLD[reason] ?? '확인 필요');
+
+const LINK_ACTION: Record<string, string> = {
+  NO_OUTDOOR: '실외기 쪽 끝을 이어 주세요.', DISCONNECTED: '남은 열린 끝을 확인하고 이어 주세요.',
+  CYCLE: '고리로 이어진 배관과 기존 지정을 확인해 주세요.', MULTIPLE_OUTDOOR: '잘못 이은 실외기를 확인해 주세요.',
+  UNKNOWN_UNIT_KIND: '종류를 모르는 장비를 확인하고 지정해 주세요.', NOT_BINARY: '분기관과 연결된 배관을 확인해 주세요.',
+};
+export const holdAction = (reason: string | null) => LINK_ACTION[reason ?? ''] ?? '남은 배관 끝과 장비를 확인해 주세요.';
 
 /** 못 이은 배관 묶음: 아직 계통이 아니고 실내기가 달린 묶음(실외기만 있는 묶음은 세지 않는다) */
 export const unlinkedOf = (t: Topology) => t.fragments.filter((f) => f.holdReason !== null && f.indoorUnitCount > 0);

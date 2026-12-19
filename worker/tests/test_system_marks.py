@@ -506,6 +506,59 @@ def test_another_physical_terminal_prevents_unique_open_end():
     assert sm._single_end(g, set(g.kind)) == (None, None)
 
 
+def test_manual_end_protects_component_and_collapsed_alias_without_blocking_neighbor():
+    g = cg._Graph(cg._Reader(ezdxf.new(), {}), 1)
+    root, end, short, neighbor = ("n", 0), ("open", 0), ("open", 1), ("open", 2)
+    for vertex, kind, point in ((root, "OUTDOOR", (0, 0)), (end, "OPEN", (1000, 0)),
+                               (short, "OPEN", (980, 0)), (neighbor, "OPEN", (1050, 0))):
+        g.kind[vertex], g.at[vertex] = kind, point
+    g._edge(root, end, ("riser", 0))
+    g.r.manual_link_points = (g.at[root],)
+    g.manual_link_targets = {g.at[root]: root}
+    assert sm._manual_end(g, end)
+    assert not sm._manual_end(g, neighbor)
+    g.end_aliases[end].append(g.at[short])
+    g.r.manual_link_points = (g.at[short],)
+    g.manual_link_targets = {g.at[short]: short}
+    assert sm._manual_end(g, end)
+    assert not sm._manual_end(g, neighbor)
+    g.manual_link_targets = {g.at[short]: None}
+    assert sm._manual_end(g, end) and sm._manual_end(g, neighbor)
+
+
+def test_disjoint_recommendations_for_one_outdoor_are_alternatives():
+    frames = {(0, 0, 5000, 5000): "1층", (6000, 0, 11000, 5000): "옥상"}
+    root, indoor = ("n", 0), ("n", 1)
+    mark = sm.Mark("A-1", "OUTDOOR", 12, 1, (8000, 2500), 100, ("A",))
+    member = sm.Mark("A-1", "INDOOR", 6, 1, (2000, 2500), 100, ("B",))
+
+    def graph(hints=()):
+        g = cg._Graph(cg._Reader(ezdxf.new(), {}, frames, tuple(frames)), 1)
+        for node, kind, center, handle in ((root, "OUTDOOR", mark.at, "A"), (indoor, "INDOOR", member.at, "B")):
+            g.r.nodes.append(cg.Node(handle, "", "U", "UNIT_LABEL", center, {}, {}, hint=kind))
+            g.kind[node], g.at[node] = kind, center
+            for side in (-1, 1):
+                end = ("open", len(g.r.pipes))
+                point = (center[0]+side*800, center[1])
+                g.kind[end], g.at[end] = "OPEN", point
+                g.r.pipes.append(cg.Pipe(str(end), "", [(*center, 0), (*point, 0)]))
+                g._edge(node, end, ("pipe", end[1]))
+        g.confirmations = list(hints)
+        sm._weak_risers(g, [(root, mark, "옥상")], [(g.component(indoor)[0], [member], "1층")],
+                        {"옥상": 2, "1층": 1}, [mark, member], "소속이 같습니다.")
+        return g
+
+    suggestions = graph().suggestions[root]
+    assert len(suggestions) == 4 and len({s["choiceGroup"] for s in suggestions}) == 1
+    first = suggestions[0]
+    other = next(s for s in suggestions if s["from"] != first["from"] and s["to"] != first["to"])
+    rejected = graph([cg.cad_connections.link_fields(first), cg.cad_connections.link_fields(other)])
+    assert len(rejected.confirmations) == 2 and not rejected.applied_links and not rejected.directed_risers
+    accepted = graph([cg.cad_connections.link_fields(first)])
+    assert not accepted.confirmations and len(accepted.directed_risers) == 1
+    assert accepted.applied_links[root][0]["candidate"] == first["candidate"]
+
+
 def test_disputed_marks_do_not_fill_unlabelled_components(monkeypatch):
     g = cg._Graph(cg._Reader(ezdxf.new(), {}), 1)
     components = []

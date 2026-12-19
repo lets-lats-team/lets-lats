@@ -7,7 +7,7 @@ import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
 import { Icon } from '../../components/Sprite';
 import { useCurrent } from '../../hooks/useCurrent';
-import { useSaveReviews } from '../../hooks/queries';
+import { useSaveReviews, useTopology } from '../../hooks/queries';
 import { go } from '../../lib/router';
 import { fmtM } from '../../lib/util';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
@@ -18,6 +18,7 @@ import { CadViewer } from './CadViewer';
 import { LinkBanner } from '../link/LinkBanner';
 import { SystemSelect } from './SystemSelect';
 import { currentSystem, shdBlockers } from '../../lib/system';
+import { linkScope } from '../../lib/topology';
 import { diameterText, equipmentModel, itemName, nameOfId } from '../../lib/names';
 import { installationHeightNote, installationHeightWarnings, needsFloorHeight, needsLink, originalLengthLabel } from '../../lib/triage';
 
@@ -68,6 +69,10 @@ export function ReviewPage() {
   const { selectedItemId, select, notify } = useUi();
   const actorName = useSession((s) => s.account?.displayName ?? '담당자');
   const save = useSaveReviews(a?.analysisId ?? null, a ?? undefined);
+  const topology = useTopology(a?.analysisId ?? null, !!a);
+  const guidanceKey = `link-guidance:${a?.analysisId}`;
+  const guidanceClosed = useUi((s) => s.guideClosed[guidanceKey]);
+  const closeGuidance = useUi((s) => s.setGuide);
   const [filter, setFilter] = useState<Filter>('ALL');
   const [q, setQ] = useState('');
   const [focusKey, setFocusKey] = useState(0);
@@ -115,6 +120,11 @@ export function ReviewPage() {
 
   const ref = a.reference;
   const sysName = currentSystem(a)?.name ?? '';
+  const sysKey = currentSystem(a)?.systemId;
+  const fragments = topology.data?.fragments.filter((fr) => fr.systemKey === sysKey) ?? [];
+  const linkNeeded = fragments.some((fr) => fr.holdReason != null && (fr.indoorUnitCount === 0 || ['DISCONNECTED', 'NO_OUTDOOR'].includes(fr.holdReason)));
+  const guidance = linkNeeded && !guidanceClosed;
+  const recommendations = topology.data && sysKey ? linkScope(topology.data, `open:${sysKey}`).groups.size : 0;
 
   return (
     <section className="view" id="v-review">
@@ -177,7 +187,12 @@ export function ReviewPage() {
           </div>
         </aside>
         <CadViewer analysis={a} selected={selectedItemId} onSelect={(id) => { pick(id, false); }} focusKey={focusKey}>
-          <Guide view="review" float />
+          {guidance ? <div className="link-guidance card" role="region" aria-label="배관 잇기 안내">
+            <Info kind="warn">{currentSystem(a)?.indoorCount === 0 ? '아직 배관이 이어지지 않아 실외기만 보입니다.' : '이 계통에는 실외기까지 이어지지 않은 배관이 있습니다.'} 배관을 이으면 실내기와 배관이 함께 나타납니다.</Info>
+            {!!recommendations && <p>추천 {recommendations}개를 눌러 바로 이을 수 있습니다.</p>}
+            <div className="row"><button type="button" className="btn b-pri" onClick={() => go('link', projectId, sysKey)}>배관 잇기</button>
+              <button type="button" className="btn b-sec" onClick={() => closeGuidance(guidanceKey, true)}>닫기</button></div>
+          </div> : !linkNeeded && <Guide view="review" float />}
         </CadViewer>
         <aside className="rp" aria-label="상세 검토" aria-live="polite">
           {sel ? <Detail key={sel.itemId + a.reviewVersion} it={sel} a={a} nodes={nodes} onSave={submit} busy={save.isPending} cfx={cfx} setCfx={setCfx} onLocate={() => { setFocusKey((k) => k + 1); setMtab('draw'); }} /> : <div className="sec mut13">도면이나 목록에서 구간을 선택하세요.</div>}

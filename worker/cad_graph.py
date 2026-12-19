@@ -668,6 +668,12 @@ class _Graph:
         self.directed_risers: set[int] = set()   # 수동 배관 잇기 간선 인덱스(u -> v가 +delta)
         self.suggestions = {}
         self.confirmations = []
+        self.applied_links = defaultdict(list)
+        self.blocked_riser_candidates = set()
+        self.riser_pending_parts = []
+        self.manual_link_targets = {}
+        self.floor_levels = {}
+        self.diagram_frames = []
         self.unmeasured = set()
         self.name_links = {}
         self.excluded_name_links = {}
@@ -1192,10 +1198,36 @@ def _unit_hints(g, rows, radius, mm_per_unit=1.0):
     return unmatched
 
 
-def _link_hints(g, rows, radius, mm_per_unit=1.0):
-    if not isinstance(rows, list) or not rows:
-        return 0
-    unmatched = 0
+def _point_floor(g, point):
+    boxes = [box for box in g.r.frames if cad_sheets.contains([box], *point)]
+    if len(boxes) != 1:
+        return {}
+    box = boxes[0]
+    return {"floor": g.r.frames[box], "level": g.floor_levels.get(box)}
+
+
+def _link_label(g, v, point):
+    floor = _point_floor(g, point).get("floor")
+    if v is None or v not in g.kind:
+        return f"{floor or '층 미확인'} 배관 접속점 ({point[0]/g.port_tol:.0f}, {point[1]/g.port_tol:.0f})"
+    vertices, _ = g.component(v)
+    indoor = sum(g.kind[u] == "INDOOR" for u in vertices)
+    names = sorted({g.system_names[u] for u in vertices if u in g.system_names})
+    rooms = sorted({m["room"] for u in vertices if (m := g.unit_memberships.get(u)) and m.get("room")})
+    if any(g.kind[u] == "OUTDOOR" for u in vertices):
+        kind = "실외기" + (f"와 실내기 {indoor}대" if indoor else "")
+    else:
+        kind = f"실내기 {indoor}대" if indoor else "배관 끝"
+    return " ".join(part for part in (floor, kind, ", ".join(names), rooms[0] if rooms else None,
+                                      f"({point[0]/g.port_tol:.0f}, {point[1]/g.port_tol:.0f})") if part)
+
+
+def _link_record(g, row, a=None, b=None):
+    return {**row, **{key + "Label": _link_label(g, v, tuple(value*g.port_tol for value in row[key]))
+                     for key, v in (("from", a), ("to", b))}}
+
+
+def _link_hint_index(g, radius):
     ends = _Grid(radius)
     outdoor_points = defaultdict(list)
     for v in g.kind:
@@ -1218,13 +1250,58 @@ def _link_hints(g, rows, radius, mm_per_unit=1.0):
                 ends.add(p, target)
             if target != v:
                 outdoor_points[target].extend(points)
+    return ends, outdoor_points
+
+
+def _manual_link_conflicts(g, manual_rows, radius, mm_per_unit):
+    ends, _ = _link_hint_index(g, radius)
+
+    def targets(row, manual=False):
+        try:
+            points = [_xy(row[name]) for name in ("from", "to")]
+            vertices = set()
+            for x, y in points:
+                point = (x/mm_per_unit, y/mm_per_unit)
+                vertex = _hint_target(g, point, ends)
+                if manual:
+                    g.manual_link_targets[point] = vertex
+                if vertex is not None:
+                    vertices.add(vertex)
+            return points, vertices
+        except (TypeError, ValueError, KeyError, IndexError, OverflowError):
+            return [], set()
+
+    risers = [(h["candidate"], targets(h)) for h in g.confirmations if str(h.get("candidate", "")).startswith("RISER-")]
+    blocked = set()
+    for i, row in enumerate(manual_rows):
+        points, manual = targets(row, manual=True)
+        for candidate, (riser_points, vertices) in risers:
+            if manual & vertices or any(math.dist(p, q) <= 1 for p in points for q in riser_points):
+                blocked.add(i)
+                g.blocked_riser_candidates.add(candidate)
+    return blocked
+
+
+def _link_hints(g, rows, radius, mm_per_unit=1.0):
+    if not isinstance(rows, list) or not rows:
+        return 0
+    unmatched = 0
+    ends, outdoor_points = _link_hint_index(g, radius)
 
     def picked_open(v, p):
         # 실외기와 말단은 같은 연결 대상으로 변환하되 선택한 위치는 구분한다.
         return g.kind[v] == "OPEN" and all(math.dist(p, g.at[v]) <= math.dist(p, q)
                                           for q in outdoor_points.get(v, ()))
 
+    def unchanged_target(point, target):
+        if point not in g.manual_link_targets:
+            return True
+        prior = g.manual_link_targets[point]
+        return prior is not None and (prior == target or any(math.dist(g.at[prior], alias) <= g.tie
+                                                           for alias in g.end_aliases.get(target, ())))
+
     links = defaultdict(list)
+    records = defaultdict(list)
     gaps = set()
     usage = Counter()
     for h in rows:
@@ -1237,6 +1314,8 @@ def _link_hints(g, rows, radius, mm_per_unit=1.0):
             floors = h.get("floors", 0)
             if a is None or b is None or a == b or type(floors) != int or not math.isfinite(float(floors)):
                 raise ValueError
+            if not unchanged_target(fp, a) or not unchanged_target(tp, b):
+                raise ValueError
             u, v = (a, b) if a < b else (b, a)
             # floors는 층(to) - 층(from). 정규화한 쌍 (u, v) 기준으로 층(v) - 층(u)을 저장한다
             delta = floors if (a, b) == (u, v) else -floors
@@ -1244,6 +1323,7 @@ def _link_hints(g, rows, radius, mm_per_unit=1.0):
             if pair not in links:
                 usage.update(pair)
             links[pair].append(delta)
+            records[pair].append(_link_record(g, h, a, b))
             if (g.r.protect_units and not floors and picked_open(a, fp) and picked_open(b, tp)
                     and g.port_tol < math.dist(g.at[a], g.at[b]) <= 500*g.port_tol):
                 gaps.add(pair)
@@ -1265,6 +1345,7 @@ def _link_hints(g, rows, radius, mm_per_unit=1.0):
         if (u, v) in gaps:
             g.unmeasured.add(e)
         g.directed_risers.add(e)
+        g.applied_links[u].extend(records[u, v])
     return unmatched
 
 
@@ -1462,7 +1543,7 @@ def _geometry(g, verts, edges):
         if v[0] == "n" and g.kind[v] in ("UNIT", "INDOOR", "OUTDOOR"):
             n = g.r.nodes[v[1]]
             candidates.append({"handle": n.handle, "kind": g.kind[v], **({"kindInferred": True} if v in g.inferred else {}),
-                               "x": n.at[0], "y": n.at[1], "layer": n.layer})
+                               "x": n.at[0], "y": n.at[1], "layer": n.layer, **_point_floor(g, n.at)})
     ends = []
     for v in sorted(verts):
         if len(g.adj[v]) != 1:
@@ -1477,7 +1558,7 @@ def _geometry(g, verts, edges):
                 kind = "OPEN"
             else:
                 continue
-            ends.append({"x": x, "y": y, "handle": p.handle, "kind": kind})
+            ends.append({"x": x, "y": y, "handle": p.handle, "kind": kind, **_point_floor(g, (x, y))})
     suggestions = [row for v in sorted(verts) for row in g.suggestions.get(v, ())]
     name_links = [g.name_links[e] for e in sorted(edges) if e in g.name_links]
     excluded_links = [g.excluded_name_links[v] for v in sorted(verts) if v in g.excluded_name_links]
@@ -1485,7 +1566,9 @@ def _geometry(g, verts, edges):
     reasons = sorted({g.name_reasons[v] for v in verts if v in g.name_reasons})
     memberships = [g.unit_memberships[v] for v in sorted(verts) if v in g.unit_memberships]
     diagram_members = [entry for v in sorted(verts) for entry in g.diagram_members.get(v, ())]
+    applied_links = [row for v in sorted(verts) for row in g.applied_links.get(v, ())]
     return {**({"suggestions": suggestions} if suggestions else {}),
+            "appliedLinks": applied_links,
             **({"automaticLinks": name_links} if name_links else {}),
             **({"excludedAutomaticLinks": excluded_links} if excluded_links else {}),
             **({"systemNames": names, "connectionReasons": reasons} if names or reasons else {}),
@@ -1582,19 +1665,39 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     g.outdoor_assemblies(PORT_MM / mm_per_unit)
     unmatched_links, manual = 0, set()
 
-    def apply_links():
+    def apply_links(confirm_risers=None):
         nonlocal unmatched_links, manual
+        manual_rows = [row for row in links if row.get("candidate") is None]
+        blocked = set()
+        mixed = confirm_risers is not None and manual_rows and any(
+            str(row.get("candidate", "")).startswith("RISER-") for row in g.confirmations)
+        if mixed:
+            # 이미 승인한 같은 층 공백을 복구한 상태에서 층간 추천의 근거를 대조한다.
+            if any(str(row.get("candidate", "")).startswith("GAP-") for row in g.confirmations):
+                cad_connections.gaps(g, offer=False)
+            blocked = _manual_link_conflicts(g, manual_rows, radius, mm_per_unit)
+            confirm_risers()
         if frames:
             cad_system_marks.normalize_ends(g)
-        unmatched_links = _link_hints(g, [row for row in links if row.get("candidate") is None], radius, mm_per_unit)
+            if manual_rows and not mixed:
+                blocked = _manual_link_conflicts(g, manual_rows, radius, mm_per_unit)
+        unmatched_links = _link_hints(g, [row for i, row in enumerate(manual_rows) if i not in blocked], radius, mm_per_unit)
         manual = g.directed_risers.copy() if protect else set()
         if frames:
             cad_connections.gaps(g)
-        unmatched_links += len(g.confirmations)
+        unmatched_links += sum(not str(row.get("candidate", "")).startswith("RISER-") for row in g.confirmations)
         _join_owned_fragments(g)
-        return unmatched_links == unmatched_units == 0
+        allow_auto = unmatched_links == unmatched_units == 0
+        unmatched_links += len(blocked)
+        return allow_auto
 
     cad_system_marks.connect(g, all_labels, marks, hints, rows, before_links=apply_links)
+    unmatched_links += sum(str(row.get("candidate", "")).startswith("RISER-") for row in g.confirmations)
+    for root, record, parts in g.riser_pending_parts:
+        vertices, _ = g.component(root)
+        count = sum(not vertices.intersection(part) for part in parts)
+        if count:
+            record["remainingReason"] = f"같은 소속의 배관 {count}묶음이 남았습니다. 다른 배관 끝을 확인해 주세요."
     _attach_tags(reader, scale, labels, g)
     systems, orphan, used = [], [], set()
     short, visible = [], {}
@@ -1709,6 +1812,10 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         result["membershipHeld"] = [{"handle":reader.nodes[v[1]].handle,"reason":g.name_reasons[v]} for v in held]
     if frames:
         result["planFrames"] = tuple(frames)
+        if evidence_points := [tuple(value*g.port_tol for value in p) for rows in g.suggestions.values()
+                               for row in rows for p in row.get("evidence", ())]:
+            result["diagramFrames"] = [box for box in g.diagram_frames
+                                       if any(cad_sheets.contains([box], *p) for p in evidence_points)]
         if existing := [v for v in g.kind if g.kind[v] == "EXISTING_UNIT"]:
             result["existingUnits"] = [{"handle": reader.nodes[v[1]].handle, "x": g.at[v][0], "y": g.at[v][1],
                                         "reason": g.name_reasons[v]} for v in existing]

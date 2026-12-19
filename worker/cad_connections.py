@@ -6,17 +6,26 @@ from . import cad_geometry as geo
 from .cad_sheets import contains
 
 
-def confirm(g, owner, kind, pairs):
+def link_fields(row):
+    return {key: row.get(key) for key in ("from", "to", "candidate", "floors")}
+
+
+def confirm(g, owner, kind, pairs, *, offer=True):
     # 재분석에서 좌표와 묶음 전체가 다시 일치해야 한다. 한 끝만 선택하면 적용하지 않는다.
     coords = sorted((tuple(x/g.port_tol for x in a), tuple(x/g.port_tol for x in b)) for a, b in pairs)
     key = kind + "-" + sha256(repr(coords).encode()).hexdigest()[:16]
     rows = [{"from": list(a), "to": list(b), "candidate": key, "floors": 0} for a, b in coords]
     received = [row for row in g.confirmations if row["candidate"] == key]
-    if len(received) == len(rows) and all(row in received for row in rows):
+    comparable = [link_fields(h) for h in received]
+    if len(received) == len(rows) and all(row in comparable for row in rows):
+        from . import cad_graph as cg
+
         g.confirmations = [row for row in g.confirmations if row["candidate"] != key]
+        g.applied_links[owner].extend(cg._link_record(g, row) for row in rows)
         g.suggestions.pop(owner, None)
         return True
-    g.suggestions[owner] = rows
+    if offer:
+        g.suggestions[owner] = rows
     return False
 
 
@@ -218,7 +227,7 @@ def recoverable(g, fragments, visible):
                 yield row
 
 
-def gaps(g):
+def gaps(g, *, offer=True):
     """두 배관 끝이 서로의 유일한 연결 후보인지 확인한다. 한쪽만 실외기나 입상에 이어져 있어야 한다."""
     if not g.r.frames:
         return
@@ -269,6 +278,6 @@ def gaps(g):
                 or any(min(math.dist(pt, p), math.dist(pt, q)) <= g.port_tol for pt in g.r.manual_points)
                 or _blocked(g, p, q)):
             continue
-        if confirm(g, v, "GAP", [(p, q)]):
+        if confirm(g, v, "GAP", [(p, q)], offer=offer):
             g.kind[v] = g.kind[w] = "PASS"
             g.unmeasured.add(g._edge(v, w, ("riser", 0)))

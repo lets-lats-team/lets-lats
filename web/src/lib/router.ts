@@ -21,8 +21,8 @@ export function parseHash(hash = location.hash): Route {
   return { view, section: view ? '' : path || 'top', projectId: p };
 }
 
-export function go(view: View | string, projectId?: string | null) {
-  location.hash = projectId ? `${view}?p=${encodeURIComponent(projectId)}` : view;
+export function go(view: View | string, projectId?: string | null, system?: string) {
+  location.hash = projectId ? `${view}?p=${encodeURIComponent(projectId)}${system ? `&system=${encodeURIComponent(system)}` : ''}` : view;
 }
 
 export function useRoute(): Route {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
-import type { Point, Topology, TopologyHints, ViewFit } from '../../api/contracts';
+import type { Point, Topology, TopologyHints, TopologySuggestion, ViewFit } from '../../api/contracts';
 import { Icon } from '../../components/Sprite';
 import { useBackground } from '../../hooks/queries';
 import { ptKey } from '../../lib/topology';
@@ -16,7 +16,7 @@ export interface PickRef { kind: 'terminal' | 'unit'; f: number; i: number }
 
 interface VB { x: number; y: number; w: number; h: number }
 
-export function TopologyViewer({ topology, analysisId, hasBackground, hints, used, pick, picks = [], focus, scope, canPick, onPick, onSelectFragment }: {
+export function TopologyViewer({ topology, analysisId, hasBackground, hints, used, pick, picks = [], focus, preview, previewMembers, ranks = [], scope, canPick, onPick, onSelectFragment }: {
   topology: Topology;
   analysisId: string | null;
   hasBackground: boolean;
@@ -27,6 +27,9 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   /** 함께 고른 장비(종류를 한 번에 정할 때). pick과 같은 고리로 표시한다 */
   picks?: PickRef[];
   focus: { f: number; points?: Point[] } | null;
+  preview?: TopologySuggestion[];
+  previewMembers?: Set<number>;
+  ranks?: PickRef[];
   scope?: { primary: Set<number>; related: Set<number> };
   canPick: (p: PickRef) => boolean;
   onPick: (p: PickRef) => void;
@@ -63,7 +66,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     const el = svg.current;
     if (!el) return;
     const ro = new ResizeObserver(([{ contentRect: { width, height } }]) => {
-      if (!width || !height) { setMeasured(false); return; }
+      if (!width || !height) return;
       setPx({ w: width, h: height });
       setMeasured(true);
     });
@@ -93,9 +96,17 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
       fr.units.forEach((p) => include(p.x, p.y));
     });
     if (x0 === Infinity) return fitAll();
-    fitTo(...L(x0, y1), ...L(x1, y0), 0.25);
+    const evidenceFocus = focus?.points?.some((p) => preview?.some((l) => l.evidence?.some((q) => ptKey(...q) === ptKey(...p))));
+    fitTo(...L(x0, y1), ...L(x1, y0), evidenceFocus ? 0.45 : 0.25);
   }, [focus, scope, measured, topology]); // eslint-disable-line react-hooks/exhaustive-deps
-  const emphasis = (f: number) => !scope ? '' : scope.primary.has(f) ? 'primary' : scope.related.has(f) ? 'related' : 'muted';
+  const emphasis = (f: number) => previewMembers?.size ? (previewMembers.has(f) ? 'primary' : 'muted')
+    : !scope ? '' : scope.primary.has(f) ? 'primary' : scope.related.has(f) ? 'related' : 'muted';
+  const zoomPreviewEnd = (side: 'from' | 'to') => {
+    if (!preview?.length) return;
+    const points = preview.map((link) => L(...link[side]));
+    fitTo(Math.min(...points.map(p => p[0])), Math.min(...points.map(p => p[1])),
+      Math.max(...points.map(p => p[0])), Math.max(...points.map(p => p[1])), 0.3);
+  };
 
   const zoomAt = useCallback((f: number, cx?: number, cy?: number) => {
     setVb((v) => {
@@ -201,6 +212,17 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   const archFit = useMemo<ViewFit>(() => ({ minX, maxY, k: 1, ox: 0, oy: 0 }), [minX, maxY]);
   const R = { open: 9 * u, hit: 22 * u, small: 4 * u, unit: 7 * u, ring: 15 * u };
   const pickPt = pick && (pick.kind === 'terminal' ? topology.fragments[pick.f]?.terminals[pick.i] : topology.fragments[pick.f]?.units[pick.i]);
+  const evidencePoints = new Set<string>();
+  const evidenceLabels = new Map<string, { point: Point; count: number }>();
+  preview?.[0]?.evidence?.forEach((point, i) => {
+    const key = ptKey(...point);
+    if (!focus?.points?.some((q) => ptKey(...q) === key)) return;
+    evidencePoints.add(key);
+    const label = preview[0].evidenceLabels?.[i] ?? '계통도 근거';
+    const previous = evidenceLabels.get(label);
+    if (previous) previous.count += 1;
+    else evidenceLabels.set(label, { point, count: 1 });
+  });
 
   /** 실외기 · 종류를 모르는 장비(누를 수 있음) */
   const unitLayer = topology.fragments.map((fr, f) => (
@@ -212,7 +234,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
         const size = R.unit;
         const live = canPick({ kind: 'unit', f, i });
         return (
-          <g key={'u' + i} className={`tv-unit k-${un.kind} ${fr.holdReason === null ? 'done' : ''}`}
+          <g key={'u' + i} className={`tv-unit k-${un.kind} ${fr.holdReason === null ? 'done' : ''} ${pick?.kind === 'terminal' && !live ? 'unavailable' : ''}`}
             {...(live ? { 'data-pick': `unit:${f}:${i}`, tabIndex: 0, role: 'button', 'aria-label': label, onKeyDown: onKey({ kind: 'unit', f, i }) } : { 'aria-hidden': true })}>
             <circle cx={x} cy={y} r={R.hit} className="tv-hit" />
             {un.kind === 'UNIT'
@@ -228,7 +250,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   const openLayer = topology.fragments.map((fr, f) => {
     const opens = fr.terminals.filter((x) => x.kind === 'OPEN');
     return (
-      <g key={'O' + f} className={emphasis(f)}>
+      <g key={'O' + f} className={pick?.kind === 'terminal' && fr.terminals.some((_, i) => canPick({ kind: 'terminal', f, i })) ? 'target' : emphasis(f)}>
         {fr.terminals.map((t, i) => {
           const [x, y] = L(t.x, t.y);
           if (t.kind === 'PENDING_UNIT') {
@@ -244,7 +266,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           const no = opens.length > 1 ? ` ${opens.indexOf(t) + 1}` : '';
           const label = `${fr.systemKey} 열린 끝${no}${taken ? ' · 이음' : ''}`;
           return (
-            <g key={'t' + i} className={`tv-open ${taken ? 'taken' : ''} ${live ? 'live' : ''} ${fr.holdReason === null ? 'done' : ''}`}
+            <g key={'t' + i} className={`tv-open ${taken ? 'taken' : ''} ${live ? 'live' : ''} ${fr.holdReason === null ? 'done' : ''} ${pick?.kind === 'terminal' && !live ? 'unavailable' : ''}`}
               {...(live ? { 'data-pick': `terminal:${f}:${i}`, tabIndex: 0, role: 'button', 'aria-label': label, onKeyDown: onKey({ kind: 'terminal', f, i }) } : { 'aria-hidden': true })}>
               {live && <circle cx={x} cy={y} r={R.hit} className="tv-hit" />}
               <circle cx={x} cy={y} r={R.open} />
@@ -289,9 +311,24 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           </g>
         ))}
         {targetsOnTop ? <>{openLayer}{unitLayer}</> : <>{unitLayer}{openLayer}</>}
-        {focus?.points?.map(([x, y], i) => (
-          <circle key={i} cx={x - minX} cy={maxY - y} r={R.ring} className="tv-ring" />
+        {focus?.points?.filter((p) => !preview?.some((l) => ptKey(...l.from) === ptKey(...p) || ptKey(...l.to) === ptKey(...p))).map(([x, y], i) => (
+          <circle key={i} cx={x - minX} cy={maxY - y} r={evidencePoints.has(ptKey(x, y)) ? R.unit : R.ring} className="tv-ring" />
         ))}
+        {preview?.map((l, i) => {
+          const [x1, y1] = L(...l.from), [x2, y2] = L(...l.to);
+          return <g key={i} className="tv-preview"><line x1={x1} y1={y1} x2={x2} y2={y2} className="tv-link" />
+            <circle cx={x1} cy={y1} r={R.ring} className="tv-ring" /><circle cx={x2} cy={y2} r={R.ring} className="tv-ring" /></g>;
+        })}
+        {Array.from(evidenceLabels, ([label, { point, count }]) => {
+          const [x, y] = L(...point);
+          return <text key={label} x={x} y={y-12*u} fontSize={12*u} className="tv-evidence">{label}{count > 1 && ` × ${count}`}</text>;
+        })}
+        {ranks.map((ref, i) => {
+          const fr = topology.fragments[ref.f];
+          const p = ref.kind === 'unit' ? fr.units[ref.i] : fr.terminals[ref.i];
+          const [x, y] = L(p.x, p.y);
+          return <g key={i} className="tv-rank" pointerEvents="none"><circle cx={x+16*u} cy={y-16*u} r={11*u} /><text x={x+16*u} y={y-16*u} fontSize={13*u} textAnchor="middle" dominantBaseline="central">{i+1}</text></g>;
+        })}
         {/* 지정한 잇기: 점선 */}
         {hints.links.map((l, i) => {
           const [x1, y1] = L(...l.from);
@@ -311,6 +348,10 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           return <circle key={`m${p.f}:${p.i}`} cx={x} cy={y} r={R.ring} className="tv-ring" />;
         })}
       </svg>
+      {!!preview?.length && <div className="tv-ends-nav" aria-label="추천 접속점 확대">
+        <button type="button" className="btn b-sec sm" onClick={() => zoomPreviewEnd('from')}>출발 끝 확대</button>
+        <button type="button" className="btn b-sec sm" onClick={() => zoomPreviewEnd('to')}>도착 끝 확대</button>
+      </div>}
       <div className="tv-tools">
         <button type="button" onClick={() => zoomAt(0.75)} aria-label="확대" title="확대"><Icon name="i-zin" /></button>
         <button type="button" onClick={() => zoomAt(1.33)} aria-label="축소" title="축소"><Icon name="i-zout" /></button>

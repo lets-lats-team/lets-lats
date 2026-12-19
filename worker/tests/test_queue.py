@@ -315,6 +315,9 @@ def test_source_hash_and_reuse_key_are_recorded(db, raw, dxf):
     assert jobs.PARSER_VERSION.startswith("s1-dwg2 s2-attrib1 ")    # 옛 형식 DWG 변환 판과 블록 속성 값을 넣은 레이어 요약 판(L1-ACCURACY)
     assert r["reuse_key"] == jobs.reuse_key(sha, jobs.PARSER_VERSION, {"pipingMode": "NEW_ROUTE", "layerRoles": layer_roles},
                                             {"aiEnabled": False})
+    previous_version = f"s1-dwg2 s2-attrib1 floor1 s3s4-15 s9-4 doc3 ezdxf {ezdxf.__version__}"
+    assert r["reuse_key"] != jobs.reuse_key(sha, previous_version, {"pipingMode": "NEW_ROUTE", "layerRoles": layer_roles},
+                                            {"aiEnabled": False})
 
     # 같은 입력(키 순서만 다름)은 같은 키, 입력이나 AI 동의가 다르면 다른 키
     same, _ = queued(raw, input_json={"pipingMode": "NEW_ROUTE", "layerRoles": layer_roles})
@@ -574,7 +577,7 @@ def test_roles_analysis_stores_systems_and_review_items(db, raw, tmp_path):
     seg1 = next(i for i in items if i["target_key"] == "ODU-1:seg-1:length")
     assert (seg1["shd_required"], seg1["original_json"]["lengthKind"]) == (True, "FIELD_INPUT")
     assert row(raw, analysis)["topology_meta_json"] == {"unmatchedLinkHints": 0, "unmatchedUnitHints": 0}
-    assert "s3s4-15 s9-4" in row(raw, analysis)["parser_version"]
+    assert "s3s4-16 s9-4" in row(raw, analysis)["parser_version"]
 
 
 def test_topology_meta_stores_unmatched_hints_and_is_null_on_first_analysis(db, raw, tmp_path):

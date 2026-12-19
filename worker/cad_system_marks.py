@@ -1130,6 +1130,112 @@ def _floor_levels(g,frames):
     return levels
 
 
+def _riser_row(g, a, b, delta, reason, handles):
+    points = [list(x/g.port_tol for x in g.at[v]) for v in (a, b)]
+    key = "RISER-" + sha256(repr((points, delta, sorted(set(handles)), reason)).encode()).hexdigest()[:16]
+    return {"from": points[0], "to": points[1], "floors": delta, "candidate": key}
+
+
+def _manual_end(g, vertex, aliases=True):
+    points = (g.at[vertex], *g.end_aliases.get(vertex, ())) if aliases else (g.at[vertex],)
+    vertices = g.component(vertex)[0] if g.manual_link_targets else set()
+    for point in g.r.manual_link_points:
+        target = g.manual_link_targets.get(point)
+        if target is not None:
+            if target in vertices or any(math.dist(g.at[target], p) <= g.tie for p in points):
+                return True
+        elif any(math.dist(point, p) <= 500*g.port_tol for p in points):
+            return True
+    return False
+
+
+def _riser_recommendation(g, root, a, b, delta, reason, handles, source=(), strong=False, collapses=(), offer=True,
+                          choice_group=None, allow_confirmation=True):
+    from . import cad_graph as cg
+
+    row = _riser_row(g, a, b, delta, reason, handles)
+    key = row["candidate"]
+    points = (row["from"], row["to"])
+    received = [h for h in g.confirmations if h.get("candidate") == key]
+    if not received and not offer:
+        return False
+    record = cg._link_record(g, row, a, b)
+    if allow_confirmation and key not in g.blocked_riser_candidates and [cg.cad_connections.link_fields(h) for h in received] == [row] and not any(
+            any(math.dist(p, q) <= 1 for p in points for q in (h["from"], h["to"]))
+            for h in g.confirmations if h.get("candidate") != key
+            and str(h.get("candidate", "")).startswith("RISER-")):
+        for collapse in collapses:
+            _collapse_end(g, collapse)
+        for v in (a, b):
+            if g.kind[v] in ("OPEN", "PASS"):
+                g.kind[v] = "PASS"
+        edge = g._edge(a, b, ("riser", delta))
+        g.directed_risers.add(edge)
+        g.unmeasured.add(edge)
+        g.applied_links[root].append(record)
+        g.confirmations.remove(received[0])
+        return True
+    if offer:
+        g.suggestions.setdefault(root, []).append({**record, "reason": reason, "strong": strong,
+                                              "choiceGroup": choice_group,
+                                              "evidenceHandles": sorted({h for m in source for h in m.handles} or set(handles)),
+                                              "evidence": [list(x/g.port_tol for x in m.at) for m in source],
+                                              "evidenceLabels": [f"{m.name} {'실외기' if m.kind == 'OUTDOOR' else '실내기'} {m.quantity}대"
+                                                                 for m in source]})
+    return False
+
+
+def _weak_risers(g, roots, parts, levels, diagram, reason, confirmations_only=False):
+    from . import cad_graph as cg
+
+    if len(roots) != 1:
+        return
+    root, mark, roof = roots[0]
+    if roof not in levels or mark.existing:
+        return
+
+    def eligible(vertices, edges, allowed):
+        return (len(edges) == len(vertices)-1 and not (g.directed_risers | g.auto_risers).intersection(edges)
+                and not any(g.kind[v] in ("OUTDOOR", "INDOOR", "UNIT", "PENDING_UNIT") and g.kind[v] != allowed for v in vertices)
+                and not any(cg._owner(g.r.nodes[v[1]]) is not None for v in vertices if v[0] == "n")
+                and not any(g.edges[e][2][0] == "pipe" and g.r.pipes[g.edges[e][2][1]].handle in
+                            (g.r.pipe_ends.keys() | g.r.pipe_owners.keys()) for e in edges))
+
+    def ends(vertices):
+        return [v for v in sorted(vertices) if g.kind[v] in ("OPEN", "PASS") and len(g.adj[v]) == 1]
+
+    upper, upper_edges = g.component(root)
+    if not eligible(upper, upper_edges, "OUTDOOR"):
+        return
+    # 끝 하나가 없는 경우 실제 실외기 기호를 직접 접속할 위치로 확인한다.
+    a_ends = ends(upper) if upper_edges else [root]
+    choices = []
+    for verts, members, floor in parts:
+        lower, lower_edges = g.component(next(iter(verts)))
+        if (floor not in levels or roof == floor or upper & lower or not lower_edges or not members
+                or any(m.existing for m in members) or not eligible(lower, lower_edges, "INDOOR")):
+            continue
+        b_ends = ends(lower)
+        handles = (*mark.handles, *(h for m in members for h in m.handles), *(h for m in diagram for h in m.handles))
+        for a in a_ends:
+            for b in b_ends:
+                if not confirmations_only and any(_manual_end(g, v) for v in (a,b)):
+                    continue
+                choices.append((a, b, levels[floor]-levels[roof], handles))
+    keys = {_riser_row(g, a, b, delta, reason, handles)["candidate"] for a,b,delta,handles in choices}
+    selected = sum(h.get("candidate") in keys for h in g.confirmations)
+    choice_group = "RISER-" + sha256(repr((g.at[root], mark.handles)).encode()).hexdigest()[:16]
+    for a,b,delta,handles in choices:
+        if _riser_recommendation(g, root, a, b, delta, reason, handles, diagram,
+                                 choice_group=choice_group, allow_confirmation=selected <= 1, offer=not confirmations_only):
+            if len(parts) > 1:
+                g.riser_pending_parts.append((root, g.applied_links[root][-1], [verts for verts, _, _ in parts]))
+            # 같은 실외기의 다른 접속 위치는 재분석한 뒤에만 다시 고를 수 있다.
+            g.suggestions[root] = [row for row in g.suggestions.get(root, ())
+                                   if not row["candidate"].startswith("RISER-")]
+            return
+
+
 def _ehp_assemblies(g, frames, plan_tags, diagram, attrs):
     from . import cad_graph as cg
 
@@ -1456,7 +1562,7 @@ def _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allo
                (g.r.pipe_ends.keys() | g.r.pipe_owners.keys()) for e in upper[1] | lower[1]):
             hold("도면에 기록된 배관 연결을 확인해야 합니다.")
             continue
-        if any(math.dist(p, g.at[v]) <= 500*g.port_tol for p in g.r.manual_link_points for v in (a,b)):
+        if any(_manual_end(g, v, aliases=False) for v in (a,b)):
             hold("담당자가 지정한 배관 끝을 확인해야 합니다.")
             continue
         points = [list(x/g.port_tol for x in g.at[v]) for v in (a,b)]
@@ -1465,6 +1571,9 @@ def _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allo
         if key in excluded:
             g.excluded_name_links[root] = {"id":key,"from":points[0],"to":points[1],"floors":delta,
                                            "reason":reason,"handles":handles}
+        if _riser_recommendation(g, root, a, b, delta, reason, handles, strong=True, offer=key in excluded):
+            continue
+        if key in excluded:
             hold("담당자가 자동 연결을 해제했습니다.")
             continue
         g.kind[a] = g.kind[b] = "PASS"
@@ -1639,6 +1748,7 @@ def connect(g, labels, marks, hints, rows=(), allow_auto=True, before_links=None
                     g.name_reasons.setdefault(v,"장비 이름표가 없거나 실외기 번호를 하나로 확인할 수 없습니다.")
         return
     labels = _labels(g.r, labels)
+    g.diagram_frames = list(_diagram_regions(g.r.borders, labels))
     model_kinds = defaultdict(set)
     for i, mark in marks.items():
         if model := mark.get("MNAME"):
@@ -1648,13 +1758,30 @@ def connect(g, labels, marks, hints, rows=(), allow_auto=True, before_links=None
     powers = schedule_powers(rows)
     attribute_marks = _attribute_marks(g.r, model_kinds)
     scopes = list(sheet_groups(g.r.frames,g.r.borders,g.tie))
+    for frames, _ in scopes:
+        levels = _floor_levels(g, frames)
+        g.floor_levels.update((box, levels.get(floor)) for box, floor in frames.items())
     if before_links is None:
         for frames,borders in scopes:
             _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders, attribute_marks, allow_auto)
         return
     prepared = [_prepare_plans(g, labels, attrs, model_kinds, powers, frames, borders, attribute_marks)
                 for frames,borders in scopes]
-    allow_auto = before_links()
+    def confirm_risers():
+        names, reasons, memberships = g.system_names.copy(), g.name_reasons.copy(), g.unit_memberships.copy()
+        prior = {root: len(records) for root, records in g.applied_links.items()}
+        for (frames,borders), inventory in zip(scopes,prepared):
+            _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders, attribute_marks,
+                           True, inventory, confirmations_only=True)
+        accepted = set().union(*(g.component(root)[0] for root, records in g.applied_links.items()
+                                 if len(records) > prior.get(root, 0)))
+        for current, previous in ((g.system_names, names), (g.name_reasons, reasons), (g.unit_memberships, memberships)):
+            retained = {v: current[v] for v in accepted if v in current}
+            current.clear()
+            current.update(previous)
+            current.update(retained)
+
+    allow_auto = before_links(confirm_risers)
     for (frames,borders), inventory in zip(scopes,prepared):
         _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders, attribute_marks, allow_auto, inventory)
 
@@ -1739,7 +1866,8 @@ def _prepare_plans(g, labels, attrs, model_kinds, powers, frames, borders, attri
     return diagram, plan_tags, number_reasons, zone_inventory, explicit_names, outside
 
 
-def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders, attribute_marks, allow_auto, prepared=None):
+def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders, attribute_marks, allow_auto, prepared=None,
+                   confirmations_only=False):
     from . import cad_graph as cg
 
     if prepared is None:
@@ -1756,6 +1884,8 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
                     g.unit_memberships.pop(v, None)
                     g.name_reasons[v] = f"개체 연결 {', '.join(sorted(owners))}이 서로 달라 이름표 {name}의 소속을 확인해야 합니다."
     if not diagram:
+        if confirmations_only:
+            return
         _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allow_auto)
         _floor_model_membership(g,labels,frames,borders,getattr(g.r,"schedule_rows",()))
         return
@@ -1849,6 +1979,8 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
                     if g.kind[v] == "INDOOR":
                         g.name_reasons[v] = source_reason
         def hold(detail):
+            if confirmations_only:
+                return
             for root, _, _ in roots:
                 prior = g.name_reasons.get(root,"")
                 g.name_reasons[root] = " ".join(dict.fromkeys(part for part in (prior,source_reason,f"이름표 {name}: {detail}") if part))
@@ -1862,11 +1994,15 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
             hold("담당자가 지정한 연결을 먼저 확인해야 합니다.")
             continue
         if len(roots) != 1 or len(parts) != 1:
+            _weak_risers(g, roots, parts, levels, diagram[name],
+                         f"계통도와 이름표 {name}의 소속은 확인했습니다. 실제 이을 배관 끝을 확인해 주세요.", confirmations_only)
             hold(f"실외기 {len(roots)}대와 실내기 배관 {len(parts)}묶음을 확인했습니다. 이을 배관을 지정해야 합니다.")
             continue
         root, mark, roof = roots[0]
         verts, members, floor = parts[0]
         if not g.adj[root]:
+            _weak_risers(g, roots, parts, levels, diagram[name],
+                         f"계통도와 이름표 {name}의 소속이 같습니다. 실외기에 직접 이어질 끝을 확인해 주세요.", confirmations_only)
             hold("실외기에서 입상 또는 실내기 쪽으로 가는 배관을 찾지 못했습니다.")
             continue
         if any(member.existing for member in members):
@@ -1957,10 +2093,11 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
                 hold(f"입상 P{name}의 실제 배관 끝과 이름표가 일치하는지 확인해야 합니다.")
                 continue
         if a is None or b is None:
+            _weak_risers(g, roots, parts, levels, diagram[name],
+                         f"계통도와 이름표 {name}의 소속이 같습니다. 여러 열린 끝에서 이을 곳을 확인해 주세요.", confirmations_only)
             hold("실외기나 실내기 쪽 배관의 열린 끝을 하나로 정할 수 없습니다.")
             continue
-        if any(math.dist(p, q) <= 500*g.port_tol for p in g.r.manual_link_points for v in (a, b)
-               for q in (g.at[v], *g.end_aliases.get(v, ()))):
+        if not confirmations_only and any(_manual_end(g, v) for v in (a, b)):
             hold("담당자가 지정한 배관 끝을 확인해야 합니다.")
             continue
         delta = levels[floor]-levels[roof]
@@ -1976,6 +2113,12 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
         if key in excluded:
             g.excluded_name_links[root] = {"id":key,"from":points[0],"to":points[1],"floors":delta,
                                            "reason":candidate_reason,"handles":evidence}
+        if _riser_recommendation(g, root, a, b, delta, candidate_reason, evidence, diagram[name],
+                                 strong=True, collapses=(top_collapse, floor_collapse), offer=key in excluded and not confirmations_only):
+            continue
+        if confirmations_only:
+            continue
+        if key in excluded:
             hold("담당자가 자동 연결을 해제했습니다.")
             continue
         _collapse_end(g, top_collapse)

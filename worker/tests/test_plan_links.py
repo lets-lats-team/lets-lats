@@ -298,7 +298,7 @@ def test_confirmation_is_all_or_nothing():
         g.confirmations = rows
         assert not cg.cad_connections.confirm(g, 0, "CONTACT", pairs)
         assert g.confirmations == rows
-    g.confirmations = [b, a]
+    g.confirmations = [dict(b, fromLabel="배관 B"), a]
     assert cg.cad_connections.confirm(g, 0, "CONTACT", pairs)
     assert not g.confirmations
 
@@ -324,12 +324,14 @@ def test_outdoor_gap_needs_confirmation(distance, offered):
 def test_floor_gap_preserves_original_pipes(gap, offered):
     g = linked(gap=gap)
     cg.cad_plan_links.connect(g)
+    cg.cad_connections.gaps(g, offer=False)
+    assert not g.suggestions
     cg.cad_connections.gaps(g)
     assert bool(g.suggestions) == offered
     if offered:
         rows, = g.suggestions.values()
         g.confirmations = rows.copy()
-        cg.cad_connections.gaps(g)
+        cg.cad_connections.gaps(g, offer=False)
         assert not g.confirmations
         root, = [v for v in g.kind if g.kind[v] == "OUTDOOR"]
         assert cg._hold_reason(g, *g.component(root)) is None
