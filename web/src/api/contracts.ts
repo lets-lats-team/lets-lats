@@ -335,8 +335,8 @@ export type Point = [number, number];
 /** OPEN만 이을 수 있다. PENDING_UNIT은 장비 접속이 의심되는 위치다. */
 export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | 'PENDING_UNIT' | (string & {});
 export type UnitKind = 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
-export interface TopologyTerminal { x: number; y: number; kind: TerminalKind }
-export interface TopologyUnit { x: number; y: number; kind: UnitKind }
+export interface TopologyTerminal { x: number; y: number; kind: TerminalKind; floor?: string | null; level?: number | null }
+export interface TopologyUnit { x: number; y: number; kind: UnitKind; floor?: string | null; level?: number | null }
 export interface TopologyFragment {
   systemKey: string;
   /** null이면 이미 완성된 계통. NO_OUTDOOR · DISCONNECTED · CYCLE · MULTIPLE_OUTDOOR · NOT_BINARY · UNKNOWN_UNIT_KIND, 새 값이 더해질 수 있다 */
@@ -345,10 +345,12 @@ export interface TopologyFragment {
   pipes: { points: Point[] }[];
   terminals: TopologyTerminal[];
   units: TopologyUnit[];
-  suggestions?: TopologyLink[];
+  suggestions?: TopologySuggestion[];
+  appliedLinks?: TopologyAppliedLink[] | null;
   automaticLinks?: TopologyAutomaticLink[];
   excludedAutomaticLinks?: TopologyAutomaticLink[];
   systemNames?: string[];
+  rooms?: string[];
   connectionReasons?: string[];
 }
 export interface Topology {
@@ -359,7 +361,9 @@ export interface Topology {
   fragments: TopologyFragment[];
 }
 /** from · to는 받은 terminals(실외기면 units) 좌표 그대로. floors: 실외기가 위면 양수, 같은 층 0, 아래면 음수 */
-export interface TopologyLink { from: Point; to: Point; floors: number; candidate?: string | null }
+export interface TopologyLink { from: Point; to: Point; floors: number; candidate?: string | null; fromLabel?: string | null; toLabel?: string | null }
+export interface TopologyAppliedLink extends TopologyLink { remainingReason?: string | null }
+export interface TopologySuggestion extends TopologyAppliedLink { reason?: string; strong?: boolean; choiceGroup?: string | null; evidence?: Point[]; evidenceLabels?: string[]; evidenceHandles?: string[] }
 export interface TopologyUnitHint { x: number; y: number; kind: 'OUTDOOR' | 'INDOOR' }
 export interface TopologyAutomaticLink { id: string; from: Point; to: Point; floors: number; reason: string; handles: string[] }
 export interface TopologyHints { links: TopologyLink[]; units: TopologyUnitHint[]; excludedAutoLinks?: string[] | null }

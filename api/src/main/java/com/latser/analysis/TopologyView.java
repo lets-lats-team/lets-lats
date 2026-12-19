@@ -24,14 +24,43 @@ public record TopologyView(
             List<Terminal> terminals,
             List<Unit> units,
             @Schema(description = "같은 후보 번호의 접속을 모두 확인한 뒤 함께 적용한다. 좌표 단위는 mm다")
-            List<TopologyHints.LinkHint> suggestions,
+            List<Suggestion> suggestions,
+            @Schema(description = "실제로 적용된 배관 잇기 지정과 이름. 옛 분석은 null") @Nullable List<AppliedLink> appliedLinks,
             List<AutomaticLink> automaticLinks,
             @Schema(description = "담당자가 해제한 자동 연결의 좌표와 근거")
             List<AutomaticLink> excludedAutomaticLinks,
             @Schema(example = "[\"2F-01\"]")
             List<String> systemNames,
+            @Schema(example = "[\"회의실\"]") List<String> rooms,
             @Schema(example = "[\"이을 끝을 확인해야 합니다.\"]")
             List<String> connectionReasons) {
+    }
+
+    @Schema(name = "TopologySuggestion", description = "근거를 확인한 배관 연결 후보")
+    public record Suggestion(
+            @Schema(example = "[1000.0, 2000.0]") List<Double> from,
+            @Schema(example = "[3500.0, 2000.0]") List<Double> to,
+            @Schema(example = "-2") int floors,
+            @Schema(example = "RISER-1234567890abcdef") String candidate,
+            @Schema(example = "계통도와 이름표의 소속이 같습니다.") String reason,
+            @Schema(example = "true") boolean strong,
+            @Schema(example = "RISER-1234567890abcdef") @Nullable String choiceGroup,
+            @Schema(example = "[[20000.0, 10000.0]]") List<List<Double>> evidence,
+            @Schema(example = "[\"2F-01 실내기 5대\"]") List<String> evidenceLabels,
+            @Schema(example = "[\"CD52\", \"CD53\"]") List<String> evidenceHandles,
+            @Schema(example = "옥상 실외기 2F-01") @Nullable String fromLabel,
+            @Schema(example = "2층 실내기 5대") @Nullable String toLabel) {
+    }
+
+    @Schema(name = "TopologyAppliedLink", description = "실제 적용된 지정의 원래 좌표와 이름")
+    public record AppliedLink(
+            @Schema(example = "[1000.0, 2000.0]") List<Double> from,
+            @Schema(example = "[3500.0, 2000.0]") List<Double> to,
+            @Schema(example = "-2") int floors,
+            @Schema(example = "RISER-1234567890abcdef") @Nullable String candidate,
+            @Schema(example = "옥상 실외기 2F-01") @Nullable String fromLabel,
+            @Schema(example = "2층 실내기 5대") @Nullable String toLabel,
+            @Schema(example = "같은 소속의 배관 1묶음이 남았습니다.") @Nullable String remainingReason) {
     }
 
     @Schema(name = "TopologyAutomaticLink", description = "배관 계통도와 이름표로 확인한 자동 연결과 근거")
@@ -54,13 +83,17 @@ public record TopologyView(
     public record Terminal(
             @Schema(example = "1200.0") double x,
             @Schema(example = "3400.0") double y,
-            @Schema(example = "OPEN") String kind) {
+            @Schema(example = "OPEN") String kind,
+            @Schema(example = "2층") @Nullable String floor,
+            @Schema(example = "2") @Nullable Integer level) {
     }
 
     @Schema(name = "TopologyUnit", description = "장비 위치(mm). kind는 INDOOR, OUTDOOR, UNIT")
     public record Unit(
             @Schema(example = "1200.0") double x,
             @Schema(example = "3900.0") double y,
-            @Schema(example = "OUTDOOR") String kind) {
+            @Schema(example = "OUTDOOR") String kind,
+            @Schema(example = "옥상") @Nullable String floor,
+            @Schema(example = "4") @Nullable Integer level) {
     }
 }

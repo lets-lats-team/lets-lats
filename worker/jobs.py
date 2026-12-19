@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-15 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-16 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -408,12 +408,12 @@ def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
 SKELETON_GRAPH = {"systems": [{"key": skeleton.SYSTEM_KEY, "graph": skeleton.SNAPSHOT, "items": []}], "items": []}
 
 
-def upload_background(storage, analysis_id, attempt, doc, roles, mm_per_unit, frames=()) -> str | None:
+def upload_background(storage, analysis_id, attempt, doc, roles, mm_per_unit, frames=(), diagram_frames=()) -> str | None:
     """건축 배경과 방 이름을 실행 번호가 붙은 키에 올리고 그 키를 돌려준다. 오래된 실행이 올린 파일은 어디에도 가리키지 않는다.
     만들지 못하거나 올리지 못해도 분석은 이어 간다(경고만 남김)"""
     started = time.perf_counter()
     try:
-        background = cad_background.build(doc, roles, mm_per_unit, frames)
+        background = cad_background.build(doc, roles, mm_per_unit, frames, diagram_frames)
         if background is None:
             return None
         data = cad_background.to_json(background)
@@ -523,7 +523,8 @@ def handle_analysis(db, storage, job: dict) -> None:
             return
     options = {"documents": documents} if documents is not None else {}
     if roles is not None and (key := upload_background(storage, job["id"], job["attempt"], doc, roles,
-                                                      graph.get("mmPerUnit"), graph.get("planFrames", ()))):
+                                                      graph.get("mmPerUnit"), graph.get("planFrames", ()),
+                                                      graph.get("diagramFrames", ()))):
         options["background"] = key
     if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, graph, candidates, roles, **options):
         log.warning("analysis %s 실행 %d은 오래된 실행이라 저장하지 않음", job["id"], job["attempt"])

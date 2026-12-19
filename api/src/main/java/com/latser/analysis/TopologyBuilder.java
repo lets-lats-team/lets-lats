@@ -68,7 +68,7 @@ final class TopologyBuilder {
                 if (kind.isEmpty() || !Double.isFinite(x) || !Double.isFinite(y)) {
                     continue;
                 }
-                terminals.add(new TopologyView.Terminal(x, y, kind));
+                terminals.add(new TopologyView.Terminal(x, y, kind, text(t, "floor"), level(t)));
                 minX = Math.min(minX, x);
                 minY = Math.min(minY, y);
                 maxX = Math.max(maxX, x);
@@ -84,7 +84,7 @@ final class TopologyBuilder {
                 if (!UNIT_KINDS.contains(kind) || !Double.isFinite(x) || !Double.isFinite(y)) {
                     continue;
                 }
-                units.add(new TopologyView.Unit(x, y, kind));
+                units.add(new TopologyView.Unit(x, y, kind, text(c, "floor"), level(c)));
                 minX = Math.min(minX, x);
                 minY = Math.min(minY, y);
                 maxX = Math.max(maxX, x);
@@ -92,25 +92,59 @@ final class TopologyBuilder {
             }
 
             int indoorCount = (int) units.stream().filter(u -> "INDOOR".equals(u.kind())).count();
-            List<TopologyHints.LinkHint> suggestions = new ArrayList<>();
+            List<TopologyView.Suggestion> suggestions = new ArrayList<>();
             // 후보 좌표는 워커에서 수동 지정과 같은 mm 단위로 저장한다.
             for (JsonNode row : graph.path("suggestions")) {
                 List<Double> from = point(row.path("from"));
                 List<Double> to = point(row.path("to"));
                 String key = row.path("candidate").asString("");
-                if (!from.isEmpty() && !to.isEmpty() && key.matches("(CONTACT|GAP)-[0-9a-f]{16}")) {
-                    suggestions.add(new TopologyHints.LinkHint(from, to, 0, key));
+                int floors = row.path("floors").asInt(0);
+                if (!from.isEmpty() && !to.isEmpty() && key.matches("(CONTACT|GAP|RISER)-[0-9a-f]{16}")
+                        && floors >= -100 && floors <= 100 && (key.startsWith("RISER-") || floors == 0)) {
+                    List<List<Double>> evidence = new ArrayList<>();
+                    for (JsonNode p : row.path("evidence")) {
+                        if (!point(p).isEmpty()) evidence.add(point(p));
+                    }
+                    String reason = row.path("reason").asString(key.startsWith("CONTACT-")
+                            ? "실외기 접속면과 배관 끝이 맞닿는 위치입니다." : "서로 마주 보는 유일한 배관 끝입니다.");
+                    suggestions.add(new TopologyView.Suggestion(from, to, floors, key, reason,
+                            row.path("strong").asBoolean(!key.startsWith("RISER-")), text(row, "choiceGroup"),
+                            evidence, strings(row.path("evidenceLabels")), strings(row.path("evidenceHandles")),
+                            text(row, "fromLabel"), text(row, "toLabel")));
                 }
             }
+            List<TopologyView.AppliedLink> appliedLinks = new ArrayList<>();
+            for (JsonNode row : graph.path("appliedLinks")) {
+                List<Double> from = point(row.path("from"));
+                List<Double> to = point(row.path("to"));
+                if (!from.isEmpty() && !to.isEmpty() && row.path("floors").isIntegralNumber()) {
+                    appliedLinks.add(new TopologyView.AppliedLink(from, to, row.path("floors").asInt(),
+                            text(row, "candidate"), text(row, "fromLabel"), text(row, "toLabel"), text(row, "remainingReason")));
+                }
+            }
+            List<String> rooms = new ArrayList<>();
+            for (JsonNode member : graph.path("unitMemberships")) {
+                String room = text(member, "room");
+                if (room != null && !rooms.contains(room)) rooms.add(room);
+            }
             fragments.add(new TopologyView.Fragment(entry.systemKey(), holdReason, indoorCount, pipes, terminals, units,
-                    suggestions, automaticLinks(graph.path("automaticLinks")), automaticLinks(graph.path("excludedAutomaticLinks")),
-                    strings(graph.path("systemNames")), strings(graph.path("connectionReasons"))));
+                    suggestions, graph.path("appliedLinks").isArray() ? appliedLinks : null,
+                    automaticLinks(graph.path("automaticLinks")), automaticLinks(graph.path("excludedAutomaticLinks")),
+                    strings(graph.path("systemNames")), rooms, strings(graph.path("connectionReasons"))));
         }
 
         Preview.Bounds bounds = Double.isFinite(minX)
                 ? new Preview.Bounds(minX, minY, maxX, maxY)
                 : new Preview.Bounds(0.0, 0.0, 0.0, 0.0);
         return new TopologyView(bounds, unmatchedLinkHints, unmatchedUnitHints, fragments);
+    }
+
+    private static String text(JsonNode node, String field) {
+        return node.path(field).isString() ? node.path(field).asString() : null;
+    }
+
+    private static Integer level(JsonNode node) {
+        return node.path("level").isIntegralNumber() ? node.path("level").asInt() : null;
     }
 
     private static List<TopologyView.AutomaticLink> automaticLinks(JsonNode rows) {

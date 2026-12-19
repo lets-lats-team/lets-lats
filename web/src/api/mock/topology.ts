@@ -1,4 +1,5 @@
 import type { Point, Topology, TopologyFragment, TopologyHints } from '../contracts';
+import { fragmentName } from '../../lib/topology';
 
 /**
  * Mock 배관 잇기 데이터(GET /api/analyses/{id}/topology 초안 모양).
@@ -154,6 +155,8 @@ export function brokenTopology(hints?: TopologyHints | null): Topology {
     const b = openAt.get(key(...l.to)) ?? outdoorAt.get(key(...l.to));
     if (a === undefined || b === undefined || !Number.isFinite(l.floors)) { unmatchedLinkHints++; continue; }
     if (a === b) gapLinked.add(a);
+    const fr = frags[a];
+    fr.appliedLinks = [...(fr.appliedLinks ?? []), { ...l, fromLabel: fragmentName(fr), toLabel: fragmentName(frags[b]) }];
     join(a, b);
   }
   for (const u of hints.units) {

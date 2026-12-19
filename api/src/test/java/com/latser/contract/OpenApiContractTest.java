@@ -345,9 +345,11 @@ class OpenApiContractTest {
                 Set.of());
         assertShape("TopologyFragment",
                 Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units", "suggestions",
-                        "automaticLinks", "excludedAutomaticLinks", "systemNames", "connectionReasons"),
-                Set.of("holdReason"));
-        assertShape("TopologyLinkHint", Set.of("from", "to", "floors"), Set.of("candidate"));
+                        "automaticLinks", "excludedAutomaticLinks", "systemNames", "rooms", "connectionReasons"),
+                Set.of("holdReason", "appliedLinks"));
+        assertShape("TopologyLinkHint", Set.of("from", "to", "floors"), Set.of("candidate", "fromLabel", "toLabel"));
+        assertShape("TopologySuggestion", Set.of("from", "to", "floors", "candidate", "reason", "strong", "evidence", "evidenceLabels", "evidenceHandles"),
+                Set.of("choiceGroup", "fromLabel", "toLabel"));
         assertShape("Layer", Set.of("name", "entityCounts", "textSamples"), Set.of("role", "aiCandidate"));
         assertShape("LayerAiCandidate", Set.of("role", "evidenceSamples"), Set.of("status", "reason", "holdCode", "disagreedRoles"));
         assertShape("ManualSourceRef", Set.of("kind", "sourceRefId", "documentId", "note"), Set.of("documentId", "measuredAt"));

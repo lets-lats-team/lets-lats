@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
-import type { Point, TopologyFragment, TopologyHints, TopologyLink } from '../../api/contracts';
+import type { Point, TopologyFragment, TopologyHints, TopologyLink, TopologySuggestion } from '../../api/contracts';
 import { Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Icon } from '../../components/Sprite';
@@ -10,7 +10,7 @@ import { qk, useTopology } from '../../hooks/queries';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { go } from '../../lib/router';
 import { reanalysisBody } from '../../lib/reanalysis';
-import { canAddLinks, groupSelected, holdLabel, linkScope, linkSummary, ptKey } from '../../lib/topology';
+import { canAddLinks, fragmentName, groupSelected, holdAction, holdLabel, linkScope, linkSummary, plainLink, pointOwner, ptKey, sameLink } from '../../lib/topology';
 import { useUi } from '../../store/uiStore';
 import { TopologyViewer, type PickRef } from './TopologyViewer';
 import { confirmedCount } from '../../lib/names';
@@ -35,13 +35,16 @@ export function PipeLinkPage() {
   /** 종류를 모르는 장비를 여러 대 골라 한 번에 정한다. 장비를 누를 때마다 넣고 빼며, 끝을 고르면 비운다 */
   const [unitPicks, setUnitPicks] = useState<PickRef[]>([]);
   const [focus, setFocus] = useState<{ f: number; points?: Point[] } | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [history, setHistory] = useState<TopologyHints[]>([]);
   const [scopeKey, setScopeKey] = useState('');
   /** 층 수를 물어볼 잇기 */
-  const [ask, setAsk] = useState<{ from: Point; to: Point; toOutdoor: boolean; label: string } | null>(null);
+  const [ask, setAsk] = useState<{ from: Point; to: Point; fromLevel?: number | null; toLevel?: number | null; toOutdoor: boolean; label: string; fromLabel: string; toLabel: string } | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
-  const [mtab, setMtab] = useState<'list' | 'draw' | 'hints'>('draw');
+  const [mtab, setMtab] = useState<'list' | 'draw' | 'recommend' | 'hints'>('draw');
+  const drawing = useRef<HTMLDivElement>(null);
   /** 실내기 연결이 없는 묶음 접힘. 도면에서 그 묶음을 고르면 연다 */
   const [zeroOpen, setZeroOpen] = useState(false);
 
@@ -52,7 +55,10 @@ export function PipeLinkPage() {
     setPick(null);
     setUnitPicks([]);
     setZeroOpen(false);
-    setScopeKey('');
+    const key = new URLSearchParams(location.hash.split('?')[1]).get('system');
+    setScopeKey(key ? `open:${key}` : '');
+    setPreview(null);
+    setHistory([]);
     setFocus(null);
     setAsk(null);
     setConfirm(false);
@@ -64,7 +70,18 @@ export function PipeLinkPage() {
     return () => removeEventListener('keydown', k);
   }, [ask, confirm]);
 
+  useEffect(() => {
+    if (focus && mtab === 'draw' && window.matchMedia('(max-width: 980px)').matches) {
+      drawing.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [focus, mtab]);
+
   const scope = useMemo(() => topo.data && linkScope(topo.data, scopeKey), [topo.data, scopeKey]);
+  useEffect(() => {
+    if (!scope || !scopeKey || scope.options.has(scopeKey)) return;
+    const completed = scopeKey.replace(/^open:/, 'done:');
+    setScopeKey(scope.options.has(completed) ? completed : '');
+  }, [scope, scopeKey]);
   /** 이미 이은 열린 끝. 한 끝은 한 번만 잇는다 */
   const used = useMemo(() => {
     const s = new Set<string>();
@@ -105,14 +122,25 @@ export function PipeLinkPage() {
 
   const { topology: t, groups, primary, related, unknown, readOnly, options } = scope;
   const frags = t.fragments;
+  const updateHints = (next: TopologyHints) => {
+    setHistory((prior) => [...prior, hints]);
+    setHints(next);
+  };
+  const undo = () => {
+    if (!history.length) return;
+    setHints(history[history.length - 1]);
+    setHistory(history.slice(0, -1));
+    setPick(null);
+  };
   const changeScope = (value: string) => {
     setScopeKey(value);
     setPick(null);
     setUnitPicks([]);
     setFocus(null);
+    setPreview(null);
     setZeroOpen(!!value);
   };
-  const cancelGroup = (key: string) => setHints({ ...hints, links: hints.links.filter((l) => l.candidate !== key) });
+  const cancelGroup = (key: string) => updateHints({ ...hints, links: hints.links.filter((l) => l.candidate !== key) });
   const list = frags.map((fr, f) => ({ fr, f })).filter(({ f }) => !scopeKey || primary.has(f) || related.has(f));
   const pending = list.reduce((sum, { fr }) => sum + fr.terminals.filter((t) => t.kind === 'PENDING_UNIT').length, 0);
   const open = list.filter(({ fr }) => fr.holdReason !== null && fr.indoorUnitCount > 0).sort((x, y) => y.fr.indoorUnitCount - x.fr.indoorUnitCount);
@@ -126,17 +154,14 @@ export function PipeLinkPage() {
   const done = list.filter(({ fr }) => fr.holdReason === null);
   const sum = linkSummary(t);
   const excluded = hints.excludedAutoLinks ?? [];
+  const restored = new Set(frags.flatMap((fr) => fr.excludedAutomaticLinks ?? []).filter((auto) => hints.links.some((l) =>
+    ptKey(...l.from) === ptKey(...auto.from) && ptKey(...l.to) === ptKey(...auto.to))).map((l) => l.id));
+  const visibleExcluded = excluded.filter((id) => !restored.has(id));
   const changed = JSON.stringify(hints) !== JSON.stringify({ links: applied?.links ?? [], units: applied?.units ?? [], excludedAutoLinks: applied?.excludedAutoLinks ?? [] });
-  const total = hints.links.length + hints.units.length + excluded.length;
+  const total = hints.links.length + hints.units.length + visibleExcluded.length;
 
-  const nameOf = (p: Point, kind: 'end' | 'outdoor') => {
-    const k = ptKey(...p);
-    for (const fr of frags) {
-      if (kind === 'end' && fr.terminals.some((x) => x.kind === 'OPEN' && ptKey(x.x, x.y) === k)) return `${fr.systemKey} 끝`;
-      if (kind === 'end' && fr.units.some((x) => ptKey(x.x, x.y) === k)) return `${fr.systemKey} 장비`;
-      if (kind === 'outdoor' && fr.units.some((x) => ptKey(x.x, x.y) === k)) return `${fr.systemKey} 실외기`;
-    }
-    return kind === 'end' ? '열린 끝' : '실외기';
+  const nameOf = (p: Point, kind: 'end' | 'outdoor', fr = pointOwner(frags, p)) => {
+    return `${(fr ? fragmentName(fr) : kind === 'outdoor' ? '실외기' : '배관 끝').slice(0, 450)} (${p.map(Math.round).join(', ')})`;
   };
   const isOutdoorAt = (p: Point) => frags.some((fr) => fr.units.some((x) => x.kind === 'OUTDOOR' && ptKey(x.x, x.y) === ptKey(...p)));
 
@@ -147,9 +172,11 @@ export function PipeLinkPage() {
     const end = p.kind === 'terminal' ? fr.terminals[p.i] : null;
     if (end && (end.kind !== 'OPEN' || fr.holdReason === null || used.has(ptKey(end.x, end.y)))) return false;
     if (unit?.kind === 'INDOOR') return false;
+    if (unit?.kind === 'UNIT' && pick?.kind === 'terminal') return false;
     if (unit?.kind === 'OUTDOOR') {
       if (pick?.kind !== 'terminal') return false;
-      if (scopeKey === 'unknown') return true;
+      if (used.has(ptKey(unit.x, unit.y))) return false;
+      if (scopeKey === 'unknown' || unknown.has(pick.f)) return true;
     }
     if (!scopeKey) return true;
     if (fr.holdReason === null) return false;
@@ -157,18 +184,19 @@ export function PipeLinkPage() {
     if (pick?.kind !== 'terminal') return primary.has(p.f) || unknown.has(p.f);
     // 한쪽은 반드시 선택한 범위에 있어야 한다.
     if (!primary.has(pick.f)) return primary.has(p.f) || (!!end && pick.f === p.f && pick.i === p.i);
-    return scopeKey === 'unknown' || primary.has(p.f) || unknown.has(p.f);
+    return scopeKey === 'unknown' || unknown.has(pick.f) || primary.has(p.f) || unknown.has(p.f) || related.has(p.f);
   };
   const onPick = (p: PickRef) => {
     if (!canPick(p)) return;
     const fr = frags[p.f];
     if (!fr) return;
+    setPreview(null);
     if (p.kind === 'unit') {
       const un = fr.units[p.i];
       if (un.kind === 'UNIT') {
-        // 같은 장비를 다시 누르면 뺀다. 끝을 고른 중이었으면 그 고름을 버리고 장비 고르기로 바꾼다
+        // 같은 장비를 다시 누르면 뺀다.
         const on = unitPicks.some((x) => x.f === p.f && x.i === p.i);
-        const next = on ? unitPicks.filter((x) => !(x.f === p.f && x.i === p.i)) : [...(pick?.kind === 'terminal' ? [] : unitPicks), p];
+        const next = on ? unitPicks.filter((x) => !(x.f === p.f && x.i === p.i)) : [...unitPicks, p];
         setUnitPicks(next);
         setPick(next[next.length - 1] ?? null);
         return;
@@ -177,7 +205,9 @@ export function PipeLinkPage() {
       if (!pick || pick.kind !== 'terminal') return notify('먼저 이을 열린 끝을 누르세요.');
       const from = frags[pick.f].terminals[pick.i];
       const suffix = fr.holdReason === null ? ' (완성된 계통)' : '';
-      setAsk({ from: [from.x, from.y], to: [un.x, un.y], toOutdoor: true, label: `${frags[pick.f].systemKey} 끝 → ${fr.systemKey} 실외기${suffix}` });
+      chooseLink({ from: [from.x, from.y], to: [un.x, un.y], fromLevel: from.level, toLevel: un.level,
+        fromLabel: nameOf([from.x, from.y], 'end', frags[pick.f]), toLabel: nameOf([un.x, un.y], 'outdoor', fr),
+        toOutdoor: true, label: `${fragmentName(frags[pick.f])} → ${fragmentName(fr)}${suffix}` });
       return;
     }
     const term = fr.terminals[p.i];
@@ -185,20 +215,28 @@ export function PipeLinkPage() {
     if (!pick || pick.kind !== 'terminal') { setPick(p); setUnitPicks([]); return; }
     const from = frags[pick.f].terminals[pick.i];
     if (from.x === term.x && from.y === term.y) { setPick(null); return; }
-    setAsk({ from: [from.x, from.y], to: [term.x, term.y], toOutdoor: false, label: `${frags[pick.f].systemKey} 끝 → ${fr.systemKey} 끝` });
+    chooseLink({ from: [from.x, from.y], to: [term.x, term.y], fromLevel: from.level, toLevel: term.level,
+      fromLabel: nameOf([from.x, from.y], 'end', frags[pick.f]), toLabel: nameOf([term.x, term.y], 'end', fr),
+      toOutdoor: false, label: `${fragmentName(frags[pick.f])} → ${fragmentName(fr)}` });
   };
-  const addLink = (floors: number) => {
-    if (!ask) return;
+  const addLink = (floors: number, row = ask) => {
+    if (!row) return;
+    if (Math.abs(floors) > 100) return notify('층 차이는 100층까지 지정할 수 있습니다.');
     if (hints.links.length >= 500) return notify('배관 연결은 500곳까지 지정할 수 있습니다.');
-    setHints({ ...hints, links: [...hints.links, { from: ask.from, to: ask.to, floors }] });
+    updateHints({ ...hints, links: [...hints.links, { from: row.from, to: row.to, floors,
+      fromLabel: row.fromLabel, toLabel: row.toLabel }] });
     setAsk(null);
     setPick(null);
+  };
+  const chooseLink = (row: NonNullable<typeof ask>) => {
+    if (row.fromLevel != null && row.toLevel != null) addLink(row.toLevel - row.fromLevel, row);
+    else setAsk(row);
   };
   const outdoorHere = () => {
     if (!pick || pick.kind !== 'terminal' || (scopeKey && !primary.has(pick.f))) return;
     if (hints.units.length >= 500) return notify('장비는 500대까지 지정할 수 있습니다.');
     const term = frags[pick.f].terminals[pick.i];
-    setHints({ ...hints, units: [...hints.units, { x: term.x, y: term.y, kind: 'OUTDOOR' }] });
+    updateHints({ ...hints, units: [...hints.units, { x: term.x, y: term.y, kind: 'OUTDOOR' }] });
     setPick(null);
   };
   /** 고른 장비 모두에 같은 종류를 정한다 */
@@ -209,12 +247,87 @@ export function PipeLinkPage() {
     const keys = new Set(uns.map((un) => ptKey(un.x, un.y)));
     const units = [...hints.units.filter((h) => !keys.has(ptKey(h.x, h.y))), ...uns.map((un) => ({ x: un.x, y: un.y, kind }))];
     if (units.length > 500) return notify('장비는 500대까지 지정할 수 있습니다.');
-    setHints({ ...hints, units });
+    updateHints({ ...hints, units });
     setPick(null);
     setUnitPicks([]);
   };
   const focusOn = (f: number, points?: Point[]) => { setFocus({ f, points }); setMtab('draw'); };
   const showLinks = (links: TopologyLink[]) => focusOn(-1, links.flatMap((l) => [l.from, l.to]));
+  const strong = (links: TopologySuggestion[]) => links.every((l) => l.strong ?? !l.candidate?.startsWith('RISER-'));
+  const recommendations = [...groups.entries()].filter(([, group]) => !groupSelected(group.links, hints.links))
+    .sort((a, b) => Number(strong(b[1].links)) - Number(strong(a[1].links)));
+  const chosenKeys = new Set(hints.links.map((l) => l.candidate));
+  const selectedChoices = new Set(t.fragments.flatMap((fr) => fr.suggestions ?? [])
+    .filter((l) => l.choiceGroup && chosenKeys.has(l.candidate)).map((l) => l.choiceGroup));
+  const choiceTaken = (links: TopologySuggestion[]) => !!links[0].choiceGroup && selectedChoices.has(links[0].choiceGroup);
+  const pointsOf = (links: TopologyLink[]) => links.flatMap((l) => [ptKey(...l.from), ptKey(...l.to)]);
+  const canRecommend = (links: TopologySuggestion[]) => canAddLinks(hints.links.length, links)
+    && !choiceTaken(links) && !pointsOf(links).some((p) => used.has(p));
+  const wasExcluded = (links: TopologyLink[]) => frags.some((fr) => fr.excludedAutomaticLinks?.some((a) => links.some((l) =>
+    ptKey(...a.from) === ptKey(...l.from) && ptKey(...a.to) === ptKey(...l.to))));
+  const showRecommendation = (key: string, links: TopologySuggestion[]) => {
+    setPreview(key);
+    setPick(null);
+    setUnitPicks([]);
+    showLinks(links);
+  };
+  const applyRecommendations = (keys: string[]) => {
+    const next = [...hints.links];
+    const occupied = new Set(used);
+    const choices = new Set(selectedChoices);
+    for (const key of keys) {
+      const group = groups.get(key);
+      if (!group || !canAddLinks(next.length, group.links) || pointsOf(group.links).some((p) => occupied.has(p))) continue;
+      const choice = group.links[0].choiceGroup;
+      if (choice && choices.has(choice)) continue;
+      next.push(...group.links.map((l) => plainLink({ ...l, fromLabel: l.fromLabel ?? nameOf(l.from, 'end'),
+        toLabel: l.toLabel ?? nameOf(l.to, isOutdoorAt(l.to) ? 'outdoor' : 'end') })));
+      pointsOf(group.links).forEach((p) => occupied.add(p));
+      if (choice) choices.add(choice);
+    }
+    if (next.length === hints.links.length) return;
+    updateHints({ ...hints, links: next });
+    setPick(null);
+    setUnitPicks([]);
+    const following = recommendations.find(([, group]) => !groupSelected(group.links, next)
+      && !choices.has(group.links[0].choiceGroup) && pointsOf(group.links).every((p) => !occupied.has(p)));
+    if (following) showRecommendation(following[0], following[1].links);
+    else { setPreview(null); setMtab('hints'); }
+  };
+  const selectedRecommendation = preview ? groups.get(preview)?.links : undefined;
+  const strongAvailable = recommendations.filter(([, group]) => strong(group.links) && !wasExcluded(group.links) && canRecommend(group.links));
+  const batch = strongAvailable.filter(([key, group]) => !strongAvailable.some(([other, candidate]) => {
+    if (key === other) return false;
+    const occupied = new Set(pointsOf(candidate.links));
+    return pointsOf(group.links).some((p) => occupied.has(p));
+  }));
+  const partners = pick?.kind === 'terminal' ? frags.flatMap((fr, f) => [
+    ...fr.terminals.map((p, i) => ({ point: p, ref: { kind: 'terminal' as const, f, i } })),
+    ...fr.units.filter((p) => p.kind === 'OUTDOOR').map((p) => ({ point: p, ref: { kind: 'unit' as const, f, i: fr.units.indexOf(p) } })),
+  ]).filter(({ ref }) => !(ref.kind === pick.kind && ref.f === pick.f && ref.i === pick.i) && canPick(ref)) : [];
+  const origin = pick?.kind === 'terminal' ? frags[pick.f].terminals[pick.i] : null;
+  const evidenceRanks = new Map<string, number>();
+  if (origin) {
+    const first = ptKey(origin.x, origin.y);
+    for (const { links } of groups.values()) for (const link of links) {
+      const a = ptKey(...link.from), b = ptKey(...link.to);
+      const partner = a === first ? b : b === first ? a : null;
+      if (partner) evidenceRanks.set(partner, Math.max(evidenceRanks.get(partner) ?? 0, link.strong ? 2 : 1));
+    }
+  }
+  const evidencePartner = (p: { x: number; y: number }) => evidenceRanks.get(ptKey(p.x, p.y)) ?? 0;
+  const distance = (p: { x: number; y: number; level?: number | null }) => origin && (origin.level == null || p.level === origin.level)
+    ? Math.hypot(p.x-origin.x, p.y-origin.y) : Number.MAX_VALUE;
+  const rank = origin ? partners.sort((a, b) => evidencePartner(b.point) - evidencePartner(a.point)
+    || distance(a.point) - distance(b.point)).slice(0, 3) : [];
+  const resultOf = (link: TopologyLink) => {
+    for (const fr of frags) {
+      const row = fr.appliedLinks?.find((l) => sameLink(l, link));
+      if (row) return { row, fr };
+    }
+    return undefined;
+  };
+  const titleOf = (l: TopologySuggestion) => `${l.fromLabel ?? nameOf(l.from, 'end')} → ${l.toLabel ?? nameOf(l.to, isOutdoorAt(l.to) ? 'outdoor' : 'end')}`;
   const singleGroup = scopeKey && groups.size === 1 ? [...groups.values()][0] : null;
   const focusDrawing = (f: number) => {
     if (scopeKey && !primary.has(f) && (readOnly || (!related.has(f) && !unknown.has(f)))) return;
@@ -248,7 +361,7 @@ export function PipeLinkPage() {
       <div className="vh">
         <div>
           <h1>배관 잇기</h1>
-          <p>자동으로 잇지 못한 배관의 열린 끝을 실외기나 다른 끝과 이어 주세요. 모아서 [적용]을 한 번 누르면 새 분석으로 계통을 다시 찾습니다. AI는 다시 부르지 않습니다.</p>
+          <p>추천을 선택하거나 배관 끝을 직접 이어 주세요. [적용]하면 AI 호출 없이 계통을 다시 분석합니다.</p>
         </div>
         <span className="sp" />
         <button className="btn b-ghost sm" onClick={() => go('review', projectId)}>계통 · 도면으로</button>
@@ -285,41 +398,13 @@ export function PipeLinkPage() {
         장비 접속이 의심되는 {pending}곳은 도면에 ×로 표시했습니다. 이 위치는 이을 수 없습니다. 레이어 역할에서 장비가 그려진 레이어를 확인해 주세요.
       </Info>}
       <div className="mtabs lk-tabs">
-        {(['list', 'draw', 'hints'] as const).map((m) => (
-          <button key={m} className="chip" aria-pressed={mtab === m} onClick={() => setMtab(m)}>{{ list: groups.size ? `연결 후보 ${groups.size}` : `못 이은 배관 ${open.length}`, draw: '도면', hints: `지정 ${total}` }[m]}</button>
+        {(['list', 'recommend', 'draw', 'hints'] as const).map((m) => (
+          <button key={m} className="chip" aria-pressed={mtab === m} onClick={() => setMtab(m)}>{{ list: `배관 ${open.length}`, recommend: `추천 ${recommendations.length}`, draw: '도면', hints: `지정 ${total}` }[m]}</button>
         ))}
       </div>
 
       <div className="lk" data-m={mtab}>
         <aside className="lk-list card" aria-label="못 이은 배관 묶음">
-          {groups.size > 0 && <>
-            <b className="lk-h">연결 후보 {groups.size}묶음</b>
-            <span className="mut12">위치를 확인한 뒤 선택해 주세요. 빈 구간의 길이는 적용 후 직접 확인해야 합니다.</span>
-            {Array.from(groups, ([key, { members, links }]) => {
-              const selected = groupSelected(links, hints.links);
-              const stale = !selected && hints.links.some((l) => l.candidate === key);
-              const blocked = links.some((l) => used.has(ptKey(...l.from)) || used.has(ptKey(...l.to)));
-              return <div key={key}>
-                <button type="button" className={`lk-item ${selected ? 'on' : ''}`} onClick={() => showLinks(links)}>
-                  <b>{[...new Set([...members].map((f) => frags[f].systemKey))].join(' ↔ ')} {key.startsWith('CONTACT-') ? '실외기 접속' : '배관 공백'} 보기</b>
-                  {links.map(({ from, to }) => <span className="mut12" key={ptKey(...from)}>
-                    {Math.hypot(to[0]-from[0], to[1]-from[1]).toFixed(3)} mm
-                    <br />({from.map(Math.round).join(', ')}) → ({to.map(Math.round).join(', ')})
-                  </span>)}
-                </button>
-                {stale && <p className="mut12">이전 지정이 현재 후보와 다릅니다. 지우고 다시 선택해 주세요.</p>}
-                <button type="button" className="btn b-sec sm" disabled={!selected && !stale && (blocked || !canAddLinks(hints.links.length, links))}
-                  onClick={() => {
-                    if (selected || stale) cancelGroup(key);
-                    else setHints({ ...hints, links: [...hints.links, ...links] });
-                    setPick(null);
-                    setUnitPicks([]);
-                  }}>
-                  {stale ? '이전 지정 지우기' : selected ? '선택 취소' : links.length > 1 ? `접속 ${links.length}곳 함께 선택` : '연결 선택'}
-                </button>
-              </div>;
-            })}
-          </>}
           <b className="lk-h">이어야 할 묶음 <span className="num">{open.length}</span>개 <span className="mut12">실내기 많은 순</span></b>
           <ul>
             {open.map(({ fr, f }) => <FragmentItem key={f} fr={fr} on={focus?.f === f} used={used} onClick={() => focusOn(f)} />)}
@@ -338,12 +423,18 @@ export function PipeLinkPage() {
           {!scopeKey && done.length > 0 && <p className="mut12">완성된 계통 {new Set(done.map(({ fr }) => fr.systemKey)).size}개는 도면에 흐리게 보입니다.</p>}
         </aside>
 
-        <div className="lk-draw">
+        <div className="lk-draw" ref={drawing}>
           <div className="lk-step" role="status">
-            {readOnly ? <span>완성된 계통은 조회만 가능합니다.</span>
+            {selectedRecommendation?.length ? <>
+              <span><b>{titleOf(selectedRecommendation[0])}</b><br />{selectedRecommendation[0].reason ?? '배관 접속 위치를 확인해 주세요.'}</span>
+              <button className="btn b-sec sm" onClick={() => showLinks(selectedRecommendation)}>연결 위치 보기</button>
+              <button className="btn b-pri sm" disabled={!canRecommend(selectedRecommendation)} onClick={() => applyRecommendations([preview!])}>잇기</button>
+              <button className="btn b-ghost sm" onClick={() => setPreview(null)}>취소</button>
+            </> : readOnly ? <span>완성된 계통은 조회만 가능합니다.</span>
               : !picked ? <span><b>1.</b> <b>빨간 점</b>을 누르세요. 빨간 점은 아직 이어지지 않은 배관 끝입니다. 종류를 모르는 장비(마름모)를 누르면 종류를 정할 수 있습니다.</span>
               : pick!.kind === 'terminal' ? <>
-                <span><b>2.</b> <b>{picked.fr.systemKey}</b>의 끝을 골랐습니다. 이을 다른 <b>빨간 점</b>이나 <b>실외기</b>(채운 사각형)를 누르세요. 배관 선 중간에는 이을 수 없습니다.</span>
+                <span><b>2.</b> <b>{fragmentName(picked.fr)}</b>의 끝을 골랐습니다. 진하게 표시된 끝이나 실외기를 누르세요.</span>
+                {rank.map(({ point, ref }, i) => <button key={`${ref.kind}:${ref.f}:${ref.i}`} type="button" className="btn b-sec sm" onClick={() => focusOn(ref.f, [[point.x, point.y]])}>{i+1}. {point.floor ?? '위치'} 이동</button>)}
                 {(!scopeKey || primary.has(pick!.f)) && <button type="button" className="btn b-sec sm" onClick={outdoorHere}>여기에 실외기</button>}
                 <button type="button" className="btn b-ghost sm" onClick={() => setPick(null)}>취소 (Esc)</button>
               </> : <>
@@ -356,10 +447,62 @@ export function PipeLinkPage() {
               </>}
           </div>
           <TopologyViewer topology={t} analysisId={a.analysisId} hasBackground={!!a.hasBackground} hints={hints} used={used} pick={pick} picks={unitPicks} focus={focus}
-            scope={scopeKey ? scope : undefined} canPick={canPick} onPick={onPick} onSelectFragment={focusDrawing} />
+            preview={selectedRecommendation} previewMembers={preview ? groups.get(preview)?.members : undefined} ranks={rank.map(({ ref }) => ref)} scope={scopeKey ? scope : undefined} canPick={canPick} onPick={onPick} onSelectFragment={focusDrawing} />
         </div>
 
         <aside className="lk-hints card" aria-label="지정한 목록">
+          <div className="lk-recommend">
+            <b className="lk-h">추천 배관 잇기 {recommendations.length}묶음</b>
+            {batch.length > 0 && <button type="button" className="btn b-pri sm" disabled={hints.links.length + batch.reduce((n, [, group]) => n + group.links.length, 0) > 500} onClick={() => applyRecommendations(batch.map(([key]) => key))}>추천 모두 잇기 ({batch.length})</button>}
+            {!recommendations.length && <p className="mut12">{open.length ? '근거를 확인할 수 있는 추천이 남아 있지 않습니다. 왼쪽 배관 묶음의 보류 이유를 보고 직접 이으세요.' : '현재 추천할 배관이 없습니다. 완성된 계통 또는 자동 연결 근거를 확인하세요.'}</p>}
+            {recommendations.map(([key, { links }]) => {
+              const stale = hints.links.some((l) => l.candidate === key);
+              const first = links[0];
+              return <div className="lk-recommend-card" key={key}>
+                <button type="button" className={`lk-item ${preview === key ? 'on' : ''}`} aria-pressed={preview === key} onClick={() => showRecommendation(key, links)}>
+                  <b>{titleOf(first)}</b>{links.length > 1 && <span>접속 {links.length}곳 함께 잇기</span>}
+                  <span className="mut12">{strong(links) ? '확인된 근거' : '끝 위치 확인 필요'} / {floorsText(first.floors, false)}</span>
+                  {first.choiceGroup && <span className="mut12">같은 실외기의 대안 중 한 곳을 선택합니다.</span>}
+                  {!key.startsWith('RISER-') && links.map((l) => <span className="mut12" key={ptKey(...l.from)}>{Math.hypot(l.to[0]-l.from[0], l.to[1]-l.from[1]).toFixed(3)} mm</span>)}
+                </button>
+                <button type="button" className="lk-reason" onClick={() => {
+                  setPreview(key); setPick(null); setUnitPicks([]);
+                  if (first.evidence?.length) focusOn(-1, first.evidence);
+                  else showLinks(links);
+                }}>{first.reason ?? (key.startsWith('CONTACT-') ? '실외기 접속면 확인' : '배관 공백 확인')} <span>근거 위치 보기</span></button>
+                {!!first.evidenceHandles?.length && <details className="lk-evidence-ids"><summary>원본 개체 {first.evidenceHandles.length}개</summary><span className="mut12">{first.evidenceHandles.join(', ')}</span></details>}
+                {stale && <p className="mut12">이전 지정이 현재 추천과 다릅니다. 지우고 다시 선택해 주세요.</p>}
+                {!stale && choiceTaken(links) && <p className="mut12">같은 실외기의 다른 연결을 먼저 적용하거나 되돌려 주세요.</p>}
+                <button type="button" className="btn b-sec sm" disabled={!stale && !canRecommend(links)} onClick={() => stale ? cancelGroup(key) : applyRecommendations([key])}>{stale ? '이전 지정 지우기' : '잇기'}</button>
+              </div>;
+            })}
+          </div>
+          <div className="lk-assigned">
+          <b className="lk-h">지정 <span className="num">{total}</span>개 {changed && <span className="mut12">적용 전</span>}</b>
+          {history.length > 0 && <button type="button" className="btn b-sec sm" onClick={undo}>되돌리기</button>}
+          {total === 0 && <p className="mut12">아직 지정한 것이 없습니다.</p>}
+          <ul>
+            {hints.links.map((l, i) => {
+              const result = resultOf(l);
+              const saved = applied?.links.some((row) => sameLink(row, l));
+              const recommendation = groups.get(l.candidate ?? '')?.links.find((row) => sameLink(row, l));
+              const row = { ...(result?.row ?? recommendation ?? l), fromLabel: l.fromLabel ?? result?.row.fromLabel ?? recommendation?.fromLabel,
+                toLabel: l.toLabel ?? result?.row.toLabel ?? recommendation?.toLabel };
+              return <li key={'l' + i}>
+                <button type="button" className="lk-saved" onClick={() => { setPreview(null); showLinks([l]); }}>
+                  <b>{titleOf(row)}</b><small>{floorsText(l.floors, isOutdoorAt(l.to))}</small>
+                  {saved && <small className="lk-why">{result ? result.fr.holdReason === null && !result.row.remainingReason ? '완성' : `이어졌지만 아직 미완성. ${result.row.remainingReason ?? `${holdLabel(result.fr.holdReason)}. ${holdAction(result.fr.holdReason)}`}`
+                    : frags.some((fr) => fr.appliedLinks != null) ? '자리를 찾지 못함. 원래 접속 위치를 확인하고 다시 지정해 주세요.' : '이 분석에 적용 결과 기록이 없습니다. 다시 분석하여 확인해 주세요.'}</small>}
+                  {!saved && <small className="mut12">적용 전</small>}
+                </button>
+                <button type="button" className="btn b-ghost sm" aria-label={`잇기 ${i + 1} 지우기`} onClick={() => l.candidate ? cancelGroup(l.candidate) : updateHints({ ...hints, links: hints.links.filter((_, j) => j !== i) })}><Icon name="i-x" /></button>
+              </li>;
+            })}
+            {hints.units.map((u, i) => <li key={'u' + i}>
+              <button type="button" className="lk-saved" onClick={() => focusOn(-1, [[u.x, u.y]])}><b>{nameOf([u.x, u.y], 'end')}</b> → {u.kind === 'OUTDOOR' ? '실외기로 지정' : '실내기로 지정'}</button>
+              <button type="button" className="btn b-ghost sm" aria-label={`지정 ${i + 1} 지우기`} onClick={() => updateHints({ ...hints, units: hints.units.filter((_, j) => j !== i) })}><Icon name="i-x" /></button>
+            </li>)}
+          </ul>
           {list.some(({ fr }) => fr.automaticLinks?.length) && <b className="lk-h">자동 연결 근거</b>}
           {list.flatMap(({ fr }) => (fr.automaticLinks ?? []).map((link) => (
             <div key={link.id}>
@@ -368,49 +511,31 @@ export function PipeLinkPage() {
                 <span className="lk-why">{link.reason}</span>
               </button>
               <button type="button" className="btn b-sec sm" disabled={!excluded.includes(link.id) && excluded.length >= 500}
-                onClick={() => setHints({ ...hints, excludedAutoLinks: excluded.includes(link.id) ? excluded.filter((id) => id !== link.id) : [...excluded, link.id] })}>
+                onClick={() => updateHints({ ...hints, excludedAutoLinks: excluded.includes(link.id) ? excluded.filter((id) => id !== link.id) : [...excluded, link.id] })}>
                 {excluded.includes(link.id) ? '해제 취소' : '자동 연결 해제'}
               </button>
             </div>
           )))}
-          {excluded.filter((id) => !frags.some((fr) => fr.automaticLinks?.some((link) => link.id === id))).map((id) => {
+          {visibleExcluded.filter((id) => !frags.some((fr) => fr.automaticLinks?.some((link) => link.id === id))).map((id) => {
             const fragment = frags.find((fr) => fr.excludedAutomaticLinks?.some((link) => link.id === id));
-            const link = fragment?.excludedAutomaticLinks?.find((item) => item.id === id);
+              const link = fragment?.excludedAutomaticLinks?.find((item) => item.id === id);
             return <div key={id}>
               {link && fragment ? <button type="button" className="lk-item" onClick={() => showLinks([link])}>
                 <b>{fragment.systemNames?.join(', ') || fragment.systemKey}</b>
                 <span className="lk-why">{link.reason}</span>
               </button> : <span className="lk-why">해제한 연결 {id.slice(-6)}</span>}
-              <button type="button" className="btn b-sec sm" onClick={() => setHints({ ...hints, excludedAutoLinks: excluded.filter((key) => key !== id) })}>해제한 자동 연결 다시 허용</button>
+              <button type="button" className="btn b-sec sm" onClick={() => updateHints({ ...hints, excludedAutoLinks: excluded.filter((key) => key !== id) })}>해제한 자동 연결 다시 허용</button>
             </div>;
           })}
-          <b className="lk-h">지정 <span className="num">{total}</span>개 {changed && <span className="mut12">적용 전</span>}</b>
-          {total === 0 && <p className="mut12">아직 지정한 것이 없습니다.</p>}
-          <ul>
-            {hints.links.map((l, i) => (
-              <li key={'l' + i}>
-                {l.candidate ? <span><b>{l.candidate.startsWith('CONTACT-') ? '실외기 접속' : '배관 공백'}</b>
-                  <small>({l.from.map(Math.round).join(', ')}) → ({l.to.map(Math.round).join(', ')})</small>
-                  <small>지우면 같은 묶음의 선택도 취소됩니다.</small></span>
-                  : <span><b>{nameOf(l.from, 'end')}</b> → {isOutdoorAt(l.to) ? nameOf(l.to, 'outdoor') : nameOf(l.to, 'end')}<small className="mut12">{floorsText(l.floors, isOutdoorAt(l.to))}</small></span>}
-                <button type="button" className="btn b-ghost sm" aria-label={`잇기 ${i + 1} 지우기`} onClick={() => l.candidate ? cancelGroup(l.candidate) : setHints({ ...hints, links: hints.links.filter((_, j) => j !== i) })}><Icon name="i-x" /></button>
-              </li>
-            ))}
-            {hints.units.map((u, i) => (
-              <li key={'u' + i}>
-                <span><b>{nameOf([u.x, u.y], 'end')}</b> → {u.kind === 'OUTDOOR' ? '실외기로 지정' : '실내기로 지정'}</span>
-                <button type="button" className="btn b-ghost sm" aria-label={`지정 ${i + 1} 지우기`} onClick={() => setHints({ ...hints, units: hints.units.filter((_, j) => j !== i) })}><Icon name="i-x" /></button>
-              </li>
-            ))}
-          </ul>
+          </div>
         </aside>
       </div>
 
-      <FloorsDialog ask={ask} repeated={!!ask?.toOutdoor && used.has(ptKey(...ask.to))} onCancel={() => setAsk(null)} onDone={addLink} />
+      <FloorsDialog ask={ask} knownFloors={frags.flatMap((fr) => [...fr.terminals, ...fr.units])} onCancel={() => setAsk(null)} onDone={addLink} />
 
       <Modal open={confirm} onClose={() => !busy && setConfirm(false)} label="배관 잇기 적용">
         <h2>배관 잇기를 적용할까요?</h2>
-        <p><b>이은 곳 {hints.links.length}개, 실외기 및 장비 지정 {hints.units.length}개, 자동 연결 해제 {excluded.length}개</b>를 모두 보내 새 분석을 시작합니다.</p>
+        <p><b>이은 곳 {hints.links.length}개, 실외기 및 장비 지정 {hints.units.length}개, 자동 연결 해제 {visibleExcluded.length}개</b>를 모두 보내 새 분석을 시작합니다.</p>
         <p className="mut13">DWG 변환부터 다시 하므로 시간이 걸립니다. 이전 분석은 그대로 남고, 레이어 역할이 확정된 분석이라 AI는 다시 부르지 않습니다.</p>
         {confirmedCount(a) > 0 && <p className="info warn" role="note">지금까지 확정한 값은 새 분석으로 이어지지 않습니다. 다시 확정해야 합니다.</p>}
         <div className="mact">
@@ -425,10 +550,11 @@ export function PipeLinkPage() {
 function FragmentItem({ fr, on, used, onClick }: { fr: TopologyFragment; on: boolean; used: Set<string>; onClick: () => void }) {
   const ends = fr.terminals.filter((x) => x.kind === 'OPEN');
   const linked = ends.filter((x) => used.has(ptKey(x.x, x.y))).length;
+  const name = fragmentName(fr, false);
   return (
     <li>
       <button type="button" className={`lk-item ${on ? 'on' : ''}`} onClick={onClick} aria-label={`${fr.systemKey} 묶음 보기`}>
-        <span className="lk-name"><b>{fr.systemKey}</b><span className="mut12">실내기 {fr.indoorUnitCount}대</span></span>
+        <span className="lk-name"><b>{name}</b>{name !== fr.systemKey && <span className="mut12">{fr.systemKey}</span>}</span>
         <span className="lk-why">{holdLabel(fr.holdReason)}{ends.length > 0 && <> · 열린 끝 {ends.length}{linked ? ` (이음 ${linked})` : ''}</>}</span>
         {fr.connectionReasons?.map((reason) => <span className="lk-why" key={reason}>{reason}</span>)}
       </button>
@@ -436,45 +562,40 @@ function FragmentItem({ fr, on, used, onClick }: { fr: TopologyFragment; on: boo
   );
 }
 
-/** 실외기가 위면 양수, 같은 층 0, 아래면 음수. 기본값 없이 꼭 받는다(빈 값을 0으로 보내면 배관 길이가 조용히 짧아진다) */
-function FloorsDialog({ ask, repeated, onCancel, onDone }: { ask: { toOutdoor: boolean; label: string } | null; repeated: boolean; onCancel: () => void; onDone: (n: number) => void }) {
-  const [v, setV] = useState('');
-  const [error, setError] = useState('');
-  const input = useRef<HTMLInputElement>(null);
+function FloorsDialog({ ask, knownFloors, onCancel, onDone }: { ask: { fromLevel?: number | null; toLevel?: number | null; toOutdoor: boolean; label: string } | null; knownFloors: { floor?: string | null; level?: number | null }[]; onCancel: () => void; onDone: (n: number) => void }) {
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
   useEffect(() => {
-    setV(''); setError('');
-    // 확인 창은 첫 단추에 초점을 두므로, 그 뒤에 입력 칸으로 옮긴다
-    const t = setTimeout(() => input.current?.focus(), 60);
-    return () => clearTimeout(t);
+    setFrom(ask?.fromLevel?.toString() ?? '');
+    setTo(ask?.toLevel?.toString() ?? '');
   }, [ask]);
   if (!ask) return null;
-  const q = ask.toOutdoor ? '실외기가 몇 층 위에 있나요?' : '이어질 끝이 몇 층 위에 있나요?';
-  const ok = () => {
-    const s = v.trim();
-    if (!/^-?\d+$/.test(s)) return setError('층 수를 정수로 입력해 주세요. 같은 층이면 0, 아래면 음수입니다.');
-    onDone(Number(s));
-  };
+  const levels = Array.from({ length: 200 }, (_, i) => 100-i);
+  const known = new Map(knownFloors.filter((p) => p.level != null && p.floor).map((p) => [p.level, p.floor]));
+  const options = levels.map((level) => <option value={level} key={level}>{known.get(level) ?? (level > 0 ? level + '층' : '지하' + (1-level) + '층')}</option>);
+  const delta = Number(to) - Number(from);
+  const invalid = !from || !to || Math.abs(delta) > 100;
   return (
-    <Modal open onClose={onCancel} label="층 차이">
-      <h2>{q}</h2>
+    <Modal open onClose={onCancel} label="배관이 있는 층">
+      <h2>두 끝이 있는 층을 확인해 주세요.</h2>
       <p className="mut13">{ask.label}</p>
-      {repeated && <p className="info warn" role="alert">이미 지정한 실외기입니다. 같은 접속점에 여러 배관을 이으면 재분석에서 해당 연결이 모두 보류될 수 있습니다.</p>}
-      <label className="f">층 차이
-        <input ref={input} type="text" inputMode="numeric" value={v} placeholder="예: 3" aria-invalid={!!error || undefined}
-          onChange={(e) => { setV(e.target.value); setError(''); }} onKeyDown={(e) => { if (e.key === 'Enter') ok(); }} />
+      <label className="f">출발 층
+        <select value={from} disabled={ask.fromLevel != null} onChange={(e) => setFrom(e.target.value)}><option value="">층 선택</option>{options}</select>
       </label>
-      <p className="mut12">{ask.toOutdoor ? '실외기' : '이어질 끝'}이 위면 양수, 같은 층이면 0, 아래면 음수입니다.</p>
-      {error && <p className="info err del-error" role="alert">{error}</p>}
+      <label className="f">도착 층
+        <select value={to} disabled={ask.toLevel != null} onChange={(e) => setTo(e.target.value)}><option value="">층 선택</option>{options}</select>
+      </label>
+      {!invalid && <p className="mut12">{floorsText(delta, ask.toOutdoor)}</p>}
+      {from && to && Math.abs(delta) > 100 && <p className="info warn">층 차이는 100층까지 지정할 수 있습니다.</p>}
       <div className="mact">
         <button className="btn b-ghost sm" onClick={onCancel}>취소</button>
-        <button className="btn b-pri sm" onClick={ok}>잇기</button>
+        <button className="btn b-pri sm" disabled={invalid} onClick={() => onDone(delta)}>잇기</button>
       </div>
     </Modal>
   );
 }
 
 const floorsText = (n: number, outdoor: boolean) => {
-  const who = outdoor ? '실외기' : '끝';
-  return n > 0 ? `${who}가 ${n}층 위` : n < 0 ? `${who}가 ${-n}층 아래` : '같은 층';
+  const who = outdoor ? '실외기' : '도착 지점';
+  return n > 0 ? who + ' ' + n + '층 위' : n < 0 ? who + ' ' + -n + '층 아래' : '같은 층';
 };
-

@@ -2189,6 +2189,36 @@ export interface components {
             /** @example OAC-5-1 */
             systemKey: string;
         };
+        /** @description 실제 적용된 지정의 원래 좌표와 이름 */
+        TopologyAppliedLink: {
+            /** @example RISER-1234567890abcdef */
+            candidate?: string | null;
+            /**
+             * Format: int32
+             * @example -2
+             */
+            floors: number;
+            /**
+             * @example [
+             *       1000,
+             *       2000
+             *     ]
+             */
+            from: number[];
+            /** @example 옥상 실외기 2F-01 */
+            fromLabel?: string | null;
+            /** @example 같은 소속의 배관 1묶음이 남았습니다. */
+            remainingReason?: string | null;
+            /**
+             * @example [
+             *       3500,
+             *       2000
+             *     ]
+             */
+            to: number[];
+            /** @example 2층 실내기 5대 */
+            toLabel?: string | null;
+        };
         /** @description 배관 계통도와 이름표로 확인한 자동 연결과 근거 */
         TopologyAutomaticLink: {
             /**
@@ -2224,6 +2254,8 @@ export interface components {
         };
         /** @description 계통 또는 아직 실외기에 이어지지 않은 배관 묶음 */
         TopologyFragment: {
+            /** @description 실제로 적용된 배관 잇기 지정과 이름. 옛 분석은 null */
+            appliedLinks?: components["schemas"]["TopologyAppliedLink"][] | null;
             automaticLinks: components["schemas"]["TopologyAutomaticLink"][];
             /**
              * @example [
@@ -2245,8 +2277,14 @@ export interface components {
              */
             indoorUnitCount: number;
             pipes: components["schemas"]["TopologyPipe"][];
+            /**
+             * @example [
+             *       "회의실"
+             *     ]
+             */
+            rooms: string[];
             /** @description 같은 후보 번호의 접속을 모두 확인한 뒤 함께 적용한다. 좌표 단위는 mm다 */
-            suggestions: components["schemas"]["TopologyLinkHint"][];
+            suggestions: components["schemas"]["TopologySuggestion"][];
             /** @example OAC-5-1 */
             systemKey: string;
             /**
@@ -2285,7 +2323,7 @@ export interface components {
         /** @description 열린 끝과 열린 끝 또는 실외기를 잇는 지정 */
         TopologyLinkHint: {
             /**
-             * @description 도면에서 다시 확인할 같은 층 연결 후보 묶음. 직접 지정하면 생략한다
+             * @description 도면에서 다시 확인할 연결 후보 묶음. 직접 지정하면 생략한다
              * @example GAP-1234567890abcdef
              */
             candidate?: string | null;
@@ -2304,6 +2342,11 @@ export interface components {
              */
             from: number[];
             /**
+             * @description 지정할 때 보인 출발 이름
+             * @example 2층 실내기 5대
+             */
+            fromLabel?: string | null;
+            /**
              * @description 도착 좌표 [x, y](mm)
              * @example [
              *       3500,
@@ -2311,6 +2354,11 @@ export interface components {
              *     ]
              */
             to: number[];
+            /**
+             * @description 지정할 때 보인 도착 이름
+             * @example 옥상 실외기 A
+             */
+            toLabel?: string | null;
         };
         /** @description 배관 폴리라인(mm) */
         TopologyPipe: {
@@ -2329,10 +2377,73 @@ export interface components {
              */
             points: number[][];
         };
+        /** @description 근거를 확인한 배관 연결 후보 */
+        TopologySuggestion: {
+            /** @example RISER-1234567890abcdef */
+            candidate: string;
+            /** @example RISER-1234567890abcdef */
+            choiceGroup?: string | null;
+            /**
+             * @example [
+             *       [
+             *         20000,
+             *         10000
+             *       ]
+             *     ]
+             */
+            evidence: number[][];
+            /**
+             * @example [
+             *       "CD52",
+             *       "CD53"
+             *     ]
+             */
+            evidenceHandles: string[];
+            /**
+             * @example [
+             *       "2F-01 실내기 5대"
+             *     ]
+             */
+            evidenceLabels: string[];
+            /**
+             * Format: int32
+             * @example -2
+             */
+            floors: number;
+            /**
+             * @example [
+             *       1000,
+             *       2000
+             *     ]
+             */
+            from: number[];
+            /** @example 옥상 실외기 2F-01 */
+            fromLabel?: string | null;
+            /** @example 계통도와 이름표의 소속이 같습니다. */
+            reason: string;
+            /** @example true */
+            strong: boolean;
+            /**
+             * @example [
+             *       3500,
+             *       2000
+             *     ]
+             */
+            to: number[];
+            /** @example 2층 실내기 5대 */
+            toLabel?: string | null;
+        };
         /** @description 배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다. */
         TopologyTerminal: {
+            /** @example 2층 */
+            floor?: string | null;
             /** @example OPEN */
             kind: string;
+            /**
+             * Format: int32
+             * @example 2
+             */
+            level?: number | null;
             /**
              * Format: double
              * @example 1200
@@ -2346,8 +2457,15 @@ export interface components {
         };
         /** @description 장비 위치(mm). kind는 INDOOR, OUTDOOR, UNIT */
         TopologyUnit: {
+            /** @example 옥상 */
+            floor?: string | null;
             /** @example OUTDOOR */
             kind: string;
+            /**
+             * Format: int32
+             * @example 4
+             */
+            level?: number | null;
             /**
              * Format: double
              * @example 1200

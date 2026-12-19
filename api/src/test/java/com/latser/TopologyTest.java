@@ -81,7 +81,10 @@ class TopologyTest {
                    "floors":1,"reason":"이름표 2번", "handles":["C","D"]}],
                  "pipes": [{"points": [[6.0, 1.0], [8.0, 1.0]]}],
                  "terminals": [{"x": 6.0, "y": 1.0, "kind": "OPEN"}],
-                 "suggestions": [{"from":[6000,1000],"to":[6360,1000],"candidate":"GAP-1234567890abcdef","floors":0}],
+                 "suggestions": [{"from":[6000,1000],"to":[6360,1000],"candidate":"GAP-1234567890abcdef","floors":0},
+                    {"from":[6000,1000],"to":[4000,2000],"candidate":"RISER-1234567890abcdef","floors":-3,
+                     "strong":false,"choiceGroup":"RISER-1234567890abcdee","reason":"이름표 2번",
+                     "evidence":[[12000,3500]],"evidenceHandles":["C","D"],"fromLabel":"옥상 실외기","toLabel":"2층 실내기"}],
                  "candidates": [{"x": 8.0, "y": 1.0, "kind": "UNIT"}]}""");
 
         mvc.perform(get("/api/analyses/{id}/topology", analysisId))
@@ -110,6 +113,10 @@ class TopologyTest {
                 .andExpect(jsonPath("$.fragments[0].suggestions", hasSize(0)))
                 .andExpect(jsonPath("$.fragments[1].suggestions[0].to[0]").value(6360.0))
                 .andExpect(jsonPath("$.fragments[1].suggestions[0].candidate").value("GAP-1234567890abcdef"))
+                .andExpect(jsonPath("$.fragments[1].suggestions[1].floors").value(-3))
+                .andExpect(jsonPath("$.fragments[1].suggestions[1].choiceGroup").value("RISER-1234567890abcdee"))
+                .andExpect(jsonPath("$.fragments[1].suggestions[1].evidence[0][0]").value(12000.0))
+                .andExpect(jsonPath("$.fragments[1].suggestions[1].evidenceHandles[1]").value("D"))
                 .andExpect(jsonPath("$.fragments[1].units[0].kind").value("UNIT"));
     }
 
@@ -228,7 +235,7 @@ class TopologyTest {
     }
 
     @Test
-    void confirmedCandidatesAreOnlyForTheSameFloor() throws Exception {
+    void confirmedCandidatesRequireTheMatchingFloorKind() throws Exception {
         String req = """
                 {"drawingId":"%s","layerRoles":{"PIPE":"REFRIGERANT_PIPE"},
                  "topologyHints":{"links":[{"from":[1,2],"to":[1,5],"floors":%d,"candidate":"%s"}]},
@@ -240,6 +247,12 @@ class TopologyTest {
                 .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
         mvc.perform(get("/api/analyses/{id}", JSON.readTree(created).get("analysisId").asString()))
                 .andExpect(jsonPath("$.input.topologyHints.links[0].candidate").value(id));
+        String riser = "RISER-0123456789abcdef";
+        String crossFloor = postAnalysis(req.formatted(drawingId, -2, riser, UUID.randomUUID()))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        mvc.perform(get("/api/analyses/{id}", JSON.readTree(crossFloor).get("analysisId").asString()))
+                .andExpect(jsonPath("$.input.topologyHints.links[0].candidate").value(riser))
+                .andExpect(jsonPath("$.input.topologyHints.links[0].floors").value(-2));
     }
 
     @Test

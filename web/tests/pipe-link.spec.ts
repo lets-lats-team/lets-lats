@@ -65,6 +65,9 @@ test('같은 번호라도 일부만 지정하거나 좌표가 다르면 묶음 �
   expect(groupSelected(rows, [rows[0]])).toBe(false);
   expect(groupSelected(rows, [rows[0], rows[0]])).toBe(false);
   expect(groupSelected(rows, [rows[0], { ...rows[1], to: [2, 11] }])).toBe(false);
+  const riser = { ...rows[0], candidate: 'RISER-0123456789abcdef', floors: -3 };
+  expect(groupSelected([riser], [riser])).toBe(true);
+  expect(groupSelected([riser], [{ ...riser, floors: 0 }])).toBe(false);
 });
 
 test('상대 쪽의 후보도 묶음 전체를 보여 주고 좌표가 겹치면 소속을 추측하지 않는다', () => {
@@ -97,6 +100,7 @@ test('같은 계통 번호의 조각을 함께 보여 주고 실외기 근거가
   expect([...linkScope(t, 'open:ROOF-1').primary]).toEqual([0, 1]);
   other.holdReason = 'NO_OUTDOOR';
   expect(linkScope(t, 'unknown').primary.has(1)).toBe(true);
+  expect(linkScope(t, 'open:ROOF-1').options.has('open:ROOF-1')).toBe(true);
   other.holdReason = null;
   expect([...linkScope(t, 'done:ROOF-1').primary]).toEqual([1]);
 });
@@ -105,7 +109,7 @@ test.describe('같은 층 연결 후보', () => {
   test.use({ baseURL: 'http://localhost:5175' });
   test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 시험');
 
-  async function show(page: Page, topology: Topology, topologyHints: TopologyHints | null = null, compare: boolean | 'duplicate' | 'missing' = false) {
+  async function show(page: Page, topology: Topology, topologyHints: TopologyHints | null = null, compare: boolean | 'duplicate' | 'missing' = false, review = false) {
     const posted: unknown[] = [];
     await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
       const req = route.request();
@@ -128,7 +132,9 @@ test.describe('같은 층 연결 후보', () => {
             : compare === 'missing' ? ['1'.repeat(64), '3'.repeat(64)] : null },
         systems: compare ? [1, 2, 3].map(i => ({
           systemKey: 'ODU-' + i, comparisonKey: i === 3 ? null : String(compare === 'duplicate' ? 1 : i).repeat(64), indoorUnitCount: i, segmentCount: 2,
-        })) : [], reviewItems: [],
+        })) : review ? [{ systemKey: 'ROOF-1', outdoorUnitTag: 'ROOF-1', indoorUnitCount: 0, segmentCount: 0 },
+          { systemKey: 'DONE-1', outdoorUnitTag: 'DONE-1', indoorUnitCount: 3, segmentCount: 2 }] : [],
+        systemKey: review ? new URL(req.url()).searchParams.get('systemKey') ?? 'ROOF-1' : null, reviewItems: [],
       } });
       return route.fulfill({ status: 404, json: {} });
     });
@@ -193,6 +199,150 @@ test.describe('같은 층 연결 후보', () => {
     from: [x, 1000], to: [x, 1010.967], floors: 0, candidate: 'CONTACT-0123456789abcdef',
   }));
 
+  test('층간 추천을 한 번 눌러 지정하고 되돌린 뒤 층 선택 없이 적용한다', async ({ page, isMobile }, testInfo) => {
+    const t = brokenTopology();
+    const roof = t.fragments[0], indoor = t.fragments[3];
+    const a = roof.terminals.find((p) => p.kind === 'OPEN')!;
+    const b = indoor.terminals.find((p) => p.kind === 'OPEN')!;
+    const link = { from: [a.x, a.y] as Point, to: [b.x, b.y] as Point, floors: -3, candidate: 'RISER-1234567890abcdef' };
+    roof.suggestions = [{ ...link, fromLabel: '옥상 실외기 A', toLabel: '2층 실내기 14대', strong: true,
+      reason: '계통도와 이름표의 소속이 같습니다.', evidence: [[a.x + 1000, a.y + 1000], [a.x + 1001, a.y + 1000]],
+      evidenceLabels: ['A 실외기 1대', 'A 실외기 1대'], evidenceHandles: ['123A', '123B'] }];
+    const posted = await show(page, t);
+    if (isMobile) await page.getByRole('button', { name: '추천 1' }).click();
+    const card = page.locator('.lk-recommend-card');
+    await expect(card).toContainText('옥상 실외기 A');
+    await card.getByText('원본 개체 2개').click();
+    await expect(card.getByText('123A')).toBeVisible();
+    await card.getByRole('button', { name: /근거 위치 보기/ }).click();
+    await expect(page.locator('.tv-evidence')).toHaveText('A 실외기 1대 × 2');
+    if (isMobile) await page.getByRole('button', { name: '추천 1' }).click();
+    await card.getByRole('button', { name: /옥상 실외기 A/ }).click();
+    await expect(page.locator('.tv-preview .tv-link')).toBeVisible();
+    for (const end of await page.locator('.tv-preview circle').all()) await expect(end).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath('recommendation.png') });
+    await page.locator('.lk-step').getByRole('button', { name: '잇기', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /적용.*새 분석 \(1\)/ })).toBeEnabled();
+    await page.getByRole('button', { name: '되돌리기' }).click();
+    await expect(page.getByRole('button', { name: /적용.*새 분석 \(0\)/ })).toBeDisabled();
+    if (isMobile) await page.getByRole('button', { name: '추천 1' }).click();
+    await card.getByRole('button', { name: '잇기', exact: true }).click();
+    await page.getByRole('button', { name: /적용.*새 분석/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ topologyHints: { links: [link] } });
+  });
+
+  test('적용 결과를 연결별로 보여 주고 이름과 위치를 유지한다', async ({ page, isMobile }, testInfo) => {
+    const t = brokenTopology();
+    const links = [0, 1, 2].map((i) => ({ from: [i, 1] as Point, to: [i, 2] as Point, floors: -2 }));
+    t.fragments[0].holdReason = null;
+    t.fragments[0].appliedLinks = [{ ...links[0], fromLabel: '옥상 실외기 A', toLabel: '2층 실내기 5대' }];
+    t.fragments[1].appliedLinks = [{ ...links[1], fromLabel: '옥상 실외기 B', toLabel: '3층 실내기 2대' }];
+    t.unmatchedLinkHints = 1;
+    await show(page, t, { links, units: [] });
+    if (isMobile) await page.getByRole('button', { name: '지정 3' }).click();
+    const saved = page.locator('.lk-saved');
+    await expect(saved.nth(0)).toContainText('완성');
+    await expect(saved.nth(0)).toContainText('2층 실내기 5대');
+    await expect(saved.nth(1)).toContainText('이어졌지만 아직 미완성');
+    await expect(saved.nth(2)).toContainText('자리를 찾지 못함');
+    await page.screenshot({ path: testInfo.outputPath('applied-results.png') });
+    await saved.nth(0).click();
+    await expect(page.locator('.tv-ring')).toHaveCount(2);
+  });
+
+  test('같은 실외기의 추천 대안은 서로 다른 좌표여도 하나만 지정한다', async ({ page, isMobile }) => {
+    const t = brokenTopology();
+    const choiceGroup = 'RISER-1234567890abcded';
+    t.fragments[0].suggestions = [
+      { from: [1000, 2000], to: [3000, 2000], floors: -2, candidate: 'RISER-1234567890abcdef', choiceGroup, strong: false },
+      { from: [1100, 2100], to: [3100, 2100], floors: -2, candidate: 'RISER-1234567890abcdee', choiceGroup, strong: false },
+    ];
+    await show(page, t);
+    if (isMobile) await page.getByRole('button', { name: '추천 2' }).click();
+    await page.locator('.lk-recommend-card').first().getByRole('button', { name: '잇기', exact: true }).click();
+    if (isMobile) await page.getByRole('button', { name: '추천 1' }).click();
+    const alternative = page.locator('.lk-recommend-card');
+    await expect(alternative).toContainText('같은 실외기의 다른 연결');
+    await expect(alternative.getByRole('button', { name: '잇기', exact: true })).toBeDisabled();
+    if (isMobile) await page.getByRole('button', { name: '지정 1' }).click();
+    await page.getByRole('button', { name: '되돌리기' }).click();
+    if (isMobile) await page.getByRole('button', { name: '추천 2' }).click();
+    await expect(page.locator('.lk-recommend-card').last().getByRole('button', { name: '잇기', exact: true })).toBeEnabled();
+  });
+
+  test('추천 모두 잇기는 근거가 강한 후보만 담고 약한 추천을 다음에 보여 준다', async ({ page, isMobile }) => {
+    const t = brokenTopology();
+    const links = [
+      { from: [1000, 2000], to: [1050, 2000], floors: 0, candidate: 'GAP-1234567890abcdef', strong: true },
+      { from: [1100, 2100], to: [1150, 2100], floors: 0, candidate: 'CONTACT-1234567890abcdef', strong: true },
+      { from: [2000, 2200], to: [3000, 2200], floors: -2, candidate: 'RISER-1234567890abcdef', strong: false },
+    ];
+    t.fragments[0].suggestions = links;
+    const posted = await show(page, t);
+    if (isMobile) await page.getByRole('button', { name: '추천 3' }).click();
+    await page.getByRole('button', { name: '추천 모두 잇기 (2)' }).click();
+    await expect(page.getByRole('button', { name: /적용.*새 분석 \(2\)/ })).toBeEnabled();
+    await expect(page.locator('.tv-preview .tv-link')).toHaveCount(1);
+    await page.getByRole('button', { name: /적용.*새 분석/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect((posted[0] as { topologyHints: TopologyHints }).topologyHints.links.map(l => l.candidate)).toEqual(links.slice(0,2).map(l => l.candidate));
+  });
+
+  test('실외기만 있는 계통 안내의 바로가기와 닫기를 분석별로 기억한다', async ({ page }, testInfo) => {
+    const t = brokenTopology();
+    await show(page, t, null, false, true);
+    await page.goto('/#review?p=pr-1');
+    const guide = page.getByRole('region', { name: '배관 잇기 안내' });
+    await expect(guide).toContainText('실외기만 보입니다');
+    await page.getByLabel('계통 선택').selectOption('DONE-1');
+    await expect(guide).toHaveCount(0);
+    await page.getByLabel('계통 선택').selectOption('ROOF-1');
+    await expect(guide).toContainText('실외기만 보입니다');
+    await page.screenshot({ path: testInfo.outputPath('link-guidance.png') });
+    await guide.getByRole('button', { name: '배관 잇기' }).click();
+    await expect(page.getByLabel('작업 계통')).toHaveValue('open:ROOF-1');
+    await page.goto('/#review?p=pr-1');
+    await guide.getByRole('button', { name: '닫기' }).click();
+    await page.reload();
+    await expect(guide).toHaveCount(0);
+    await page.getByLabel('계통 선택').selectOption('DONE-1');
+    await expect(guide).toHaveCount(0);
+  });
+
+  test('미확인 묶음으로 바로가면 해당 묶음이 선택된 상태에서 잇는다', async ({ page }) => {
+    await show(page, brokenTopology(), null, false, true);
+    await page.goto('/#review?p=pr-1');
+    await page.goto('/#link?p=pr-1&system=PIPE-1');
+    await expect(page.getByLabel('작업 계통')).toHaveValue('open:PIPE-1');
+    await page.locator('.tv-svg').getByRole('button', { name: 'PIPE-1 열린 끝' }).press('Enter');
+    await expect(page.locator('.tv-svg').getByRole('button', { name: 'ROOF-1 실외기' })).toHaveCount(1);
+    await expect(page.locator('.tv-svg').getByRole('button', { name: 'ROOF-1 열린 끝' })).toHaveCount(1);
+  });
+
+  test('직접 잇기에서 두 층을 알면 층 선택 없이 지정한다', async ({ page }, testInfo) => {
+    const t = brokenTopology();
+    const indoor = t.fragments.find(f => f.systemKey === 'PIPE-1')!;
+    const roof = t.fragments.find(f => f.systemKey === 'ROOF-1')!;
+    indoor.terminals.forEach(p => { p.floor = '2층'; p.level = 2; });
+    roof.terminals.forEach(p => { p.floor = '옥상'; p.level = 5; });
+    roof.units.forEach(p => { p.floor = '옥상'; p.level = 5; });
+    const posted = await show(page, t);
+    const svg = page.locator('.tv-svg');
+    await svg.getByRole('button', { name: 'PIPE-1 열린 끝' }).press('Enter');
+    await expect(page.locator('.tv-rank')).toHaveCount(3);
+    await page.screenshot({ path: testInfo.outputPath('manual-partners.png') });
+    await svg.getByRole('button', { name: 'ROOF-1 실외기' }).press('Enter');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.getByRole('button', { name: /적용.*새 분석 \(1\)/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ topologyHints: { links: [{ floors: 3 }] } });
+  });
+
   test('기존 연결 499개를 보존하고 두 곳짜리 접속을 거부한다', async ({ page, isMobile }) => {
     const t = brokenTopology();
     t.fragments[0].suggestions = links;
@@ -200,8 +350,8 @@ test.describe('같은 층 연결 후보', () => {
       links: Array.from({ length: 499 }, (_, i) => ({ from: [i, 1], to: [i, 2], floors: 0 })), units: [],
     });
     await page.getByLabel('작업 계통').selectOption('open:ROOF-1');
-    if (isMobile) await page.getByRole('button', { name: '연결 후보 1' }).click();
-    await expect(page.getByRole('button', { name: '접속 2곳 함께 선택' })).toBeDisabled();
+    if (isMobile) await page.getByRole('button', { name: '추천 1' }).click();
+    await expect(page.getByRole('button', { name: '잇기', exact: true })).toBeDisabled();
     await expect(page.getByRole('button', { name: /적용.*새 분석 \(499\)/ })).toBeDisabled();
     expect(posted).toEqual([]);
   });
@@ -234,30 +384,28 @@ test.describe('같은 층 연결 후보', () => {
     await expect(svg.getByRole('button', { name: 'ROOF-2 실외기' })).toHaveCount(1);
     const done = svg.getByRole('button', { name: 'DONE-1 실외기' });
     if (isMobile) await done.tap(); else await done.click();
-    const dialog = page.getByRole('dialog', { name: '층 차이' });
-    await expect(dialog).toContainText('PIPE-1 끝 → DONE-1 실외기 (완성된 계통)');
-    await dialog.getByLabel('층 차이').fill('0');
+    const dialog = page.getByRole('dialog', { name: '배관이 있는 층' });
+    await expect(dialog).toContainText('완성된 계통');
+    await dialog.getByLabel('출발 층').selectOption('1'); await dialog.getByLabel('도착 층').selectOption('1');
     const apply = dialog.getByRole('button', { name: '잇기' });
     if (isMobile) await apply.tap(); else await apply.click();
     await expect(page.getByRole('button', { name: /적용.*새 분석 \(1\)/ })).toBeEnabled();
     await svg.getByRole('button', { name: 'PIPE-2 열린 끝' }).press('Enter');
-    await expect(done).toHaveCount(1, { timeout: 3000 });
-    await done.press('Enter');
-    await expect(dialog).toContainText('같은 접속점');
-    await dialog.getByRole('button', { name: '취소' }).click();
+    await expect(done).toHaveCount(0);
     await svg.getByRole('button', { name: 'ROOF-1 실외기' }).press('Enter');
-    await expect(dialog).toContainText('PIPE-2 끝 → ROOF-1 실외기');
+    await expect(dialog).toContainText('ROOF-1');
   });
 
   test('실내기 0대 묶음에서도 실외기 접속을 함께 선택하고 취소한 뒤 적용한다', async ({ page, isMobile }) => {
     const topology = brokenTopology();
     const fragment = { ...topology.fragments[0], indoorUnitCount: 0, suggestions: links };
     const posted = await show(page, { ...topology, fragments: [fragment] });
-    if (isMobile) await page.getByRole('button', { name: /연결 후보 1/ }).click();
-    const choose = page.getByRole('button', { name: '접속 2곳 함께 선택' });
+    if (isMobile) await page.getByRole('button', { name: /추천 1/ }).click();
+    const choose = page.getByRole('button', { name: '잇기', exact: true });
     await expect(page.getByText(/10.967 mm/).first()).toBeVisible();
     await choose.click();
-    await page.getByRole('button', { name: '선택 취소' }).click();
+    await page.getByRole('button', { name: '되돌리기' }).click();
+    if (isMobile) await page.getByRole('button', { name: '추천 1' }).click();
     await expect(page.getByRole('button', { name: /적용.*새 분석/ })).toBeDisabled();
     await choose.click();
     await page.getByRole('button', { name: /적용.*새 분석/ }).click();
@@ -301,6 +449,25 @@ test.describe('같은 층 연결 후보', () => {
     await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
     await expect.poll(() => posted.length).toBe(1);
     expect(posted[0]).not.toHaveProperty('topologyHints');
+  });
+
+  test('해제한 자동 연결을 추천으로 복구하면 적용 개수는 한 곳으로 표시한다', async ({ page, isMobile }) => {
+    const t = brokenTopology();
+    const auto = { id: 'AUTO-1234567890abcdef', from: [1000, 2000] as Point, to: [3500, 2000] as Point,
+      floors: -2, reason: '계통도와 이름표의 소속이 같습니다.', handles: ['A', 'B'] };
+    const recommendation = { from: auto.from, to: auto.to, floors: auto.floors, candidate: 'RISER-1234567890abcdef', strong: true };
+    t.fragments[0].excludedAutomaticLinks = [auto];
+    t.fragments[0].suggestions = [recommendation];
+    const posted = await show(page, t, { links: [], units: [], excludedAutoLinks: [auto.id] });
+    if (isMobile) await page.getByRole('button', { name: '추천 1' }).click();
+    await page.locator('.lk-recommend-card').getByRole('button', { name: '잇기', exact: true }).click();
+    await page.getByRole('button', { name: /적용.*새 분석 \(1\)/ }).click();
+    const dialog = page.getByRole('dialog', { name: '배관 잇기 적용' });
+    await expect(dialog).toContainText('이은 곳 1개, 실외기 및 장비 지정 0개, 자동 연결 해제 0개');
+    await dialog.getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ topologyHints: { links: [{ from: auto.from, to: auto.to, floors: auto.floors,
+      candidate: recommendation.candidate }], excludedAutoLinks: [auto.id] } });
   });
 });
 
@@ -346,9 +513,9 @@ test.describe('배관 잇기 화면', () => {
     await expect(page.locator('.lk-step')).not.toContainText('끝을 골랐습니다');
     await ends(page, 'PIPE-1 열린 끝').press('Space');
     await ends(page, 'ROOF-1 실외기').press('Enter');
-    const dialog = page.getByRole('dialog', { name: '층 차이' });
-    await expect(dialog).toContainText('PIPE-1 끝 → ROOF-1 실외기');
-    await dialog.getByLabel('층 차이').fill('1');
+    const dialog = page.getByRole('dialog', { name: '배관이 있는 층' });
+    await expect(dialog).toContainText('ROOF-1');
+    await dialog.getByLabel('출발 층').selectOption('1'); await dialog.getByLabel('도착 층').selectOption('2');
     await dialog.getByRole('button', { name: '잇기' }).click();
     await ends(page, 'PIPE-8 종류를 모르는 장비').press('Enter');
     await page.locator('.lk-step').getByRole('button', { name: '실내기', exact: true }).click();
@@ -359,8 +526,8 @@ test.describe('배관 잇기 화면', () => {
     await expect(ends(page, 'PIPE-1 열린 끝')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /적용.*새 분석 \(2\)/ })).toBeEnabled();
     if (isMobile) await page.getByRole('button', { name: '지정 2', exact: true }).click();
-    await expect(page.locator('.lk-hints')).toContainText('ROOF-1 실외기');
-    await expect(page.locator('.lk-hints')).toContainText('PIPE-8 장비');
+    await expect(page.locator('.lk-hints')).toContainText('ROOF-1');
+    await expect(page.locator('.lk-hints')).toContainText('PIPE-8');
   });
 
   test('열린 끝을 실외기 · 다른 끝과 잇고, 층 차이는 꼭 받고, 모아서 한 번에 적용한다', async ({ page, isMobile }) => {
@@ -375,7 +542,7 @@ test.describe('배관 잇기 화면', () => {
     // 고르고 Esc로 취소
     const step = page.locator('.lk-step');
     await ends(page, 'PIPE-1 열린 끝').click();
-    await expect(step).toContainText('PIPE-1의 끝을 골랐습니다. 이을 다른 빨간 점이나 실외기(채운 사각형)를 누르세요. 배관 선 중간에는 이을 수 없습니다.');
+    await expect(step).toContainText('진하게 표시된 끝이나 실외기를 누르세요.');
     await page.keyboard.press('Escape');
     await expect(step).toContainText('빨간 점을 누르세요. 빨간 점은 아직 이어지지 않은 배관 끝입니다.');
     // 범례(aria-hidden)는 그림의 일곱 모양을 모두 설명한다
@@ -387,42 +554,41 @@ test.describe('배관 잇기 화면', () => {
     // 끝 → 실외기. 층 차이는 기본값이 없고 비우면 넘어가지 않는다
     await ends(page, 'PIPE-1 열린 끝').click();
     await page.locator('.tv-svg').getByRole('button', { name: 'ROOF-1 실외기' }).click();
-    const floors = page.getByRole('dialog', { name: '층 차이' });
-    await expect(floors).toContainText('실외기가 몇 층 위에 있나요?');
-    await expect(floors.getByLabel('층 차이')).toHaveValue('');
-    await floors.getByRole('button', { name: '잇기' }).click();
-    await expect(floors.getByRole('alert')).toContainText('정수로 입력');
-    await floors.getByLabel('층 차이').fill('3');
+    const floors = page.getByRole('dialog', { name: '배관이 있는 층' });
+    await expect(floors).toContainText('두 끝이 있는 층을 확인해 주세요.');
+    await expect(floors.getByLabel('출발 층')).toHaveValue(''); await expect(floors.getByLabel('도착 층')).toHaveValue('');
+    await expect(floors.getByRole('button', { name: '잇기' })).toBeDisabled();
+    await floors.getByLabel('출발 층').selectOption('1'); await floors.getByLabel('도착 층').selectOption('4');
     await floors.getByRole('button', { name: '잇기' }).click();
     const list = page.getByRole('complementary', { name: '지정한 목록' });
-    await expect(list).toContainText('PIPE-1 끝 → ROOF-1 실외기');
-    await expect(list).toContainText('실외기가 3층 위');
+    await expect(list).toContainText('ROOF-1');
+    await expect(list).toContainText('실외기 3층 위');
     // 이은 끝은 다시 고르지 못한다
     await expect(ends(page, 'PIPE-1 열린 끝')).toHaveCount(0);
 
     // 끝 → 다른 열린 끝(같은 층 0)
     await ends(page, 'PIPE-2 열린 끝').click();
     await ends(page, 'ROOF-2 열린 끝').click();
-    await expect(floors).toContainText('이어질 끝이 몇 층 위에 있나요?');
-    await floors.getByLabel('층 차이').fill('0');
-    await floors.getByLabel('층 차이').press('Enter');
+    await expect(floors).toContainText('두 끝이 있는 층을 확인해 주세요.');
+    await floors.getByLabel('출발 층').selectOption('2'); await floors.getByLabel('도착 층').selectOption('2');
+    await floors.getByRole('button', { name: '잇기' }).click();
     await expect(list).toContainText('같은 층');
 
     // 이 자리에 실외기
     await ends(page, 'PIPE-3 열린 끝').click();
     await page.getByRole('button', { name: '여기에 실외기' }).click();
-    await expect(list).toContainText('PIPE-3 끝 → 실외기로 지정');
+    await expect(list).toContainText('실외기로 지정');
     await expect(list).not.toContainText('장비 → 실내기로 지정');
 
     // 종류를 모르는 장비를 실내기로 정하고, 그 묶음을 실외기와 잇는다
     await page.locator('.tv-svg').getByRole('button', { name: 'PIPE-8 종류를 모르는 장비' }).click();
     await page.getByRole('button', { name: '실내기', exact: true }).click();
-    await expect(list).toContainText('PIPE-8 장비 → 실내기로 지정');
+    await expect(list).toContainText('실내기로 지정');
     await ends(page, 'PIPE-8 열린 끝').click();
     await page.locator('.tv-svg').getByRole('button', { name: 'ROOF-3 실외기' }).click();
-    await floors.getByLabel('층 차이').fill('-1');
+    await floors.getByLabel('출발 층').selectOption('2'); await floors.getByLabel('도착 층').selectOption('1');
     await floors.getByRole('button', { name: '잇기' }).click();
-    await expect(list).toContainText('실외기가 1층 아래');
+    await expect(list).toContainText('실외기 1층 아래');
 
     // 잘못 넣은 지정은 지운다
     await ends(page, 'PIPE-4 열린 끝').click();
@@ -440,7 +606,7 @@ test.describe('배관 잇기 화면', () => {
     await expect(page.getByText('완성된 계통 5개, 아직 못 이은 배관 4묶음')).toBeVisible();
     // 지금까지 지정한 것은 그대로 남아 이어서 고칠 수 있다(완성된 묶음은 계통 이름으로 바뀐다)
     await expect(list).toContainText('지정 5개');
-    await expect(list).toContainText('OU-1 끝 → OU-1 실외기');
+    await expect(list).toContainText('PIPE-1');
     await expect(page.getByRole('button', { name: '적용 · 새 분석 (5)' })).toBeDisabled();
   });
 
@@ -490,7 +656,7 @@ test.describe('배관 잇기 화면', () => {
   test('휴대폰: 목록 · 도면 · 지정을 탭으로 나누고, 묶음을 누르면 도면으로 간다', async ({ page, isMobile }) => {
     test.skip(!isMobile, '휴대폰 화면');
     await open(page);
-    await page.getByRole('button', { name: /못 이은 배관 8/ }).click();
+    await page.getByRole('button', { name: /배관 8/ }).click();
     await page.getByRole('button', { name: 'PIPE-2 묶음 보기' }).click();
     await expect(page.locator('.tv-svg')).toBeVisible();
     await expect(page.locator('.lk-list')).toBeHidden();

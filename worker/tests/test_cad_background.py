@@ -598,6 +598,46 @@ def test_empty_drawing_has_no_background(doc):
     assert make(doc) is None
 
 
+def test_recommendation_diagram_lines_are_visible_only_in_the_source_frame(doc):
+    msp = doc.modelspace()
+    msp.add_line((0, 0), (100, 0), dxfattribs={"layer": "ARCH"})
+    msp.add_line((1000, 0), (1100, 0), dxfattribs={"layer": "P"})
+    msp.add_line((0, 10), (100, 10), dxfattribs={"layer": "P"})
+    roles = {"ARCH": "ARCH_BACKGROUND", "P": "REFRIGERANT_PIPE"}
+    result = bg.build(doc, roles, 1, [(-1,-1,101,20)], [(999,-1,1101,20)])
+    assert {tuple(map(tuple, line["points"])) for line in result["polylines"]} == {
+        ((0.0, 0.0), (100.0, 0.0)), ((1000.0, 0.0), (1100.0, 0.0))}
+
+
+def test_diagram_evidence_survives_plan_background_limit(doc, monkeypatch):
+    msp = doc.modelspace()
+    for y in (0, 10, 20):
+        msp.add_line((0, y), (100, y), dxfattribs={"layer": "ARCH"})
+    msp.add_line((1000, 0), (1100, 0), dxfattribs={"layer": "P"})
+    monkeypatch.setattr(bg, "MAX_RAW_POINTS", 5)
+    result = bg.build(doc, {"ARCH": "ARCH_BACKGROUND", "P": "REFRIGERANT_PIPE"}, 1,
+                      [(-1,-1,101,21)], [(999,-1,1101,20)])
+    assert lines(result) == [[(1000.0, 0.0), (1100.0, 0.0)]]
+
+
+def test_diagram_background_skips_blocks_outside_source_by_transformed_bounds(doc, monkeypatch):
+    block = doc.blocks.new("source-offset")
+    block.add_line((1000, 0), (1100, 0), dxfattribs={"layer": "P"})
+    for x in (0, 5000, 10000):
+        doc.modelspace().add_blockref(block.name, (x, 0))
+    seen = []
+    original = bg._Collector._line
+
+    def count(collector, entity, kind, matrix, frames=None):
+        seen.append(entity.dxf.handle)
+        return original(collector, entity, kind, matrix, frames)
+
+    monkeypatch.setattr(bg._Collector, "_line", count)
+    result = bg._build(doc, {"P": "REFRIGERANT_PIPE"}, 1, diagram_frames=[(999, -1, 1101, 1)])
+    assert lines(result) == [[(1000.0, 0.0), (1100.0, 0.0)]]
+    assert len(seen) == 1
+
+
 def test_limits_raise(doc, monkeypatch):
     for i in range(3):
         doc.modelspace().add_line((i * 100, 0), (i * 100 + 50, 0), dxfattribs={"layer": "ARCH"})
