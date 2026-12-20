@@ -1641,6 +1641,9 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     floor_h = inp.get("floorHeightM")
     if type(floor_h) not in (int, float) or not 0 < floor_h < math.inf:
         floor_h = None
+    floor_heights = {row["level"]: row["heightM"] for row in inp.get("floorHeights") or []
+                     if isinstance(row, dict) and type(row.get("level")) is int
+                     and type(row.get("heightM")) in (int, float) and 0 < row["heightM"] < math.inf}
     installations = {"OUTDOOR": 0.0, "BRANCH": inp.get("branchHeightM"), "INDOOR": inp.get("indoorHeightM")}
     if not all(type(h) in (int, float) and 0 <= h < math.inf for h in installations.values()):
         installations = None
@@ -1801,7 +1804,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             layer_indoors[name]["outdoor"] += indoors
         if indoors:
             indoor_layers.update(layers)
-        s = _system(g, reader, seed, verts, edges, legend, marks, scale, floor_h, reuse, installations)
+        s = _system(g, reader, seed, verts, edges, legend, marks, scale, floor_h, reuse, installations, floor_heights)
         if not s["reason"] and seed in g.plan_risers:
             edge, number, floor, hp = g.plan_risers[seed]
             if edge in g.auto_risers and edge in edges:
@@ -2159,7 +2162,8 @@ def _branch_spec(node: Node) -> dict:
     return {"branchModel": value, "branchSource": "ATTRIBUTE" if attributes else "XDATA"}
 
 
-def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale: float, floor_h, delta=None, level_differs=False, height_offset=None) -> dict:
+def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale: float, floor_h, delta=None, level_differs=False, height_offset=None,
+             profile=None, metadata=None, drawing_offset=None) -> dict:
     """delta: LATS 실외기 기준 높이로 구한 이 구간의 고저차(m). 없으면 입상 층 수와 층고로 잰다
     level_differs: 두 끝의 LATS 층 기준이 다르다. 층 이동이 0인 구간에서는 같은 층이라는 도면과 어긋나 보류한다"""
     pipes = [reader.pipes[w[1]] for w in (g.edges[e][2] for e in path) if w[0] == "pipe"]
@@ -2212,13 +2216,49 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
     # 층 차이 0인 같은 층 연결은 수직 이동이 아니라 입상으로 세지 않는다
     vertical = [n for n in risers if n != 0]
     height_flags = []
-    if height_offset is None:
+    confirmed_offset = height_offset is not None
+    profile_dz = profile_rise = None
+    if profile and vertical:
+        profile_dz, profile_rise = cad_floor_view.profile_rise(g, start, path, metadata or {}, profile, floor_h)
+        if profile_dz is None:
+            floor_h = None
+            height_flags.append("floorHeightProfileUnresolved")
+            if delta is not None:
+                height_offset = None
+                confirmed_offset = False
+        else:
+            height_flags.append("floorHeightProfile")
+            height_offset = height_offset if height_offset is not None else drawing_offset
+            if height_offset is None:
+                height_offset = 0.0
+                height_flags.append("installationHeightMissing")
+            elif not confirmed_offset:
+                height_flags.append("installationHeightFromDrawing")
+    if height_offset is None and not (profile and confirmed_offset):
         height_flags.append("installationHeightFromDrawing" if delta is not None else "installationHeightMissing")
     recorded_unchanged = False
-    if delta is not None and vertical and (abs(delta) < 1e-6 and None in vertical
+    if profile_dz is None and delta is not None and vertical and (abs(delta) < 1e-6 and None in vertical
                                            or len(vertical) > 1 and (None in vertical or unsure or len({d > 0 for d in signed_deltas if d}) > 1)):
         mixed_delta, delta = delta, None
-    if height_offset is not None and floors is not None and (not floors or floor_h is not None):
+    if profile_dz is not None:
+        kind = "FIELD_INPUT"
+        dz = profile_dz + height_offset
+        mixed = profile_rise > abs(profile_dz) + 1e-6
+        rise = profile_rise if mixed else abs(dz)
+        recorded_unchanged = recorded and abs(horizontal - sum(planar for planar, _ in lengths)) > 0.01 + 1e-9
+        if recorded_unchanged:
+            rise = 0
+        raw = horizontal + rise
+        if (delta is not None and (disagrees(delta) or not mixed and profile_dz * delta < -1e-6)
+                or mixed and height_offset or not raw <= F32_MAX / 2 or not abs(dz) <= F32_MAX / 2):
+            length, height, elev_conflict = None, None, True
+            if mixed and height_offset:
+                height_flags.append("mixedRiserHeightHeld")
+        else:
+            length, height = round(raw, 3), round(dz, 3)
+            if raw < abs(dz) - 1e-6:
+                length, elev_conflict = None, True
+    elif height_offset is not None and floors is not None and (not floors or floor_h is not None):
         kind = "FIELD_INPUT" if floors else ("DWG_RECORDED" if recorded else "PLANAR")
         mixed = floors and len({d > 0 for d in signed_deltas if d}) > 1
         dz = sum(signed_deltas) * (floor_h or 0) + height_offset
@@ -2327,12 +2367,14 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
                 feed["points"] = [list(v) for v in geo.samples(reader.pipes[k].points)]
     if any(e in getattr(g, "unmeasured", ()) for e in path):
         segment.update(lengthM=None, lengthKind="FIELD_INPUT", connectionGap=True)
-    if height_offset is not None:
+    if confirmed_offset:
         segment["estimated"].append("installationHeightHeld" if height is None else "installationHeightInput")
         if height is not None and segment["lengthM"] is None:
             segment["estimated"].append("installationLengthHeld")
         elif height is not None and recorded_unchanged:
             segment["estimated"].append("recordedLengthUnchanged")
+    elif profile_dz is not None and height is not None and recorded_unchanged:
+        segment["estimated"].append("recordedLengthUnchanged")
     return segment
 
 
@@ -2356,7 +2398,7 @@ def _elevations(g: _Graph, reader: _Reader, verts, seed) -> dict | None:
     return found if found.get(seed, (None,))[0] == 0.0 else None
 
 
-def _system(g: _Graph, reader: _Reader, seed, verts, edges, legend, marks, scale, floor_h, reuse, installations=None) -> dict:
+def _system(g: _Graph, reader: _Reader, seed, verts, edges, legend, marks, scale, floor_h, reuse, installations=None, floor_heights=None) -> dict:
     nodes_out, segments = [], []
     seed_node = reader.nodes[seed[1]]
     odu_mark = marks.get(seed[1], {})
@@ -2367,7 +2409,7 @@ def _system(g: _Graph, reader: _Reader, seed, verts, edges, legend, marks, scale
     reason = _hold_reason(g, verts, edges)
     if reason is None:
         root, nodes_out, segments, depth = _tree(g, reader, seed, legend, marks, scale, floor_h,
-                                                 _elevations(g, reader, verts, seed), installations)
+                                                 _elevations(g, reader, verts, seed), installations, floor_heights)
         # 워커의 첫 자식이 깊이 0이고 출력기는 그것을 1단, 실내기 아래 방을 한 단 더 센다(shd_tree._build)
         if depth + 2 > MAX_DEPTH:
             reason, nodes_out, segments = "TOO_DEEP", [], []
@@ -2400,7 +2442,7 @@ def _delta(elev, start, end):
     return d if d is not None and math.isfinite(d) else None
 
 
-def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h, elev=None, installations=None):
+def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h, elev=None, installations=None, floor_heights=None):
     """실외기에서 너비 우선으로 내려간다. 통과점은 구간 안으로 접는다. 분기관 자식은 실내기 먼저, 같은 종류는 x, y 순서"""
     def follow(start, e):
         path, v = [e], g.other(e, start)
@@ -2430,8 +2472,11 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h, elev=N
         seg_key = f"seg-{len(segments) + 1}"
         # 두 끝의 층 기준이 다르면(차가 유한하지 않아도) 입상 없는 구간은 LATS 높이를 믿을 수 없다
         level_differs = elev is not None and not abs(elev[v][1] - elev[start][1]) <= 1e-3 + 1e-9
-        offset = None if elev is not None or installations is None else installations[g.kind[v]] - installations[g.kind[start]]
-        m = _measure(g, reader, start, path, legend, scale, floor_h, _delta(elev, start, v), level_differs, offset)
+        offset = None if installations is None or (elev is not None and not floor_heights) else installations[g.kind[v]] - installations[g.kind[start]]
+        drawing_offset = None if elev is None or not floor_heights else (elev[v][0] - elev[v][1]) - (elev[start][0] - elev[start][1])
+        metadata = cad_floor_view.segment_metadata(g, start, path)
+        m = _measure(g, reader, start, path, legend, scale, floor_h, _delta(elev, start, v), level_differs, offset,
+                     floor_heights, metadata, drawing_offset)
         drawing = m.pop("drawing")
         if g.kind[v] == "BRANCH" and v[0] == "n":
             drawing.update(_branch_spec(reader.nodes[v[1]]))
@@ -2440,7 +2485,7 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h, elev=N
             height = None
         segments.append({"targetKey": seg_key, "from": parent["targetKey"] if parent else "odu",
                          "points": _path_points(g, reader, v, path), **m,
-                         **cad_floor_view.segment_metadata(g, start, path)})
+                         **metadata})
         node = {"type": "INDOOR" if g.kind[v] == "INDOOR" else "BRANCH", "segmentKey": seg_key,
                 "pipe": {"real_m": m["lengthM"], "elbows": m["elbowCount"], "liquid_mm": m["liquidMm"], "gas_mm": m["gasMm"]},
                 "height_diff_m": height, "drawing": drawing}

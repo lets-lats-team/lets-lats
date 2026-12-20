@@ -234,7 +234,27 @@ class SkeletonPathTest {
                 .andExpect(jsonPath("$.suggestedInputs.floorCount.evidenceText").value("1층, 2층, 3층, 지붕층"))
                 .andExpect(jsonPath("$.suggestedInputs.floorCount.sourceRefId").value(nullValue()))
                 .andExpect(jsonPath("$.suggestedInputs.pipingMode").value(nullValue()))
+                .andExpect(jsonPath("$.suggestedInputs.floorHeights").value(nullValue()))
                 .andExpect(jsonPath("$.suggestedInputs.layerChange").value(nullValue()));
+
+        jdbc.update("""
+                UPDATE analysis SET suggested_inputs_json = '{
+                    "floorHeights":[{"level":1,"floor":"지하1층","heightM":3.5,"source":"LATS","evidenceText":"장비 높이"},
+                                    {"level":2,"floor":"1층"}],
+                    "branchHeight":{"heightM":3.2,"source":"LATS","evidenceText":"분기관 속성"},
+                    "indoorHeight":{"heightM":2.7,"source":"DRAWING","evidenceText":"실내기 설치 높이"},
+                    "ceilingNotes":[{"floor":"1층","text":"CH:2700"}]}'
+                WHERE id = ?""", aid);
+        mvc.perform(get("/api/analyses/" + analysisId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.suggestedInputs.floorHeights[0].level").value(1))
+                .andExpect(jsonPath("$.suggestedInputs.floorHeights[0].floor").value("지하1층"))
+                .andExpect(jsonPath("$.suggestedInputs.floorHeights[0].heightM").value(3.5))
+                .andExpect(jsonPath("$.suggestedInputs.floorHeights[0].source").value("LATS"))
+                .andExpect(jsonPath("$.suggestedInputs.floorHeights[1].heightM").value(nullValue()))
+                .andExpect(jsonPath("$.suggestedInputs.branchHeight.heightM").value(3.2))
+                .andExpect(jsonPath("$.suggestedInputs.indoorHeight.source").value("DRAWING"))
+                .andExpect(jsonPath("$.suggestedInputs.ceilingNotes[0].text").value("CH:2700"));
 
         jdbc.update("""
                 UPDATE analysis SET suggested_inputs_json = '{"layerChange":{

@@ -229,7 +229,9 @@ def test_suggested_inputs_stored_as_jsonb_or_sql_null(db, raw, dxf, tmp_path):
     read = "SELECT state, suggested_inputs_json IS NULL AS sql_null, suggested_inputs_json AS s FROM analysis WHERE id = %s"
     assert raw.execute(read, (empty,)).fetchone() == {"state": "REVIEW", "sql_null": True, "s": None}
     assert raw.execute(read, (floors,)).fetchone() == {
-        "state": "REVIEW", "sql_null": False, "s": {"floorCount": {"value": 2, "evidenceText": "1F, 2F"}}}
+        "state": "REVIEW", "sql_null": False, "s": {"floorCount": {"value": 2, "evidenceText": "1F, 2F"},
+                                                   "floorHeights": [{"level": 1, "floor": "1층"},
+                                                                    {"level": 2, "floor": "2층"}]}}
 
 
 def test_layer_change_does_not_commit_trial(db, raw, tmp_path):

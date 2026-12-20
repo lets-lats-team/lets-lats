@@ -21,6 +21,7 @@ public record AnalysisInput(
         @Schema(example = "3.6") @Nullable Double floorHeightM,
         @Schema(example = "3.2") @Nullable Double branchHeightM,
         @Schema(example = "2.7") @Nullable Double indoorHeightM,
+        @Nullable List<FloorHeightInput> floorHeights,
         @Nullable
         Map<String, LayerRole> layerRoles,
         @Nullable

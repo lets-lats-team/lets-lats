@@ -1,4 +1,4 @@
-import { PIPING_MODE_LABEL, type Analysis, type LayerRole, type PipingMode, type Project, type StartAnalysisBody, type TopologyHints } from '../api/contracts';
+import { PIPING_MODE_LABEL, type Analysis, type FloorHeightInput, type LayerRole, type PipingMode, type Project, type StartAnalysisBody, type TopologyHints } from '../api/contracts';
 import { newRequestId } from './util';
 
 /**
@@ -11,6 +11,7 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
   layerRoles?: Record<string, LayerRole>;
   floorCount?: number | null;
   floorHeightM?: number | null;
+  floorHeights?: FloorHeightInput[] | null;
   branchHeightM?: number | null;
   indoorHeightM?: number | null;
   /** 도면 단위 MM · M. null이면 보내지 않는다(자동) */
@@ -33,6 +34,7 @@ export function reanalysisBody(a: Analysis, p: Project, change: {
     pipingMode: change.pipingMode ?? i.pipingMode ?? undefined,
     floorCount: pick(change.floorCount, i.floorCount),
     floorHeightM: pick(change.floorHeightM, i.floorHeightM),
+    floorHeights: pick(change.floorHeights, i.floorHeights),
     branchHeightM: pick(change.branchHeightM, i.branchHeightM),
     indoorHeightM: pick(change.indoorHeightM, i.indoorHeightM),
     layerRoles: roles,

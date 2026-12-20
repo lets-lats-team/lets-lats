@@ -10,6 +10,7 @@ const analysis = {
   analysisId: 'an_1', layers: [{ name: 'P', role: 'REFRIGERANT_PIPE' }],
   input: {
     floorCount: 4, floorHeightM: 3.6, branchHeightM: 3.2, indoorHeightM: 0, drawingId: 'd1', documentIds: ['doc1'], scope: { building: 'A', floors: ['3F'] }, unit: 'MM', scale: 100,
+    floorHeights: [{ level: 2, floor: '2층', heightM: 3.1, source: 'MANUAL' }, { level: 3, floor: '3층', heightM: 4.2, source: 'COPIED' }],
     pipingMode: 'NEW_ROUTE', layerRoles: { P: 'REFRIGERANT_PIPE', X: 'UNKNOWN' }, topologyHints: { links: [{ from: [1, 2], to: [3, 4], floors: 3 }], units: [] },
   },
 } as unknown as Analysis;
@@ -23,12 +24,15 @@ test('다시 분석: A04 input 전부와 지금까지 지정한 배관 잇기를
     floorCount: 4, floorHeightM: 3.6, branchHeightM: 3.2, indoorHeightM: 0, layerRoles: { P: 'REFRIGERANT_PIPE', X: 'UNKNOWN' }, topologyHints: hints,
   });
   expect(b.requestId).toBeTruthy();
+  expect(b.floorHeights).toEqual(analysis.input.floorHeights);
   // 레이어 역할을 고쳐 다시 분석해도 지정은 함께 간다. 층 수를 비우면 뺀다
   const r = reanalysisBody(analysis, project, { layerRoles: { P: 'DRAIN_PIPE' }, floorCount: null });
   expect(r.layerRoles).toEqual({ P: 'DRAIN_PIPE' });
   expect(r.topologyHints?.links).toHaveLength(1);
   expect(r.floorCount).toBeUndefined();
   expect(r.floorHeightM).toBe(3.6);
+  expect(r.floorHeights).toEqual(analysis.input.floorHeights);
+  expect(a03Body(reanalysisBody(analysis, project, { floorHeights: [] })).floorHeights).toEqual([]);
 });
 
 test('실제 A03: 배관 잇기 지정은 늘 보내고, 빈 지정과 빈 값은 보내지 않는다', () => {
@@ -348,6 +352,7 @@ test.describe('같은 층 연결 후보', () => {
     await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
     await expect.poll(() => posted.length).toBe(1);
     expect((posted[0] as { topologyHints: TopologyHints }).topologyHints.links.map(l => l.candidate)).toEqual(links.slice(0,2).map(l => l.candidate));
+    expect(posted[0]).toMatchObject({ floorHeights: analysis.input.floorHeights, branchHeightM: 3.2, indoorHeightM: 0 });
   });
 
   test('실외기만 있는 계통 안내의 바로가기와 닫기를 분석별로 기억한다', async ({ page }, testInfo) => {

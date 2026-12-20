@@ -302,6 +302,70 @@ test('관경 일괄 확정은 유효한 미확인 값만 보내고 입력 중에
   await expect(bulk).toBeEnabled();
 });
 
+test('실제 A04 고저차 수정값과 A05 근거를 이어서 확인한다', async ({ page, isMobile }) => {
+  test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 응답을 가로채는 시험');
+  const changes: Record<string, unknown>[] = [];
+  let height: number | null = null;
+  const common = { kind: 'CAD_VALUE', status: 'HELD', shdRequired: true, sourceRefs: [], systemKey: 'S', elementId: 'seg-1' };
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (req.method() === 'PATCH') {
+      const change = req.postDataJSON().items[0];
+      changes.push(change);
+      if (change.value?.valueType === 'SEGMENT_HEIGHT') height = change.value.heightDiffM;
+      return route.fulfill({ json: { reviewVersion: changes.length } });
+    }
+    if (path === '/api/projects/p') return route.fulfill({ json: {
+      projectId: 'p', name: '고저차 확인', documents: [{ documentId: 'd', role: 'DRAWING', fileName: 'a.dxf' }],
+      analyses: [{ analysisId: 'a', drawingId: 'd', state: 'REVIEW', exports: [] }],
+    } });
+    if (path === '/api/analyses/a') return route.fulfill({ json: {
+      analysisId: 'a', projectId: 'p', state: 'REVIEW', reviewVersion: changes.length, compareVersion: 0,
+      input: { drawingId: 'd', documentIds: [] }, systems: [{ systemKey: 'S', segmentCount: 1, indoorUnitCount: 1 }],
+      reviewItems: [
+        { ...common, itemId: 'length', targetKey: 'S:seg-1:length', holdCode: 'NO_VERTICAL_EVIDENCE',
+          holdReason: '수직 길이 근거 없음', original: { valueType: 'SEGMENT_LENGTH', lengthKind: 'FIELD_INPUT', lengthM: null } },
+        { ...common, itemId: 'height', targetKey: 'S:seg-1:height', original: { valueType: 'SEGMENT_HEIGHT', heightDiffM: null },
+          adopted: height == null ? null : { valueType: 'SEGMENT_HEIGHT', heightDiffM: height } },
+      ],
+      preview: { systemKey: 'S', hasBackground: false, elements: [
+        { elementId: 'seg-1', elementKind: 'PIPE_SEGMENT', points: [[0, 0], [5, 0]], fromNodeId: 'odu', toNodeId: 'idu' },
+      ] },
+    } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('http://localhost:5175/#review?p=p');
+  if (isMobile) await page.getByRole('button', { name: '목록', exact: true }).click();
+  await page.locator('.tree .ti').filter({ hasText: '구간 1' }).click();
+  const detail = page.getByLabel('상세 검토');
+  await detail.getByRole('button', { name: '수정', exact: true }).click();
+  await expect(detail.getByLabel('값 (m)')).toHaveValue('');
+  await expect(detail.getByLabel('근거', { exact: true })).toHaveValue('');
+  await detail.getByLabel('값 (m)').fill('-3.5');
+  await detail.getByLabel('사유 메모').fill('확인 전 메모');
+  await detail.getByRole('button', { name: /저장.*기준/ }).click();
+  expect(changes).toHaveLength(0);
+  await detail.getByRole('button', { name: '보류 유지' }).click();
+  await expect(detail.getByLabel('사유 메모')).toHaveValue('');
+  await detail.getByLabel('보류 사유').selectOption('현장 확인 필요');
+  await detail.getByRole('button', { name: /저장.*기준/ }).click();
+  await expect.poll(() => changes.length).toBe(1);
+  expect(changes[0]).toEqual({ action: 'HOLD', itemId: 'length', reason: '현장 확인 필요' });
+  for (const value of [-3.5, 0]) {
+    await detail.getByRole('button', { name: '수정', exact: true }).click();
+    await detail.getByLabel('값 (m)').fill(String(value));
+    await detail.getByLabel('근거', { exact: true }).fill('도면 높이 속성');
+    await detail.getByLabel('사유 메모').fill('높이 확인');
+    await detail.getByRole('button', { name: /저장.*기준/ }).click();
+    await expect(detail.getByText(`${value.toFixed(2)} m`, { exact: true })).toBeVisible();
+    expect(changes.at(-1)).toMatchObject({ action: 'EDIT', itemId: 'height', value: { valueType: 'SEGMENT_HEIGHT', heightDiffM: value },
+      reason: '높이 확인 · 도면 높이 속성' });
+  }
+  await detail.getByRole('button', { name: '수정', exact: true }).click();
+  await expect(detail.getByLabel('값 (m)')).toHaveValue('0');
+});
+
 /* ---------- 화면 (Mock) ---------- */
 
 test('설치 높이 안내와 세 가지 일괄 확정 확인', async ({ page, isMobile }) => {
@@ -396,6 +460,32 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     await page.getByRole('button', { name: '로그인하기' }).click();
     await page.waitForURL(/#top$/);
   }
+
+  test('검토 상세는 예시 근거 없이 실제 고저차를 입력하고 보류 사유를 구분한다', async ({ page, isMobile }) => {
+    await login(page);
+    await page.goto('/#review?p=p_sample_b');
+    const guide = page.getByRole('button', { name: '사용 가이드 닫기' });
+    if (await guide.count()) await guide.click();
+    if (isMobile) await page.getByRole('button', { name: '목록', exact: true }).click();
+    const row = page.getByRole('button', { name: /^S07 / });
+    await row.click();
+    await page.getByRole('button', { name: '수정', exact: true }).click();
+    await expect(page.getByLabel('값 (m)')).toHaveValue('');
+    await expect(page.getByLabel('근거', { exact: true })).toHaveValue('');
+    await page.getByLabel('값 (m)').fill('-3.5');
+    await page.getByLabel('사유 메모').fill('층 이동 확인');
+    await page.getByRole('button', { name: /저장.*기준/ }).click();
+    await expect(page.locator('#toast')).toContainText('실제 근거와 수정 사유');
+    await page.getByLabel('근거', { exact: true }).fill('도면의 높이 속성');
+    await page.getByRole('button', { name: /저장.*기준/ }).click();
+    await expect(page.locator('#toast')).toContainText('저장');
+    await expect(page.getByText('-3.50 m', { exact: true }).first()).toBeVisible();
+    await page.getByRole('button', { name: '보류', exact: true }).click();
+    await expect(page.getByLabel('보류 사유')).toHaveValue('근거 부족');
+    await page.getByLabel('보류 사유').selectOption('현장 확인 필요');
+    await page.getByRole('button', { name: /저장.*기준/ }).click();
+    await expect(page.getByText('보류 사유 · 현장 확인 필요')).toBeVisible();
+  });
 
   test('계통을 바꾸면 도면 · 목록 · SHD 값 · 산출물이 함께 바뀌고, 모두 확정하면 SHD를 만들 수 있다', async ({ page, isMobile }) => {
     test.skip(isMobile, '데스크톱 화면');

@@ -226,21 +226,25 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
   onSave: (ops: ReviewAction[], label: string) => Promise<boolean>;
 }) {
   const [mode, setMode] = useState<'EDIT' | 'HOLD' | null>(null);
-  const [kind, setKind] = useState<'VERTICAL' | 'ADOPTED'>(it.holdCode === 'NO_VERTICAL_EVIDENCE' ? 'VERTICAL' : 'ADOPTED');
-  const [val, setVal] = useState(it.holdCode === 'NO_VERTICAL_EVIDENCE' ? '7.60' : it.originalLengthMissing ? '' : it.planLengthM.toFixed(2));
-  const [ev, setEv] = useState('층고표 S-01 · 3.8 m × 2개 층');
+  const initialKind = it.holdCode === 'NO_VERTICAL_EVIDENCE' ? 'VERTICAL' : 'ADOPTED';
+  const inputValue = (k: 'VERTICAL' | 'ADOPTED') => k === 'VERTICAL' ? String(it.verticalLengthM ?? '') : String(it.adoptedLengthM ?? (it.originalLengthMissing ? '' : it.planLengthM));
+  const [kind, setKind] = useState<'VERTICAL' | 'ADOPTED'>(initialKind);
+  const [val, setVal] = useState(inputValue(initialKind));
+  const [ev, setEv] = useState('');
+  const [holdReason, setHoldReason] = useState(it.holdReason || '근거 부족');
   const [reason, setReason] = useState('');
-  const canConfirm = !(it.status === 'HELD' && it.adoptedLengthM == null && it.verticalLengthM == null);
+  const [holdMemo, setHoldMemo] = useState('');
+  const canConfirm = it.status !== 'HELD' || it.adoptedLengthM != null;
   const vert = it.verticalLengthM != null ? fmtM(it.verticalLengthM) : it.holdCode === 'NO_VERTICAL_EVIDENCE' ? '근거 필요' : '—';
 
   const submitForm = async () => {
     if (mode === 'EDIT') {
-      const v = parseFloat(val);
-      if (!(v > 0)) return alertMsg('0보다 큰 값을 입력하세요 (400)');
-      if (!reason.trim()) return alertMsg('수정 근거를 입력해 주세요');
+      const v = Number(val);
+      if (!val.trim() || !Number.isFinite(v) || (kind === 'ADOPTED' && v <= 0)) return alertMsg(kind === 'ADOPTED' ? '0보다 큰 값을 입력하세요.' : '고저차를 숫자로 입력하세요.');
+      if (!ev.trim() || !reason.trim()) return alertMsg('실제 근거와 수정 사유를 입력해 주세요.');
       if (await onSave([{ itemId: it.itemId, action: 'EDIT', valueKind: kind, value: v, evidence: ev, reason }], '수정')) setMode(null);
     } else if (mode === 'HOLD') {
-      if (await onSave([{ itemId: it.itemId, action: 'HOLD', reason: ev, evidence: reason }], '보류')) setMode(null);
+      if (await onSave([{ itemId: it.itemId, action: 'HOLD', reason: holdReason, evidence: holdMemo }], '보류')) setMode(null);
     }
   };
   const alertMsg = (m: string) => useUi.getState().notify(m);
@@ -265,7 +269,7 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
         <h3>길이 종류별 값 · 합산하지 않음</h3>
         <dl className="kv">
           <dt>{originalLengthLabel(it)}</dt><dd>{it.originalLengthMissing ? '보류' : fmtM(it.planLengthM)}</dd>
-          <dt>수직 보정값</dt><dd className={it.verticalLengthM == null ? 'mut' : ''}>{vert}</dd>
+          <dt>구간 고저차</dt><dd className={it.verticalLengthM == null ? 'mut' : ''}>{vert}</dd>
           <dt>설계 실장</dt><dd className="mut">—</dd>
           <dt>상당장</dt><dd className="mut">—</dd>
           <dt>현장 입력값</dt><dd className="mut">—</dd>
@@ -292,8 +296,8 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
       </div>
       <div className="sec">
         <div className="acts">
-          <button className="btn b-ghost sm" onClick={() => setMode(mode === 'EDIT' ? null : 'EDIT')}>수정</button>
-          <button className="btn b-sec sm" onClick={() => setMode(mode === 'HOLD' ? null : 'HOLD')}>{it.status === 'HELD' ? '보류 유지' : '보류'}</button>
+          <button className="btn b-ghost sm" onClick={() => { setEv(''); setReason(''); setKind(initialKind); setVal(inputValue(initialKind)); setMode(mode === 'EDIT' ? null : 'EDIT'); }}>수정</button>
+          <button className="btn b-sec sm" onClick={() => { setHoldReason(it.holdReason || '근거 부족'); setHoldMemo(''); setMode(mode === 'HOLD' ? null : 'HOLD'); }}>{it.status === 'HELD' ? '보류 유지' : '보류'}</button>
           {needsLink(it.holdCode) ? <button className="btn b-pri sm" onClick={() => go('link', a.projectId)}>배관 잇기</button>
             : needsFloorHeight(it.holdCode) ? <button className="btn b-pri sm" onClick={() => go('layers', a.projectId)}>층고 입력하러 가기</button>
               : <button className="btn b-pri sm" disabled={!canConfirm || it.status === 'CONFIRMED' || busy} title={canConfirm ? '' : '근거 입력 후 확정 가능'} onClick={() => onSave([{ itemId: it.itemId, action: 'CONFIRM' }], '확정')}>{busy ? <BusyLabel>저장 중</BusyLabel> : '확정'}</button>}
@@ -303,14 +307,14 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
           <div className="editbox">
             {mode === 'EDIT' ? (
               <>
-                <label className="f">값 종류<select value={kind} onChange={(e) => setKind(e.target.value as 'VERTICAL' | 'ADOPTED')}><option value="VERTICAL">수직 보정값</option><option value="ADOPTED">채택값 (평면)</option></select></label>
+                <label className="f">값 종류<select value={kind} onChange={(e) => { const next = e.target.value as 'VERTICAL' | 'ADOPTED'; setKind(next); setVal(inputValue(next)); }}><option value="VERTICAL">구간 고저차</option><option value="ADOPTED">채택 길이</option></select></label>
                 <label className="f">값 (m)<input type="number" step="0.01" value={val} onChange={(e) => setVal(e.target.value)} inputMode="decimal" /></label>
-                <label className="f">근거<select value={ev} onChange={(e) => setEv(e.target.value)}><option>층고표 S-01 · 3.8 m × 2개 층</option><option>장비표 · 현장 확인</option><option>도면 치수 표기</option></select></label>
+                <label className="f">근거<input value={ev} onChange={(e) => setEv(e.target.value)} placeholder="확인한 도면, 문서 또는 현장 근거" /></label>
               </>
             ) : (
-              <label className="f">보류 사유<select value={ev} onChange={(e) => setEv(e.target.value)}><option>{it.holdReason || '근거 부족'}</option><option>축척 근거 없음</option><option>현장 확인 필요</option></select></label>
+              <label className="f">보류 사유<select value={holdReason} onChange={(e) => setHoldReason(e.target.value)}><option>{it.holdReason || '근거 부족'}</option><option>축척 근거 없음</option><option>현장 확인 필요</option></select></label>
             )}
-            <label className="f">사유 메모<textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="수정 근거를 남겨 주세요" /></label>
+            <label className="f">사유 메모<textarea value={mode === 'EDIT' ? reason : holdMemo} onChange={(e) => mode === 'EDIT' ? setReason(e.target.value) : setHoldMemo(e.target.value)} placeholder={mode === 'EDIT' ? '수정 사유를 남겨 주세요' : '보류 사유를 남겨 주세요'} /></label>
             <div className="row">
               <button className="btn b-ghost sm" style={{ flex: 1 }} onClick={() => setMode(null)}>취소</button>
               <button className="btn b-pri sm" style={{ flex: 2 }} onClick={submitForm} disabled={busy}>{busy ? <BusyLabel>저장 중</BusyLabel> : <>저장 · v{a.reviewVersion} 기준</>}</button>

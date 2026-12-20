@@ -254,6 +254,28 @@ class TopologyTest {
     }
 
     @Test
+    void a03StoresFloorHeightsAndRejectsInvalidRows() throws Exception {
+        String base = """
+                {"drawingId":"%s","layerRoles":{"PIPE":"REFRIGERANT_PIPE"},"floorHeights":%s,"requestId":"%s"}
+                """;
+        String first = "{\"level\":2,\"floor\":\"2층\",\"heightM\":3.1,\"source\":\"LATS\"}";
+        String second = "{\"level\":3,\"floor\":\"3층\",\"heightM\":4.2,\"source\":\"MANUAL\"}";
+        for (String rows : List.of("[" + first + "," + second + "]", "[]")) {
+            String created = postAnalysis(base.formatted(drawingId, rows, UUID.randomUUID()))
+                    .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+            var response = mvc.perform(get("/api/analyses/{id}", JSON.readTree(created).get("analysisId").asString()))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            org.assertj.core.api.Assertions.assertThat(JSON.readTree(response).at("/input/floorHeights")).isEqualTo(JSON.readTree(rows));
+        }
+        for (String rows : List.of("[" + first + "," + first + "]", "[null]",
+                "[{\"level\":2,\"floor\":\"2층\",\"heightM\":0}]",
+                "[{\"level\":2,\"floor\":\"2층\",\"heightM\":1e400}]")) {
+            postAnalysis(base.formatted(drawingId, rows, UUID.randomUUID()))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+    }
+
+    @Test
     void confirmedCandidatesRequireTheMatchingFloorKind() throws Exception {
         String req = """
                 {"drawingId":"%s","layerRoles":{"PIPE":"REFRIGERANT_PIPE"},

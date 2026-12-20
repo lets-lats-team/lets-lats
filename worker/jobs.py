@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import analysis_docs, cad_background, cad_graph, doc_equipment, layer_evidence, model_match, role_check
+from . import analysis_docs, cad_background, cad_graph, cad_height_inputs, doc_equipment, layer_evidence, model_match, role_check
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -33,7 +33,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 notes1 s3s4-19 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 heightProfile1 notes1 s3s4-19 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -75,14 +75,19 @@ def reuse_key(source_sha256: str, parser_version: str, input_json: dict, ai_conf
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def suggest_inputs(analysis_id, doc) -> dict | None:
+def suggest_inputs(analysis_id, doc, inp=None) -> dict | None:
     """A04 suggestedInputs. 제안은 선택 기능이라 실패해도 분석은 계속한다. 버그를 숨기지 않게 스택을 남긴다"""
     try:
         floor = floor_count_candidate(doc)
     except Exception:  # noqa: BLE001
         log.exception("analysis %s 층 수 후보 실패, 제안 없이 진행", analysis_id)
         return None
-    return {"floorCount": floor} if floor else None
+    result = {"floorCount": floor} if floor else {}
+    try:
+        result.update(cad_height_inputs.suggest(doc, inp or {}, floor))
+    except Exception:
+        log.exception("analysis %s 층고 후보 실패, 기존 제안으로 진행", analysis_id)
+    return result or None
 
 
 def ai_plan(ai_enabled: bool, role: str, module=None):
@@ -588,7 +593,7 @@ def handle_analysis(db, storage, job: dict) -> None:
         document_layers = [row.get("_original", row) for row in layers]
         if not sum(sum(l["entityCounts"].values()) for l in layers):
             raise JobError("DXF_READ_FAILED", "도면에서 읽은 개체가 0개")
-        suggested = suggest_inputs(job["id"], doc)
+        suggested = suggest_inputs(job["id"], doc, inp)
         graph = SKELETON_GRAPH
         if roles is not None:
             started = time.perf_counter()

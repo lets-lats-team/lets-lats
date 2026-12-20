@@ -229,18 +229,12 @@
 .focus-input { display: flex; align-items: center; gap: 8px; border: 2px solid var(--brand); border-radius: 14px; padding: 0 18px; background: var(--card); }
 .focus-input input { flex: 1; border: 0; outline: 0; background: transparent; font: 800 30px var(--n); color: var(--t1); padding: 12px 0; min-width: 0; box-shadow: none; }
 .focus-input span { font-weight: 700; color: var(--t2); }
-.focus-chips, .focus-dia, .floor-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.focus-chips .chip, .focus-dia .chip, .floor-row .chip { flex: none; }
+.focus-chips, .focus-dia { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.focus-chips .chip, .focus-dia .chip { flex: none; }
 .chip.big { padding: 11px 18px; font-size: 14px; min-height: var(--tap); }
 .focus-dia .chip { padding: 10px 14px; font-size: 14px; min-height: var(--tap); display: inline-flex; gap: 6px; align-items: center; }
 .focus-dia .chip small { font-size: 11px; opacity: .75; }
 .focus-dia .chip[aria-checked=true] { background: var(--t1); color: var(--bg); border-color: var(--t1); }
-.floor-row { padding: 10px 12px; background: var(--sub); border-radius: 12px; }
-.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
-.stepper button { width: 36px; height: 36px; border: 0; background: none; font-size: 18px; font-weight: 700; }
-.stepper b { min-width: 22px; text-align: center; }
-.apply-all { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
-.apply-all input { width: 20px; height: 20px; margin-top: 1px; accent-color: var(--brand); flex: none; }
 .focus-reason { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px; padding: 12px 14px; background: var(--sub); border-radius: 12px; }
 .focus-reason span { font-weight: 700; color: var(--t2); font-size: 13px; line-height: 28px; margin: 0; align-self: center; }
 .focus-reason input { border: 0; background: transparent; outline: 0; font-size: 15px; line-height: 28px; color: var(--t1); padding: 0; margin: 0; height: 28px; min-height: 28px; align-self: center; box-shadow: none; }

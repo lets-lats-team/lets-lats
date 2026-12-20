@@ -49,20 +49,29 @@ test('73구간 작업: 위험한 것부터 확인하고 정상 후보는 샘플�
   await expect(tile(page, '검토 필요')).toHaveText('7');
   await expect(tile(page, '정상 후보')).toHaveText('58');
 
-  // 하나씩 검토: 입상 구간은 층고 버튼으로 채우고, 같은 근거를 남은 입상 구간에도 적용한다
+  // 하나씩 검토. 입상마다 실제 고저차와 근거를 직접 확인한다.
   await page.getByRole('button', { name: '하나씩 검토 시작' }).click();
   const sheet = page.getByRole('dialog', { name: '하나씩 검토' });
   await expect(sheet).toContainText('필수 누락 1 / 3');
-  await sheet.getByRole('button', { name: '4.0 m' }).click();
-  await expect(sheet.locator('#fv')).toHaveValue('4.00');
-  await expect(sheet.getByLabel('사유')).toHaveValue('공사 조건 층고 4.0 m × 1개 층 적용');
-  await expect(sheet.locator('.apply-all input')).toBeChecked();
-  await sheet.getByRole('button', { name: /^확정하고 다음/ }).click();
+  const confirmHeight = async (height: string) => {
+    await expect(sheet.getByLabel('구간 고저차')).toHaveValue('');
+    await expect(sheet.getByLabel('사유')).toHaveValue('');
+    await expect(sheet.locator('.apply-all')).toHaveCount(0);
+    await expect(sheet.getByRole('button', { name: '층별 층고 입력하러 가기' })).toBeVisible();
+    const confirm = sheet.getByRole('button', { name: /^확정하고 다음/ });
+    await expect(confirm).toBeDisabled();
+    await sheet.getByLabel('구간 고저차').fill(height);
+    await expect(confirm).toBeDisabled();
+    await sheet.getByLabel('사유').fill('입상도에서 확인한 고저차');
+    await confirm.click();
+  };
+  await confirmHeight('3.5');
 
-  // 남은 필수 누락은 관경 1개
+  // 첫 입상과 다음 입상 사이에 관경 확인 항목이 있다.
   await expect(sheet.locator('.focus-title')).toContainText('BR-207 → IDU-214');
   await sheet.getByRole('radio', { name: /^Ø15\.88\/9\.52/ }).click();
   await sheet.getByRole('button', { name: /^확정하고 다음/ }).click();
+  await confirmHeight('-4');
   await expect(sheet.locator('.tier-pill')).toContainText('검토 필요');
   await sheet.getByRole('button', { name: '목록으로 돌아가기' }).click();
   await expect(tile(page, '필수 누락')).toHaveText('0');

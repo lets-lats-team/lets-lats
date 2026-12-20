@@ -22,7 +22,7 @@ export function PipeTablePage() {
   const nodes = Object.fromEntries(a.nodes.map((n) => [n.id, n]));
   const c = counts(a.reviewItems);
   const rows = a.reviewItems.filter((i) => f === 'ALL' || i.status === f);
-  const heightCalculated = rows.some(it => it.estimated?.includes('installationHeightInput'));
+  const heightCalculated = rows.some(it => it.estimated?.some(flag => ['installationHeightInput', 'floorHeightProfile'].includes(flag)));
   const open = (id: string) => {
     select(id);
     go('review', projectId);
@@ -58,7 +58,7 @@ export function PipeTablePage() {
         <>
           <div className="card hide-m" style={{ overflow: 'auto' }}>
             <table className="t">
-              <thead><tr><th>구간</th><th>시작 → 끝</th><th>관경 (mm)</th><th className="r">{heightCalculated ? '판독 및 계산 길이 (m)' : '평면 (m)'}</th><th className="r">수직 보정 (m)</th><th className="r">채택값 (m)</th><th>길이 종류</th><th>원본</th><th>상태</th></tr></thead>
+              <thead><tr><th>구간</th><th>시작 → 끝</th><th>관경 (mm)</th><th className="r">{heightCalculated ? '판독 및 계산 길이 (m)' : '평면 (m)'}</th><th className="r">고저차 (m)</th><th className="r">채택값 (m)</th><th>길이 종류</th><th>원본</th><th>상태</th></tr></thead>
               <tbody>
                 {rows.map((it) => (
                   <tr key={it.itemId} onClick={() => open(it.itemId)}>
@@ -83,7 +83,7 @@ export function PipeTablePage() {
                 <span className="mkv">
                   <span>관경<b className="num">Ø{it.diameterMm}</b></span>
                   <span>{originalLengthLabel(it)}<b className="num">{it.originalLengthMissing ? '보류' : `${it.planLengthM.toFixed(2)} m`}</b></span>
-                  <span>수직 보정<b className="num">{it.verticalLengthM?.toFixed(2) ?? '—'}</b></span>
+                  <span>고저차<b className="num">{it.verticalLengthM?.toFixed(2) ?? '—'}</b></span>
                   <span>채택값<b className="num">{it.adoptedLengthM?.toFixed(2) ?? '—'}</b></span>
                 </span>
                 {installationHeightNote(it) && <span className="mut12">{installationHeightNote(it)}</span>}

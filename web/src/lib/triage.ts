@@ -10,6 +10,13 @@ export function installationHeightWarnings(items: (ReviewItem | undefined)[]): s
 }
 
 export function installationHeightNote(it: ReviewItem | undefined, forHeight = false): string | undefined {
+  if (it?.estimated?.includes('floorHeightProfileUnresolved')) return '지나는 층의 높이 또는 연결 방향 확인 필요';
+  if (it?.estimated?.includes('floorHeightProfile')) {
+    if (it.estimated.includes('installationHeightHeld') || it.status === 'HELD' && it.originalLengthMissing) return '층별 층고 계산 근거 확인 필요';
+    if (it.estimated.includes('recordedLengthUnchanged')) return '층별 층고로 고저차 계산. 도면 기록 길이 유지';
+    if (it.estimated.includes('installationHeightMissing')) return '층별 층고로 계산. 설치 높이 확인 필요';
+    return '확정한 층별 층고의 합으로 계산';
+  }
   if (it?.estimated?.includes('installationHeightUnverified')) {
     return '이전 분석의 설치 높이 출처 확인 필요';
   }
@@ -37,6 +44,7 @@ export const hasInstallationHeight = (it: ReviewItem) => !!it.estimated?.include
 export function originalLengthLabel(it: ReviewItem): string {
   if (it.originalLengthMissing) return '원본 길이';
   if (it.estimated?.includes('recordedLengthUnchanged')) return '도면 기록값';
+  if (it.estimated?.includes('floorHeightProfile') && !hasInstallationHeight(it)) return '층고 반영 길이';
   return hasInstallationHeight(it) ? '계산된 전체 길이' : '평면 계산값';
 }
 
@@ -87,7 +95,7 @@ const HOLD: Partial<Record<HoldCode | string, { short: string; guide: string; in
   CAD_CYCLE: { short: '배관이 고리 모양으로 이어져 있습니다', guide: '배관이 고리 모양으로 이어져 있습니다. 원본을 보고 배관 잇기에서 이음을 확인해 주세요.', input: 'LINK' },
   CAD_TOO_DEEP: { short: '분기 단계가 너무 많습니다', guide: '분기 단계가 너무 많습니다. 원본을 보고 배관 잇기에서 이음을 확인해 주세요.', input: 'LINK' },
   USER_HELD: { short: '담당자가 보류했습니다', guide: '담당자가 보류했습니다.', input: 'LENGTH' },
-  NO_VERTICAL_EVIDENCE: { short: '수직 길이 근거 없음', guide: '수직 길이 근거가 없어 SHD를 만들 수 없어요. 층고 × 층 수나 현장 실측값을 넣어 주세요.', input: 'VERTICAL' },
+  NO_VERTICAL_EVIDENCE: { short: '수직 길이 근거 없음', guide: '수직 길이 근거가 없어 SHD를 만들 수 없어요. 층별 층고를 입력하거나 확인한 구간 고저차와 근거를 넣어 주세요.', input: 'VERTICAL' },
   NO_SCALE_EVIDENCE: { short: '축척 근거 없음', guide: '도면 축척 표기를 찾지 못해 길이를 확정할 수 없어요. 도면의 치수 표기나 현장 실측값으로 길이를 넣어 주세요.', input: 'LENGTH' },
   DIAMETER_UNCLEAR: { short: '관경 표기 불명확', guide: '관경 지시선이 어느 배관을 가리키는지 확실하지 않아요. 원본 위치를 보고 관경을 골라 주세요.', input: 'DIAMETER' },
   AI_DISAGREE: { short: 'AI 두 결과가 다름', guide: '두 모델의 결과가 달라요. 원본을 보고 고르거나 직접 입력하세요.', input: 'LENGTH' },
