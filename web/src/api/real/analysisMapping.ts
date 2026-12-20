@@ -27,7 +27,7 @@ const NODE_KIND: Partial<Record<Schemas['ElementKind'], PlanNode['kind']>> = {
 };
 
 /**
- * entityCounts는 종류별 개수라 합을 쓰고, 글자 예시는 첫 값만 보인다.
+ * 종류별 개수와 글자 예시는 레이어 설명에 쓰며 기존 합계와 첫 예시도 유지한다.
  * role은 서버 값 그대로 둔다(null = 아직 정하지 않음). 선택 칸 기본값(UNKNOWN)은 화면이 정한다
  */
 export function toLayer(l: Schemas['Layer']): Layer {
@@ -36,7 +36,9 @@ export function toLayer(l: Schemas['Layer']): Layer {
   return {
     name: l.name,
     entityCount: Object.values(l.entityCounts ?? {}).reduce((sum, n) => sum + (Number.isFinite(n) ? n : 0), 0),
+    entityCounts: l.entityCounts ?? {},
     textSample: l.textSamples?.[0] ?? '',
+    textSamples: l.textSamples ?? [],
     role,
     previewColor: ROLE_COLOR[role ?? 'UNKNOWN'] ?? ROLE_COLOR.UNKNOWN,
     aiCandidate: candidate

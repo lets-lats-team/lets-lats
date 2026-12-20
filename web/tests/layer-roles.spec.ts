@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Layer, LayerAiCandidate } from '../src/api/contracts';
-import { groupOf, holdText, initialRoleOf, needsCheck } from '../src/lib/layerRoles';
+import { describeLayerContent, groupOf, holdText, initialRoleOf, needsCheck } from '../src/lib/layerRoles';
 
 // API는 HELD 후보의 역할을 UNKNOWN으로 낸다(D-072)
 const candidate = (over: Partial<LayerAiCandidate>): LayerAiCandidate => ({
@@ -43,4 +43,21 @@ test('담당자가 기호표로 확정해 저장된 역할이 있으면 화면�
   const l = layer({ role: 'LEGEND_TABLE' });
   expect(initialRoleOf(l)).toBe('LEGEND_TABLE');
   expect(initialRoleOf(layer({ role: 'UNKNOWN' }))).toBe('UNKNOWN');
+});
+
+test('같은 숫자 레이어라도 실제 선과 글자 및 블록 수로 서로 다르게 설명한다', () => {
+  const a = layer({ name: '1', entityCounts: { LINE: 3581, TEXT: 5, MTEXT: 2, INSERT: 3 }, textSamples: ['(여)화장실', '4350'] });
+  const b = layer({ name: '1', entityCounts: { DIMENSION: 124, CIRCLE: 23 }, textSamples: [] });
+  expect(describeLayerContent(a)).toBe('선 3,581개, 글자 7개, 블록 삽입 3개 / 글자 예시 “(여)화장실”, “4350”');
+  expect(describeLayerContent(b)).toBe('치수 124개, 원 23개');
+  expect(describeLayerContent({ ...a, name: '장비_레이어' })).toBe(describeLayerContent(a));
+});
+
+test('오래된 자료와 빈 레이어 및 알 수 없는 개체 종류도 확인한 내용으로 표시한다', () => {
+  expect(describeLayerContent(layer({ entityCount: 12, textSample: '기존 예시' }))).toBe('개체 12개 / 글자 예시 “기존 예시”');
+  expect(describeLayerContent(layer({ entityCount: 0, entityCounts: {}, textSamples: [] }))).toBe('개체 0개');
+  expect(describeLayerContent(layer({ entityCounts: { CUSTOM_ENTITY: 2 }, textSamples: ['가\n나', '글'.repeat(100), '셋째 예시'] })))
+    .toBe(`CUSTOM_ENTITY 2개 / 글자 예시 “가 나”, “${'글'.repeat(48)}…” (52자 생략) 외 1개`);
+  expect(describeLayerContent(layer({ entityCounts: { LINE: 100, TEXT: 90, CIRCLE: 80, ARC: 70, INSERT: 2, HATCH: 1 } })))
+    .toBe('선 100개, 글자 90개, 원 80개, 블록 삽입 2개, 그 외 2종 71개');
 });
