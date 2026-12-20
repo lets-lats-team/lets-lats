@@ -89,6 +89,7 @@ class Node:
     owner_invalid: bool = False
     owner_ambiguous: bool = False
     support: bool = False
+    record_placement: tuple | None = None
 
     @property
     def kind(self) -> str:
@@ -455,6 +456,10 @@ class _Reader:
         attribs = {a.dxf.tag.upper(): a.dxf.text.strip() for a in insert.attribs}
         at = _xy(matrix.transform(insert.ocs().to_wcs(insert.dxf.insert)))
         node = Node(insert.dxf.handle, group, geo.display_name(layer), role, at, xdata, attribs)
+        if role == "UNIT_LABEL" and ("OWNER_ID" in xdata or "LATS_IDUEXDATA" in xdata or xdata.get("OBJECT_TYPE") == "INDOOR"):
+            transform = insert.matrix44() @ matrix
+            node.record_placement = (layer, insert.dxf.name, tuple(transform), _raw_xdata_key(insert),
+                                     tuple(sorted(attribs.items())))
         if (self.frames and role == "UNIT_LABEL" and "OBJECT_ID" in xdata and "OWNER_ID" in xdata
                 and "OUTDOOR_HANDLE" not in xdata and "INDOOR_HANDLE" not in xdata):
             transform = insert.matrix44() @ matrix
@@ -1123,7 +1128,36 @@ def _hint_target(g, p, grid):
     return None if g.kind.get(target) == "PENDING_UNIT" else target
 
 
-def _unit_hints(g, rows, radius, mm_per_unit=1.0):
+def _raw_xdata_key(entity):
+    return tuple(sorted((app, tuple((tag.code, repr(tag.value)) for tag in tags))
+                        for app, tags in entity.xdata.data.items())) if entity.xdata else ()
+
+
+def _isolated_unit_copies(g):
+    """기존 배관과 층 묶음을 유지하면서 같은 위치의 고립 장비 복사본을 찾는다."""
+    reader = g.r
+    connected_groups = {p.group for p in reader.pipes} | {n.group for n in reader.nodes if "PIT_ID" in n.xdata}
+    representatives, copies = {}, {}
+    for v, kind in g.kind.items():
+        if kind != "INDOOR" or v[0] != "n" or g.adj.get(v):
+            continue
+        n = reader.nodes[v[1]]
+        if not n.record_placement or not (n.physical or n.bounds) or n.handle in reader.context_marks or n.hint == "INDOOR":
+            continue
+        scope = n.group
+        if n.group and n.group not in connected_groups:
+            parent = reader.doc.entitydb.get(n.group)
+            if parent is not None and parent.dxftype() == "INSERT" and parent.mcount == 1:
+                scope = (parent.dxf.name, parent.dxf.layer, tuple(parent.matrix44()),
+                         tuple(sorted((a.dxf.tag, a.dxf.text) for a in parent.attribs)), _raw_xdata_key(parent))
+        key = (scope, n.record_placement)
+        representative = representatives.setdefault(key, v)
+        if representative != v:
+            copies[v] = representative
+    return copies
+
+
+def _unit_hints(g, rows, radius, mm_per_unit=1.0, copies=()):
     if not isinstance(rows, list) or not rows:
         return 0
     unmatched = 0
@@ -1132,6 +1166,8 @@ def _unit_hints(g, rows, radius, mm_per_unit=1.0):
     targets = _Grid(radius)
     bodies = geo.BoxIndex(4 * radius)
     for i, n in enumerate(r.nodes):
+        if ("n", i) in copies:
+            continue
         if n.kind in ("OUTDOOR", "INDOOR", "UNIT"):
             targets.add(n.at, ("n", i))
             if n.bounds:
@@ -1642,10 +1678,11 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             schedule[row.model.casefold()].add(row.kind.removesuffix("_UNIT"))
     mm_per_unit = scale * 1000
     g = _Graph(reader, mm_per_unit)
+    isolated_copies = _isolated_unit_copies(g)
     hints = inp.get("topologyHints")
     hints = hints if isinstance(hints, dict) else {}
     radius = 500 / mm_per_unit
-    unmatched_units = _unit_hints(g, hints.get("units"), radius, mm_per_unit)
+    unmatched_units = _unit_hints(g, hints.get("units"), radius, mm_per_unit, isolated_copies)
     for node in reader.nodes:
         if node.support and node.hint == "UNIT":
             node.hint = "MARK"
@@ -1732,27 +1769,37 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         if owner := _owner(reader.nodes[seed[1]]):
             by_owner[owner].append(s)
     isolated = sum(g.kind[v] == "INDOOR" for v in g.kind if v not in used)
+    recorded_indoor = {("n", i) for i, n in enumerate(reader.nodes) if g.kind.get(("n", i)) == "INDOOR" and (n.physical or n.bounds)
+                       and (n.xdata.get("OBJECT_TYPE") == "INDOOR" or "OWNER_ID" in n.xdata or "LATS_IDUEXDATA" in n.xdata)}
+    recorded_orphans = []
+    named_units = {v for v, kind in g.kind.items() if kind == "INDOOR" and (v in g.system_names or
+                   v[0] == "n" and (reader.nodes[v[1]].handle in reader.context_marks or reader.nodes[v[1]].hint == "INDOOR"))}
+    copy_counts = Counter(isolated_copies.values())
+    established_copies = {isolated_copies.get(v, v) for v in isolated_copies.keys() | copy_counts.keys()
+                          if v not in recorded_indoor or v in named_units or g.adj.get(v)}
     _assign_keys(systems)
     for v in g.kind:
         if v in used:
             continue
         verts, edges = g.component(v)
         used.update(verts)
-        if not edges and not any(g.kind[u] == "INDOOR" and (u in g.system_names or
-                                u[0] == "n" and (reader.nodes[u[1]].handle in reader.context_marks
-                                                  or reader.nodes[u[1]].hint == "INDOOR")) for u in verts):
+        named = not named_units.isdisjoint(verts)
+        recorded_only = not edges and not named
+        if recorded_only and (recorded_indoor.isdisjoint(verts) or v in isolated_copies or v in established_copies):
             continue
         if not edges:
             for u in verts:
                 if g.kind[u] == "INDOOR":
                     detail = ("장비 이름표는 확인했지만 연결된 배관을 찾지 못했습니다." if u in g.system_names
                               else "장비 형상을 확인했습니다. 이름표와 연결 배관을 확인해야 합니다.")
+                    if recorded_only and copy_counts[u]:
+                        detail += f" 같은 위치와 장비 기록의 복사본 {copy_counts[u]}개를 한 장비로 표시했습니다."
                     g.name_reasons[u] = " ".join(dict.fromkeys(message for message in (g.name_reasons.get(u),detail) if message))
         layers, indoors = _pipe_layers(g, edges), sum(g.kind[v] == "INDOOR" for v in verts)
         if indoors:
             indoor_layers.update(layers)
         affiliation = {_owner(reader.nodes[u[1]]) for u in verts if u[0] == "n"} - {None}
-        if len(affiliation) == 1:
+        if len(affiliation) == 1 and not recorded_only:
             linked = by_owner.get(next(iter(affiliation)), [])
             if len(linked) == 1 and linked[0]["reason"]:
                 for k, values in _geometry(g, verts, edges).items():
@@ -1766,7 +1813,9 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         if indoors:
             detached.append({"layers": sorted(layers), "indoors": indoors})
         count = len({reader.pipes[w[1]].source for e in edges for w in (g.edges[e][2],) if w[0] == "pipe"})
-        if count >= 3 or any(g.kind[u] in ("INDOOR", "UNIT") for u in verts) or not manual.isdisjoint(edges):
+        if recorded_only:
+            recorded_orphans.append((-count, min(g.at[u] for u in verts), verts, edges))
+        elif count >= 3 or any(g.kind[u] in ("INDOOR", "UNIT") for u in verts) or not manual.isdisjoint(edges):
             orphan.append((-count, min(g.at[u] for u in verts), verts, edges))
         elif protect and count:
             short.append((-count, min(g.at[u] for u in verts), verts, edges))
@@ -1784,6 +1833,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     visible_orphans = orphan[:50]
     if frames:
         visible_orphans.extend(row for row in orphan[50:] if any(g.kind[u] in ("INDOOR", "UNIT") for u in row[2]))
+    # 기존 미연결 배관의 번호와 짧은 배관 복구 기회를 보존한다.
+    visible_orphans.extend(sorted(recorded_orphans, key=lambda row: row[:2]))
     for i, (_, _, verts, edges) in enumerate(visible_orphans, 1):
         key = f"PIPE-{i}"
         graph = _geometry(g, verts, edges)
@@ -1807,6 +1858,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
                       "indoorUnits": sum(k == "INDOOR" for k in g.kind.values()),
                       "pipes": raw_count, "nodes": len(reader.nodes), "skippedEntities": reader.skipped,
                       "unmatchedUnitHints": unmatched_units, "unmatchedLinkHints": unmatched_links}}
+    result["physicalUnitCandidates"] = [(n.handle, n.at[0], n.at[1], g.kind[("n", i)]) for i, n in enumerate(reader.nodes)
+                                        if (n.physical or n.bounds) and g.kind.get(("n", i)) in ("INDOOR", "OUTDOOR")]
     if held := [v for v in g.kind if v[0] == "n" and g.kind[v] == "INDOOR" and
                 v not in g.system_names and v in g.name_reasons]:
         result["membershipHeld"] = [{"handle":reader.nodes[v[1]].handle,"reason":g.name_reasons[v]} for v in held]
