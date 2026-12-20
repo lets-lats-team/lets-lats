@@ -4,14 +4,91 @@ from uuid import uuid4
 import ezdxf
 
 from worker.cad import layer_summary
-from worker import jobs
-from worker.layer_evidence import (connected_fitting_hint, enrich_layers, recorded_dvm_pipe_role, recorded_riser_hole_role, typed_unit_role,
+from worker import cad_text, jobs
+from worker.layer_evidence import (auxiliary_reason, connected_fitting_hint, control_detail_layers, drain_path_role, enrich_layers, equipment_tag_layers,
+                                   mixed_title_schedule_layers, outside_unit_layers, pipe_specification_layer, unrelated_demolition,
+                                   recorded_dvm_pipe_role, recorded_riser_hole_role, typed_unit_role,
                                    verified_refrigerant_role, verified_unit_role)
 from worker.roles.contract import AIResult, Candidate, DocumentRef, Evidence, RoleLimits
 from worker.roles.l1_layer.checks import role_hold
 from worker.roles.l1_layer.module import L1LayerModule, diagram_copies
 from worker.gateway.context import WorkerContext
 from worker.gateway.routing import Routing
+
+
+def test_control_detail_only_excludes_a_shared_block_definition():
+    doc = ezdxf.new()
+    detail = doc.blocks.new("detail_shape")
+    detail.add_line((0, 0), (1, 0), dxfattribs={"layer": "PIPE_A"})
+    control = doc.blocks.new("CONTROL")
+    control.add_blockref("detail_shape", (0, 0))
+    doc.modelspace().add_blockref("CONTROL", (0, 0))
+    rows = enrich_layers(doc, layer_summary(doc))
+    assert control_detail_layers(doc, rows) == {"PIPE_A"}
+    doc.modelspace().add_blockref("detail_shape", (10, 0))
+    rows = enrich_layers(doc, layer_summary(doc))
+    assert control_detail_layers(doc, rows) == set()
+
+
+def test_equipment_marker_and_its_room_attribute_have_equipment_role():
+    doc = ezdxf.new()
+    doc.appids.add("DVM")
+    block = doc.blocks.new("mark")
+    for tag in ("CAP", "MNAME", "NO"):
+        block.add_attdef(tag, (0, 0), dxfattribs={"layer": "LABELS"})
+    block.add_attdef("INAME", (0, 0), dxfattribs={"layer": "ROOM_TEXT"})
+    marker = doc.modelspace().add_blockref("mark", (0, 0), dxfattribs={"layer": "LABELS"})
+    marker.add_auto_attribs({"CAP": "060", "MNAME": "4WAY", "NO": "2", "INAME": "복도"})
+    marker.set_xdata("DVM", [(1000, "INDOOR_HANDLE"), (1000, "9")])
+    rows = enrich_layers(doc, layer_summary(doc))
+    assert equipment_tag_layers(doc, rows) == {"LABELS", "ROOM_TEXT"}
+    doc.modelspace().add_text("회의실", dxfattribs={"layer": "ROOM_TEXT"})
+    rows = enrich_layers(doc, layer_summary(doc))
+    assert equipment_tag_layers(doc, rows) == {"LABELS"}
+
+
+def test_manufacturer_border_text_and_equipment_pad_are_auxiliary():
+    border = {"name": "A", "entityCounts": {"TEXT": 2}, "textSamples": ["1층", "2층"],
+              "cadEvidence": {"modelspaceCounts": {"TEXT": 2}, "xdata": {"LATS_BORDER": 2}}}
+    pad = {"name": "B", "entityCounts": {"LINE": 5, "TEXT": 1}, "textSamples": ["실외기패드(H=100)"],
+           "cadEvidence": {"modelspaceCounts": {"LINE": 5, "TEXT": 1}}}
+    assert auxiliary_reason(border)[0] == "SURE"
+    assert auxiliary_reason(pad)[0] == "UNSURE"
+    assert auxiliary_reason({**pad, "cadEvidence": {"blocks": {"outdoor": 1}}}) is None
+
+
+def test_mixed_title_requires_actual_equipment_schedule(monkeypatch):
+    row = {"name": "A", "cadEvidence": {"titleKinds": {"table": 1}, "sheetTexts": {"newPlan": 5, "table": 7}}}
+    monkeypatch.setattr(cad_text, "labels", lambda doc, roles: [])
+    monkeypatch.setattr(cad_text, "equipment_schedule", lambda labels: [])
+    assert mixed_title_schedule_layers(None, [row]) == set()
+    schedule = cad_text.ScheduleRow("INDOOR_UNIT", "1", None, None, 5.0, 2)
+    monkeypatch.setattr(cad_text, "equipment_schedule", lambda labels: [schedule])
+    assert mixed_title_schedule_layers(None, [row]) == {"A"}
+
+
+def test_outside_typed_units_require_verified_units_inside():
+    a = {"name": "A", "entityCounts": {"INSERT": 2}, "cadEvidence": {"modelspaceCounts": {"INSERT": 2},
+         "blocks": {"typedUnits": 2}, "anchors": {"outside": 2}}}
+    b = {"name": "B", "entityCounts": {"INSERT": 1}, "cadEvidence": {"blocks": {"verifiedUnits": 1}, "anchors": {"inside": 1}}}
+    assert outside_unit_layers([a]) == set()
+    assert outside_unit_layers([a, b]) == {"A"}
+
+
+def test_unrelated_demolition_and_pipe_specification_need_independent_plan_evidence():
+    fire = {"textSamples": ["소화전주펌프 철거", "소화전보조펌프 철거"], "cadEvidence": {}}
+    spec = {"textSamples": ["R/L : %%C19.1X1.0T", "R/G : %%C31.8X1.2T"], "cadEvidence": {}}
+    assert unrelated_demolition(fire)
+    assert pipe_specification_layer(spec)
+    assert not unrelated_demolition({**fire, "cadEvidence": {"sheetPaths": {"demolitionPlan": 2}}})
+    assert not pipe_specification_layer({**spec, "cadEvidence": {"sheetPaths": {"newPlan": 2}}})
+
+
+def test_drain_path_role_needs_actual_plan_and_diagram_lines():
+    row = {"name":"DRAIN", "textSamples":[], "entityCounts":{"LINE":3}, "cadEvidence": {
+        "modelspaceCounts":{"LINE":3}, "sheetPaths":{"newPlan":2,"diagram":1}}}
+    assert drain_path_role(row)
+    assert not drain_path_role({**row,"cadEvidence": {"modelspaceCounts":{"LINE":3}, "sheetPaths":{"diagram":3}}})
 
 
 def test_cad_evidence_distinguishes_diagram_annotations_and_legend_blocks():

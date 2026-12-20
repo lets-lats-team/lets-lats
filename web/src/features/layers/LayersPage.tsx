@@ -142,12 +142,13 @@ export function LayersPage() {
   }
 
   const unknown = Object.values(roles).filter((r) => r === 'UNKNOWN').length;
+  const reviewTarget = (l: Layer) => needsCheck(l) || (!candidateOf(l) && aiOn && l.role === null && l.entityCount > 0);
   /** 확인이 필요한데 담당자가 역할을 한 번도 건드리지 않은 레이어(목록에서 지운 것은 뺀다). 확정을 막지는 않는다 */
-  const unchecked = a.layers.filter((l) => needsCheck(l) && !changed.has(l.name) && !hidden.has(l.name)).length;
+  const unchecked = a.layers.filter((l) => reviewTarget(l) && !changed.has(l.name) && !hidden.has(l.name)).length;
   const hasPipe = Object.values(roles).includes('REFRIGERANT_PIPE');
   const candidates = a.layers.filter((l) => candidateOf(l)).length;
   const withEntities = a.layers.filter((l) => l.entityCount > 0).length;
-  const held = groups.check.filter((l) => candidateOf(l)?.status === 'HELD' || (!candidateOf(l) && aiOn && l.role === null && l.entityCount > 0)).length;
+  const held = groups.check.filter(reviewTarget).length;
   /** 미리 채운 후보를 담당자가 바꾸지 않은 레이어 */
   const aiKept = (l: Layer) => {
     const c = candidateOf(l);
@@ -435,7 +436,7 @@ export function LayersPage() {
         )}
         {newRoute && !hasEquipment && <p className="info warn" role="alert">장비 라벨 역할로 읽을 개체가 없어 연결된 계통을 구성하기 어렵습니다. 실내기와 실외기가 있는 레이어를 확인해 주세요.</p>}
         {!hasPipe && <p className="info warn" role="alert">냉매 배관 역할 레이어가 없습니다. 이대로 확정하면 계통은 배관이 연결되지 않은 보류 상태가 되고 SHD 출력은 할 수 없습니다. 장비 수량 대조는 도면에서 모델이나 용량을 읽은 장비만 할 수 있습니다.</p>}
-        {unchecked > 0 && <p className="info warn" role="alert">확인하지 않은 레이어가 {unchecked}개 있습니다. 이대로 확정하면 이 레이어는 계통 구성에 쓰지 않습니다.</p>}
+        {unchecked > 0 && <p className="info warn" role="alert">확인하지 않은 레이어가 {unchecked}개 있습니다. 이대로 확정하면 화면에 선택된 역할로 분석합니다.</p>}
         <p>{unknown ? `해당 없음 ${unknown}개는 계통 구성에 쓰지 않습니다. ` : ''}
           {count.value != null && height.value != null
             ? `층 수 ${count.value} · 층고 ${height.value} m로 수직 구간을 계산합니다.`
@@ -502,7 +503,7 @@ function LayerRows({ layers, roles, onChoose, note, pick }: {
 
 /**
  * 역할 칸 아래 한 줄. 후보를 담당자가 바꾸면 후보 표시는 지운다.
- * SURE: AI 후보와 근거, 이유는 마우스를 올리거나 펼쳐서. HELD: 확인 필요와 이유. UNSURE: 판단 재료 없음과 이유(강조하지 않음)
+ * SURE는 후보와 근거를 표시한다. HELD는 확인 필요와 이유를 표시한다. UNSURE는 계통 역할일 때 후보와 확인 필요 이유를 함께 표시한다.
  */
 function LayerNote({ layer, kept, aiOn, role, onChoose }: { layer: Layer; kept: boolean; aiOn: boolean; role?: LayerRole; onChoose: (v: LayerRole) => void }) {
   const c = candidateOf(layer);
@@ -534,9 +535,10 @@ function LayerNote({ layer, kept, aiOn, role, onChoose }: { layer: Layer; kept: 
   }
   if (!kept) return null;
   if (c.status === 'UNSURE') {
+    const system = SYSTEM_ROLES.includes(c.role);
     return (
       <div className="mut12 lr-note">
-        <span className="ai-tag quiet">AI 판단 재료 없음</span>
+        <span className={`ai-tag ${system ? 'hold' : 'quiet'}`}>{system ? `확인 필요 · ${candidateLabel(c)}` : 'AI 판단 재료 없음'}</span>
         {c.reason && <div className="lr-why">{c.reason}</div>}
       </div>
     );

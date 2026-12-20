@@ -796,7 +796,10 @@ def test_held_indoor_layer_candidate_does_not_decide_which_pipe_layers_are_reach
 
 def test_layer_reached_only_without_the_held_candidate_is_not_held(monkeypatch):
     # 보류 후보를 넣었을 때만 닿지 않게 된 배관은 보류 대상이 아니다
-    monkeypatch.setattr(jobs.cad_graph, "build", lambda doc, roles, inp, **kwargs: {"indoorPipeLayers": [] if "ID" in roles else ["pipe_a"]})
+    def build(doc, roles, inp, **kwargs):
+        assert inp["layerRoles"] == roles
+        return {"indoorPipeLayers": [] if roles.get("ID") == "UNIT_LABEL" else ["pipe_a"]}
+    monkeypatch.setattr(jobs.cad_graph, "build", build)
     candidates = {"PIPE_A": {"role": "REFRIGERANT_PIPE", "status": "SURE"}, "PIPE_B": {"role": "REFRIGERANT_PIPE", "status": "SURE"},
                   "ID": {"role": "UNIT_LABEL", "status": "HELD"}}
     jobs.drop_unreached_pipe_layers("t", None, candidates, {})
@@ -812,7 +815,7 @@ def test_no_change_when_no_refrigerant_layer_reaches_indoor_unit(tmp_path, fake_
 
 def test_pipe_preview_does_not_compare_different_plan_ranges(monkeypatch):
     def build(doc, roles, inp, **kwargs):
-        return {"indoorPipeLayers": ["pipe_a"], "planFrames": () if "ID" in roles else ((0, 0, 1, 1),)}
+        return {"indoorPipeLayers": ["pipe_a"], "planFrames": () if roles.get("ID") == "UNIT_LABEL" else ((0, 0, 1, 1),)}
     monkeypatch.setattr(jobs.cad_graph, "build", build)
     candidates = {"PIPE_A": {"role": "REFRIGERANT_PIPE", "status": "SURE"},
                   "PIPE_B": {"role": "REFRIGERANT_PIPE", "status": "SURE"},
@@ -1042,7 +1045,7 @@ def test_legend_layer_with_many_lines_is_saved_held_as_mixed_layer(mixed_dxf, fa
 
 def test_mixed_layer_is_held_before_pipe_pre_build(mixed_dxf, fake_model, monkeypatch):
     seen = {}
-    monkeypatch.setattr(jobs, "drop_unreached_pipe_layers", lambda job_id, doc, candidates, inp: seen.update(
+    monkeypatch.setattr(jobs, "drop_unreached_pipe_layers", lambda job_id, doc, candidates, inp, layers: seen.update(
         {n: c["status"] for n, c in candidates.items()}))
     fake_model.responses = [unit_label(role="LEGEND_TABLE")]
     jobs.run_once(FakeDb(analysis=AI_JOB), FakeStorage(mixed_dxf))

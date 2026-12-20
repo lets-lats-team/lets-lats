@@ -23,8 +23,11 @@ export const HOLD_LABEL: Record<string, string> = {
 /** 보류 코드 글자. 모르는 코드(새로 생긴 값)나 없음은 "확인 필요" */
 export const holdText = (code: string | null | undefined) => (code && HOLD_LABEL[code]) || '확인 필요';
 
-/** 담당자가 확인해야 하는 레이어: 검사에 걸렸거나 두 AI가 갈린 후보(HELD) */
-export const needsCheck = (l: Layer) => candidateOf(l)?.status === 'HELD';
+/** 보류 후보와 계통에 쓸 역할을 추천했지만 확신이 낮은 후보 */
+export const needsCheck = (l: Layer) => {
+  const c = candidateOf(l);
+  return c?.status === 'HELD' || (c?.status === 'UNSURE' && SYSTEM_ROLES.includes(c.role));
+};
 
 /** 두 AI가 낸 역할 가운데 화면이 아는 것만(모르는 값이 와도 깨지지 않게) */
 export const disagreedOf = (l: Layer): LayerRole[] =>

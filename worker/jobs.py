@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-16 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-17 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -235,41 +235,117 @@ def hold_gas_pipe(layer, candidate):
     candidate.update(status="HELD", reason=warning)
 
 
-def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict) -> None:
+def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict, layers=()) -> None:
     """냉매 배관 후보 레이어 가운데 선이 실내기와 하나도 이어지지 않는 레이어(CAD_NO_INDOOR_LINK)와,
     다른 냉매 배관 레이어는 실외기까지 이어지는데 실외기에 하나도 닿지 않는 레이어(CAD_NO_OUTDOOR_LINK)를 보류 후보로 바꾼다.
-    후보 역할 그대로 계통을 한 번 미리 구성해 본다. 이미 보류인 후보는 사람이 가려야 해서 건드리고 싶지 않으므로
+    도면에 명시된 장비 이름표와 제어 상세를 먼저 확인하고 후보 역할로 확정 분석과 같은 계통을 미리 구성한다.
     보류 후보를 뺀 구성에서 실내기에 닿는 냉매 배관 레이어가 하나도 없으면 도면을 읽은 결과를 믿을 수 없다고 보고 바꾸지 않는다.
     바꿀 때는 보류 후보를 뺀 구성과 넣은 구성 어디에서도 닿지 않은 레이어만 고른다.
     실외기 쪽은 보류 후보를 뺀 구성에서 실외기에 닿는 레이어가 하나도 없으면(실외기 기호가 없는 도면) 기준이 없어 바꾸지 않고,
     실외기와 같은 계통 번호로 계통에 합쳐진 배관은 실외기 쪽으로 본다. 보류할 레이어가 걸친 떨어진 성분들의 실내기 수 합
     (실내기를 공유하는 성분은 한 번만 센다)이 실외기에 닿은 실내기 수보다 많으면 따로 그려진 본 계통일 수 있어 모두 바꾸지 않는다.
-    미리 구성이 실패해도 후보는 그대로 둔다"""
+    미리 구성이 실패해도 원본에서 확인한 후보로 분석을 계속한다"""
     def build(skip_held: bool) -> dict:
         started = time.perf_counter()
-        roles = {n: c["role"] for n, c in candidates.items() if not (skip_held and c["status"] == "HELD")}
-        found = cad_graph.build(doc, roles, inp, select_unconfirmed_plans=True)
+        roles = role_check.selected_roles(layers, candidates, include_held=not skip_held)
+        found = cad_graph.build(doc, roles, {**inp, "layerRoles": roles}, select_unconfirmed_plans=True)
         log.info("analysis %s 냉매 배관 미리 구성(보류 후보 %s) %.1f ms", job_id, "제외" if skip_held else "포함",
                  (time.perf_counter() - started) * 1000)
         return found
 
     try:
+        titles = [row for row in layers if candidates.get(row["name"], {}).get("role") == "TITLE_BLOCK"]
+        for name in layer_evidence.mixed_title_schedule_layers(doc, titles):
+            candidates[name].update(role="UNKNOWN", status="HELD", holdCode=None, evidenceSamples=[],
+                                    reason="표제란과 장비일람표 및 신설 평면의 글자가 한 레이어에 섞여 있습니다")
+        for row in layers:
+            candidate = candidates.get(row["name"])
+            if (candidate and candidate["role"] in ("UNKNOWN", "ANNOTATION", "UNIT_LABEL", "REFRIGERANT_PIPE")
+                    and (auxiliary := layer_evidence.auxiliary_reason(row))):
+                status, reason = auxiliary
+                if status == "UNSURE" and candidate["role"] not in ("UNKNOWN", "ANNOTATION"):
+                    continue
+                candidate.update(role="UNKNOWN", status=status, holdCode=None, evidenceSamples=[], reason=reason)
+                candidate.pop("disagreedRoles", None)
+        tag_layers = layer_evidence.equipment_tag_layers(doc, layers)
+        for row in layers:
+            name = row["name"]
+            if (name in tag_layers and (candidate := candidates.get(name)) and candidate["status"] != "HELD"
+                    and candidate["role"] != "DEMOLITION"
+                    and "DEMOLITION" not in candidate.get("disagreedRoles", [])):
+                direct = row.get("cadEvidence", {}).get("modelspaceCounts", {})
+                status = "SURE" if set(direct) <= {"INSERT"} else "UNSURE"
+                candidate.update(role="UNIT_LABEL", status=status, holdCode=None, evidenceSamples=[],
+                                 reason="제조사 장비 이름표의 모델, 용량, 번호 또는 그 이름표에 붙은 속성입니다")
+                candidate.pop("disagreedRoles", None)
+        for name in layer_evidence.outside_unit_layers(layers):
+            if (candidate := candidates.get(name)) and candidate["role"] == "UNIT_LABEL" and candidate["status"] != "HELD":
+                candidate.update(role="UNKNOWN", status="HELD", holdCode=None, evidenceSamples=[],
+                                 reason="이 장비들은 도면에 기록된 층 범위 밖에 있고 범위 안의 냉매 배관 연결에 포함되지 않습니다. 설치 범위를 확인해 주세요")
+        for name in layer_evidence.control_detail_layers(doc, layers):
+            if (candidate := candidates.get(name)) and candidate["role"] in ("UNKNOWN", "REFRIGERANT_PIPE"):
+                candidate.update(role="UNKNOWN", status="SURE", holdCode=None, evidenceSamples=[],
+                                 reason="제어기 상세 그림 안에만 있는 형상입니다")
+                candidate.pop("disagreedRoles", None)
+        for row in layers:
+            candidate = candidates.get(row["name"])
+            if (candidate and candidate["role"] in ("UNKNOWN", "ANNOTATION", "REFRIGERANT_PIPE")
+                    and candidate["status"] != "HELD" and layer_evidence.drain_path_role(row)):
+                candidate.update(role="DRAIN_PIPE", status="UNSURE", holdCode=None, evidenceSamples=[],
+                                 reason="드레인 표기와 신설 평면의 배관 선 또는 제조사 드레인 기록을 확인했습니다")
+                candidate.pop("disagreedRoles", None)
+            if not candidate or candidate["status"] != "SURE":
+                continue
+            if candidate["role"] == "DEMOLITION" and layer_evidence.unrelated_demolition(row):
+                candidate.update(role="UNKNOWN", status="HELD", holdCode=None,
+                                 reason="철거 문구에서 다른 설비가 확인됩니다. 냉난방 설비의 철거 범위를 확인해 주세요")
+            elif candidate["role"] == "REFRIGERANT_PIPE" and layer_evidence.pipe_specification_layer(row):
+                candidate.update(status="UNSURE", reason="관경과 두께 문자가 확인됩니다. 신설 평면의 배관인지 관경 표기나 규격표인지 확인해 주세요")
         strict = build(True)
-        full = build(False) if any(c["status"] == "HELD" for c in candidates.values()) else strict
+        full = build(False) if any(c["status"] == "HELD" and c["role"] != "UNKNOWN" for c in candidates.values()) else strict
+        for check in (role_check.recover_candidates, role_check.recover_contextual_pipes,
+                      role_check.recover_partial_candidates, role_check.recover_visible_units):
+            if not layers or strict.get("planFrames") != full.get("planFrames"):
+                break
+            recovery = check(doc, layers, inp, strict, candidates)
+            if recovery:
+                strict, changes = recovery
+                for name, change in changes.items():
+                    candidates[name].update(change)
+                    candidates[name].pop("disagreedRoles", None)
+                full = build(False) if any(c["status"] == "HELD" and c["role"] != "UNKNOWN" for c in candidates.values()) else strict
     except Exception:  # noqa: BLE001 - 후보 정리는 선택 기능이라 실패해도 분석은 계속한다
-        log.warning("analysis %s 냉매 배관 미리 구성 실패, 후보 그대로 진행", job_id, exc_info=True)
+        log.warning("analysis %s 냉매 배관 미리 구성 실패, 확인한 후보로 진행", job_id, exc_info=True)
         return
     if strict.get("planFrames") != full.get("planFrames"):
         log.info("analysis %s 보류 후보에 따라 평면도 범위가 달라져 배관 역할 보류 검사를 건너뜀", job_id)
         return
     indoor = set(strict["indoorPipeLayers"])
+    evidence = {row["name"]: row for row in layers}
+    recorded = any(row["name"].casefold() in indoor and row.get("cadEvidence", {}).get("paths", {}).get("linkedRefrigerant")
+                   for row in layers)
     pipes = {n for n, c in candidates.items() if c["role"] == "REFRIGERANT_PIPE"}
     changed = sorted(n for n in pipes if candidates[n]["status"] != "HELD" and n.casefold() not in set(full["indoorPipeLayers"]) | indoor) \
         if any(n.casefold() in indoor for n in pipes) else []
     for name in changed:
-        candidates[name].update(status="HELD", holdCode="CAD_NO_INDOOR_LINK",
-                                reason="AI 후보는 냉매 배관이지만 이 레이어의 선은 실내기와 하나도 이어지지 않습니다")
-    log.info("analysis %s 보류로 바꾼 냉매 배관 레이어 %s", job_id, changed)
+        row = evidence.get(name, {})
+        hints = row.get("cadEvidence", {})
+        try:
+            diagram_reason = role_check.pipe_diagram_context(doc, row, strict) if row else None
+        except (ValueError, TypeError, AttributeError, KeyError):
+            log.warning("analysis %s 계통도 배관 근거를 확인하지 못함", job_id, exc_info=True)
+            diagram_reason = None
+        if diagram_reason:
+            candidates[name].update(status="UNSURE", holdCode=None, reason=diagram_reason)
+        elif (recorded and hints.get("modelspaceCounts") and not hints.get("sheetPaths", {}).get("newPlan")
+                and not hints.get("paths") and not row.get("textSamples")):
+            candidates[name].update(role="UNKNOWN", status="HELD", holdCode="CAD_NO_INDOOR_LINK",
+                                    reason="다른 배관의 장비 연결 기록을 확인했습니다. 이 레이어의 선은 그 계통에 닿지 않고 자체 연결 기록도 없습니다. "
+                                           "분리된 배관인지 확인해 주세요")
+        else:
+            candidates[name].update(status="HELD", holdCode="CAD_NO_INDOOR_LINK",
+                                    reason="AI 후보는 냉매 배관이지만 이 레이어의 선은 실내기와 하나도 이어지지 않습니다")
+    log.info("analysis %s 보류로 바꾼 냉매 배관 레이어 %s", job_id, [n for n in changed if candidates[n]["status"] == "HELD"])
     outdoor = {n.casefold() for n in strict.get("outdoorPipeLayers", ())}
     if not outdoor:
         return
@@ -499,10 +575,11 @@ def handle_analysis(db, storage, job: dict) -> None:
                 checkpoint()  # CAD와 다운로드 뒤부터 해당 분석의 모델 예산과 lease를 계산한다.
                 budget = (plan or next(iter(doc_plans.values())))[1].budget()
             if roles is None and plan:
+                evidence_layers = layers.copy()
                 candidates = suggest_layer_roles(job, layers, *plan, budget=budget)
                 if candidates:
                     hold_mixed_legend_layers(job["id"], layers, candidates)    # 냉매 배관 미리 구성이 섞인 레이어를 기호표로 읽지 않게 먼저 한다
-                    drop_unreached_pipe_layers(job["id"], doc, candidates, inp)
+                    drop_unreached_pipe_layers(job["id"], doc, candidates, inp, evidence_layers)
             if docs:
                 start_log, start_usd = (len(budget.log), budget.usd) if budget else (0, 0)
                 analysis_docs.compare_documents(job, document_layers, graph, docs, doc_plans, budget, checkpoint,
