@@ -37,7 +37,7 @@ public record TopologyHints(
             @Schema(description = "도면에서 다시 확인할 연결 후보 묶음. 직접 지정하면 생략한다",
                     example = "GAP-1234567890abcdef")
             @JsonInclude(JsonInclude.Include.NON_NULL)
-            @Nullable @Pattern(regexp = "(CONTACT|GAP|RISER)-[0-9a-f]{16}") String candidate,
+            @Nullable @Pattern(regexp = "(CONTACT|GAP|RISER|AGENT)-[0-9a-f]{16}") String candidate,
             @Schema(description = "지정할 때 보인 출발 이름", example = "2층 실내기 5대")
             @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable @Size(max = 500) String fromLabel,
             @Schema(description = "지정할 때 보인 도착 이름", example = "옥상 실외기 A")

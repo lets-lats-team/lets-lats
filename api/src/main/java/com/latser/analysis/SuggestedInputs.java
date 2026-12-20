@@ -3,6 +3,7 @@ package com.latser.analysis;
 import com.latser.common.Nullable;
 import com.latser.common.Examples;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 
 import java.util.UUID;
 import java.util.List;
@@ -15,7 +16,45 @@ public record SuggestedInputs(
         @Nullable InstallationHeightSuggestion branchHeight,
         @Nullable InstallationHeightSuggestion indoorHeight,
         @Nullable List<CeilingNote> ceilingNotes,
-        @Nullable LayerChange layerChange) {
+        @Nullable LayerChange layerChange,
+        @Nullable Investigation investigation) {
+
+    @Schema(description = "미확정 레이어 또는 배관을 조사한 결과와 도구로 확인한 사실. 제안은 담당자가 선택한다")
+    public record Investigation(
+            @Schema(example = "LINKS") String kind,
+            @Schema(example = "STOPPED") String status,
+            @Schema(example = "8") int targetCount,
+            @Schema(example = "5") int calls,
+            @Schema(example = "0.002") double usd,
+            @Schema(example = "12.5") double seconds,
+            @Schema(example = "0") int unvisitedCount,
+            List<InvestigationStep> steps, List<InvestigationStop> stops,
+            @Nullable List<InvestigationRoleProposal> roleProposals,
+            @Nullable List<InvestigationLinkProposal> linkProposals) {
+    }
+
+    public record InvestigationStep(@Schema(example = "diagram") String tool,
+                                    @Schema(example = "계통도 소속을 확인했습니다.") String fact,
+                                    @Schema(example = "true") boolean ok,
+                                    @Nullable @Schema(example = "P1") String target) {
+    }
+
+    public record InvestigationStop(@Schema(example = "PIPE-1 OPEN") String target,
+                                    @Schema(example = "도면에서 이어질 위치를 확인해 주세요.") String reason) {
+    }
+
+    public record InvestigationRoleProposal(@Schema(example = "IDU") String layer,
+                                            LayerRole fromRole, LayerRole role,
+                                            @Schema(example = "0") int beforeTrees,
+                                            @Schema(example = "1") int afterTrees,
+                                            @Schema(example = "0") int beforeIndoor,
+                                            @Schema(example = "5") int afterIndoor,
+                                            @ArraySchema(schema = @Schema(example = "신설 평면 장비를 확인했습니다.")) List<String> evidence) {
+    }
+
+    public record InvestigationLinkProposal(@Schema(example = "AGENT-1234567890abcdef") String candidate,
+                                            @ArraySchema(schema = @Schema(example = "계통도 소속과 배관 끝을 검산했습니다.")) List<String> evidence) {
+    }
 
     public record FloorHeightSuggestion(
             @Schema(example = "2") int level,

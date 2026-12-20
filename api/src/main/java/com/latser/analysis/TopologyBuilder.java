@@ -101,8 +101,8 @@ final class TopologyBuilder {
                 List<Double> to = point(row.path("to"));
                 String key = row.path("candidate").asString("");
                 int floors = row.path("floors").asInt(0);
-                if (!from.isEmpty() && !to.isEmpty() && key.matches("(CONTACT|GAP|RISER)-[0-9a-f]{16}")
-                        && floors >= -100 && floors <= 100 && (key.startsWith("RISER-") || floors == 0)) {
+                if (!from.isEmpty() && !to.isEmpty() && key.matches("(CONTACT|GAP|RISER|AGENT)-[0-9a-f]{16}")
+                        && floors >= -100 && floors <= 100 && (key.startsWith("RISER-") || key.startsWith("AGENT-") || floors == 0)) {
                     List<List<Double>> evidence = new ArrayList<>();
                     for (JsonNode p : row.path("evidence")) {
                         if (!point(p).isEmpty()) evidence.add(point(p));
@@ -110,7 +110,7 @@ final class TopologyBuilder {
                     String reason = row.path("reason").asString(key.startsWith("CONTACT-")
                             ? "실외기 접속면과 배관 끝이 맞닿는 위치입니다." : "서로 마주 보는 유일한 배관 끝입니다.");
                     suggestions.add(new TopologyView.Suggestion(from, to, floors, key, reason,
-                            row.path("strong").asBoolean(!key.startsWith("RISER-")), text(row, "choiceGroup"),
+                            !key.startsWith("AGENT-") && row.path("strong").asBoolean(!key.startsWith("RISER-")), text(row, "choiceGroup"),
                             evidence, strings(row.path("evidenceLabels")), strings(row.path("evidenceHandles")),
                             text(row, "fromLabel"), text(row, "toLabel")));
                 }

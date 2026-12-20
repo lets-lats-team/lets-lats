@@ -46,7 +46,7 @@ public record TopologyHintsInput(
                 LinkHint link = links.get(i);
                 requireFinitePoint("topologyHints.links[%d].from".formatted(i), link.from());
                 requireFinitePoint("topologyHints.links[%d].to".formatted(i), link.to());
-                if (link.candidate() != null && !link.candidate().startsWith("RISER-") && link.floors() != 0) {
+                if (link.candidate() != null && !link.candidate().startsWith("RISER-") && !link.candidate().startsWith("AGENT-") && link.floors() != 0) {
                     throw new InvalidRequestException("topologyHints.links[%d].floors".formatted(i),
                             "연결 후보는 같은 층에서만 적용할 수 있습니다.");
                 }

@@ -5125,6 +5125,198 @@
           "source"
         ]
       },
+      "Investigation" : {
+        "type" : "object",
+        "description" : "미확정 레이어 또는 배관을 조사한 결과와 도구로 확인한 사실. 제안은 담당자가 선택한다",
+        "properties" : {
+          "calls" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 5
+          },
+          "kind" : {
+            "type" : "string",
+            "example" : "LINKS"
+          },
+          "linkProposals" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/InvestigationLinkProposal"
+            },
+            "nullable" : true
+          },
+          "roleProposals" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/InvestigationRoleProposal"
+            },
+            "nullable" : true
+          },
+          "seconds" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 12.5
+          },
+          "status" : {
+            "type" : "string",
+            "example" : "STOPPED"
+          },
+          "steps" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/InvestigationStep"
+            }
+          },
+          "stops" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/InvestigationStop"
+            }
+          },
+          "targetCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 8
+          },
+          "unvisitedCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 0
+          },
+          "usd" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 0.002
+          }
+        },
+        "required" : [
+          "calls",
+          "kind",
+          "seconds",
+          "status",
+          "steps",
+          "stops",
+          "targetCount",
+          "unvisitedCount",
+          "usd"
+        ]
+      },
+      "InvestigationLinkProposal" : {
+        "type" : "object",
+        "properties" : {
+          "candidate" : {
+            "type" : "string",
+            "example" : "AGENT-1234567890abcdef"
+          },
+          "evidence" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "example" : "계통도 소속과 배관 끝을 검산했습니다."
+            }
+          }
+        },
+        "required" : [
+          "candidate",
+          "evidence"
+        ]
+      },
+      "InvestigationRoleProposal" : {
+        "type" : "object",
+        "properties" : {
+          "afterIndoor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 5
+          },
+          "afterTrees" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 1
+          },
+          "beforeIndoor" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 0
+          },
+          "beforeTrees" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 0
+          },
+          "evidence" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "example" : "신설 평면 장비를 확인했습니다."
+            }
+          },
+          "fromRole" : {
+            "$ref" : "#/components/schemas/LayerRole"
+          },
+          "layer" : {
+            "type" : "string",
+            "example" : "IDU"
+          },
+          "role" : {
+            "$ref" : "#/components/schemas/LayerRole"
+          }
+        },
+        "required" : [
+          "afterIndoor",
+          "afterTrees",
+          "beforeIndoor",
+          "beforeTrees",
+          "evidence",
+          "fromRole",
+          "layer",
+          "role"
+        ]
+      },
+      "InvestigationStep" : {
+        "type" : "object",
+        "properties" : {
+          "fact" : {
+            "type" : "string",
+            "example" : "계통도 소속을 확인했습니다."
+          },
+          "ok" : {
+            "type" : "boolean",
+            "example" : true
+          },
+          "target" : {
+            "type" : "string",
+            "example" : "P1",
+            "nullable" : true
+          },
+          "tool" : {
+            "type" : "string",
+            "example" : "diagram"
+          }
+        },
+        "required" : [
+          "fact",
+          "ok",
+          "tool"
+        ]
+      },
+      "InvestigationStop" : {
+        "type" : "object",
+        "properties" : {
+          "reason" : {
+            "type" : "string",
+            "example" : "도면에서 이어질 위치를 확인해 주세요."
+          },
+          "target" : {
+            "type" : "string",
+            "example" : "PIPE-1 OPEN"
+          }
+        },
+        "required" : [
+          "reason",
+          "target"
+        ]
+      },
       "LatestAnalysis" : {
         "type" : "object",
         "properties" : {
@@ -6955,6 +7147,20 @@
               }
             ]
           },
+          "investigation" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/Investigation"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
+          },
           "layerChange" : {
             "oneOf" : [
               {
@@ -7390,7 +7596,7 @@
             "description" : "도면에서 다시 확인할 연결 후보 묶음. 직접 지정하면 생략한다",
             "example" : "GAP-1234567890abcdef",
             "nullable" : true,
-            "pattern" : "(CONTACT|GAP|RISER)-[0-9a-f]{16}"
+            "pattern" : "(CONTACT|GAP|RISER|AGENT)-[0-9a-f]{16}"
           },
           "floors" : {
             "type" : "integer",

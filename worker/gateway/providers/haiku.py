@@ -41,3 +41,16 @@ class HaikuProvider:
             return json.loads(next((b.text for b in resp.content if b.type == "text"), ""))
         except json.JSONDecodeError:
             return None
+
+    def tool_step(self, prompt: str, data: dict, tools: list, timeout: float) -> dict | None:
+        self.usage = None
+        resp = self._sdk().with_options(timeout=min(timeout, self.timeout_s), max_retries=0).messages.create(
+            model=self.name, max_tokens=self.max_tokens, system=prompt, thinking={"type": "disabled"},
+            messages=[{"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
+            tools=[{"name": t["name"], "description": t["description"], "input_schema": t["schema"]} for t in tools],
+            tool_choice={"type": "any", "disable_parallel_tool_use": True})
+        self.usage = {"responseId": resp.id, "tokensIn": resp.usage.input_tokens, "tokensOut": resp.usage.output_tokens}
+        calls = [block for block in resp.content if block.type == "tool_use"]
+        if resp.stop_reason != "tool_use" or len(calls) != 1:
+            return None
+        return {"name": calls[0].name, "arguments": calls[0].input}

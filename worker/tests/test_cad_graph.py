@@ -165,6 +165,8 @@ def test_cascade_values():
     assert s["graph"]["outdoor"] == {"model": "AM080AXVHHH1", "tag": "실외기1", "targetKey": "odu"}
     assert root["children"][0]["model"] == "AM072JNGDBH1" and root["children"][0]["height_diff_m"] == -6.0
     assert out["stats"]["trees"] == 1 and out["stats"]["indoor"] == [3]
+    assert len(out["automaticRiserLinks"]) == 1 and out["automaticRiserLinks"][0]["floors"] == 2
+    assert not out["unconnectedOutdoorCandidates"]
 
 
 def test_review_items_follow_shd_rules():
@@ -588,7 +590,8 @@ def test_middle_gap_preserves_outdoor_floor_and_reuse_links(start, floors, mode)
     assert seg["lengthM"] == 2.6 + 3*floors and not seg.get("connectionGap")
 
 
-def test_middle_gap_manual_path_survives_full_list():
+@pytest.mark.parametrize("candidate", [None, "AGENT-abc123abc123abcd"])
+def test_middle_gap_manual_path_survives_full_list(candidate):
     doc = blank()
     m = doc.modelspace()
     for i in range(50):
@@ -597,10 +600,35 @@ def test_middle_gap_manual_path_survives_full_list():
     line(m, (0, -5000), (1200, -5000))
     line(m, (1600, -5000), (3000, -5000))
     link = {"from": [1200, -5000], "to": [1600, -5000], "floors": 0}
+    if candidate is not None:
+        link["candidate"] = candidate
     inp = {"pipingMode": "NEW_ROUTE", "layerRoles": ROLES, "topologyHints": {"links": [link]}}
     result = cg.build(doc, ROLES, inp)
     assert len(result["systems"]) == 50
     assert len([t for s in result["systems"] for t in s["graph"]["terminals"] if t["y"] == -5000]) == 2
+    if candidate is not None:
+        assert any(row.get("candidate") == candidate for s in result["systems"] for row in s["graph"]["appliedLinks"])
+
+
+def test_investigation_link_length_stays_for_field_verification():
+    doc = blank()
+    m = doc.modelspace()
+    unit(m, (0, 0), "OUTDOOR")
+    unit(m, (3000, 0))
+    line(m, (0, 0), (1200, 0))
+    line(m, (1600, 0), (3000, 0))
+    link = {"from": [1200, 0], "to": [1600, 0], "floors": 1, "candidate": "AGENT-abc123abc123abcd"}
+    inp = {"pipingMode": "NEW_ROUTE", "layerRoles": ROLES, "floorHeightM": 3, "topologyHints": {"links": [link]}}
+    result = cg.build(doc, ROLES, inp)
+    seg, = result["systems"][0]["graph"]["segments"]
+    assert seg["lengthM"] is None and seg["lengthKind"] == "FIELD_INPUT"
+
+
+def test_analysis_can_stop_at_investigation_deadline():
+    def deadline_check():
+        raise TimeoutError("조사 검산 시간 상한")
+    with pytest.raises(TimeoutError, match="조사 검산 시간 상한"):
+        cg.build(blank(), ROLES, {"pipingMode": "NEW_ROUTE", "layerRoles": ROLES}, deadline_check=deadline_check)
 
 
 def test_1_keys_never_repeat():

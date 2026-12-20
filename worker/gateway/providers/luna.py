@@ -42,3 +42,22 @@ class LunaProvider:
             return json.loads(resp.output_text or "")
         except json.JSONDecodeError:
             return None
+
+    def tool_step(self, prompt: str, data: dict, tools: list, timeout: float) -> dict | None:
+        self.usage = None
+        resp = self._sdk().with_options(timeout=min(timeout, self.timeout_s), max_retries=0).responses.create(
+            model=self.name, instructions=prompt, input=json.dumps(data, ensure_ascii=False), store=False,
+            max_output_tokens=self.max_tokens, reasoning={"effort": self.effort},
+            tools=[{"type": "function", "name": t["name"], "description": t["description"],
+                    "parameters": t["schema"], "strict": True} for t in tools],
+            tool_choice="required", parallel_tool_calls=False)
+        u = getattr(resp, "usage", None)
+        self.usage = {"responseId": getattr(resp, "id", None), "tokensIn": getattr(u, "input_tokens", 0) or 0,
+                      "tokensOut": getattr(u, "output_tokens", 0) or 0}
+        calls = [item for item in resp.output or [] if item.type == "function_call"]
+        if resp.status != "completed" or len(calls) != 1:
+            return None
+        try:
+            return {"name": calls[0].name, "arguments": json.loads(calls[0].arguments)}
+        except json.JSONDecodeError:
+            return None

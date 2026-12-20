@@ -13,6 +13,25 @@ class TopologyBuilderTest {
     static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Test
+    void showsInvestigatedCrossFloorSuggestionWithoutBatchStrength() {
+        var graph = JSON.readTree("""
+                {"holdReason":"DISCONNECTED","suggestions":[
+                  {"from":[1000,1000],"to":[3000,2000],"floors":-2,
+                   "candidate":"AGENT-1234567890abcdef","strong":true,"reason":"조사 후 검산한 연결"}]}
+                """);
+        var topology = TopologyBuilder.build(List.of(new TopologyBuilder.GraphEntry("ODU-1", graph)), 0, 0, null);
+        var proposal = topology.fragments().getFirst().suggestions().getFirst();
+        assertThat(proposal.candidate()).isEqualTo("AGENT-1234567890abcdef");
+        assertThat(proposal.floors()).isEqualTo(-2);
+        assertThat(proposal.strong()).isFalse();
+        var hint = JSON.readValue("""
+                {"links":[{"from":[1000,1000],"to":[3000,2000],"floors":-2,"candidate":"AGENT-1234567890abcdef"}]}
+                """, TopologyHintsInput.class);
+        hint.requireFiniteCoordinates();
+        assertThat(hint.normalizedOrNull().links().getFirst().candidate()).isEqualTo(proposal.candidate());
+    }
+
+    @Test
     void servesFloorGeometryAndExactRiserPointsInMillimeters() {
         var graph = JSON.readTree("""
                 {"mmPerUnit":1000, "floorRegions":[

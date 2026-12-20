@@ -23,8 +23,16 @@ def test_stack_quantity_and_sheet_boundary():
     labels += stack("A-3", "OAC", "52", 1500, 500)
     indoor, = sm.stacked_marks(labels, (0, 0, 1000, 1000))
     assert (indoor.name, indoor.kind, indoor.capacity, indoor.quantity) == ("A-3", "INDOOR", 8.3, 4)
+    assert indoor.direct_name_capacity
     assert len(sm.stacked_marks(labels, (1000, 0, 2000, 1000))) == 1
     assert not sm.stacked_marks([label("3", 500, 500), label("52", 500, 290)], (0, 0, 1000, 1000))
+
+
+def test_filled_name_is_not_independent_original_evidence():
+    blank = sm.Mark("", "INDOOR", 6, 1, (500, 500), 100, ("A",), direct_name_capacity=True)
+    root = sm.Mark("20HP", "OUTDOOR", 20, 1, (1000, 500), 100, ("B",), direct_name_capacity=True)
+    filled, = sm._plan_names([blank], {"20HP": [root]})
+    assert filled.name == "20HP" and not filled.direct_name_capacity
 
 
 def test_overlapping_marks_count_once_and_conflicting_names_are_held():

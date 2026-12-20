@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import type { Point, TopologyFragment, TopologyHints, TopologyLink, TopologyPipeNote, TopologySuggestion } from '../../api/contracts';
+import { InvestigationDetails } from '../investigation/InvestigationDetails';
 import { Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Icon } from '../../components/Sprite';
@@ -265,7 +266,8 @@ export function PipeLinkPage() {
   };
   const focusOn = (f: number, points?: Point[]) => { setFocus({ f, points }); setMtab('draw'); };
   const showLinks = (links: TopologyLink[]) => focusOn(-1, links.flatMap((l) => [l.from, l.to]));
-  const strong = (links: TopologySuggestion[]) => links.every((l) => l.strong ?? !l.candidate?.startsWith('RISER-'));
+  const strong = (links: TopologySuggestion[]) => links.every((l) => !l.candidate?.startsWith('AGENT-') && (l.strong ?? !l.candidate?.startsWith('RISER-')));
+  const investigation = a.suggestedInputs?.investigation?.kind === 'LINKS' ? a.suggestedInputs.investigation : null;
   const recommendations = [...groups.entries()].filter(([, group]) => !groupSelected(group.links, hints.links))
     .sort((a, b) => Number(strong(b[1].links)) - Number(strong(a[1].links)));
   const chosenKeys = new Set(hints.links.map((l) => l.candidate));
@@ -484,12 +486,14 @@ export function PipeLinkPage() {
             {recommendations.map(([key, { links }]) => {
               const stale = hints.links.some((l) => l.candidate === key);
               const first = links[0];
+              const investigated = investigation?.linkProposals?.find((proposal) => proposal.candidate === key);
               return <div className="lk-recommend-card" key={key}>
                 <button type="button" className={`lk-item ${preview === key ? 'on' : ''}`} aria-pressed={preview === key} onClick={() => showRecommendation(key, links)}>
                   <b>{titleOf(first)}</b>{links.length > 1 && <span>접속 {links.length}곳 함께 잇기</span>}
                   <span className="mut12">{strong(links) ? '확인된 근거' : '끝 위치 확인 필요'} / {floorsText(first.floors, false)}</span>
+                  {investigated && <span className="mut12">AI가 조사함</span>}
                   {first.choiceGroup && <span className="mut12">같은 실외기의 대안 중 한 곳을 선택합니다.</span>}
-                  {!key.startsWith('RISER-') && links.map((l) => <span className="mut12" key={ptKey(...l.from)}>{Math.hypot(l.to[0]-l.from[0], l.to[1]-l.from[1]).toFixed(3)} mm</span>)}
+                  {!key.startsWith('RISER-') && links.filter((l) => l.floors === 0).map((l) => <span className="mut12" key={ptKey(...l.from)}>{Math.hypot(l.to[0]-l.from[0], l.to[1]-l.from[1]).toFixed(3)} mm</span>)}
                 </button>
                 <button type="button" className="lk-reason" onClick={() => {
                   setPreview(key); setPick(null); setUnitPicks([]);
@@ -497,11 +501,13 @@ export function PipeLinkPage() {
                   else showLinks(links);
                 }}>{first.reason ?? (key.startsWith('CONTACT-') ? '실외기 접속면 확인' : '배관 공백 확인')} <span>근거 위치 보기</span></button>
                 {!!first.evidenceHandles?.length && <details className="lk-evidence-ids"><summary>원본 개체 {first.evidenceHandles.length}개</summary><span className="mut12">{first.evidenceHandles.join(', ')}</span></details>}
+                {investigated && <details className="lk-evidence-ids"><summary>AI 조사 근거 보기</summary><ul className="mut12">{investigated.evidence.map((fact, i) => <li key={i}>{fact}</li>)}</ul></details>}
                 {stale && <p className="mut12">이전 지정이 현재 추천과 다릅니다. 지우고 다시 선택해 주세요.</p>}
                 {!stale && choiceTaken(links) && <p className="mut12">같은 실외기의 다른 연결을 먼저 적용하거나 되돌려 주세요.</p>}
                 <button type="button" className="btn b-sec sm" disabled={!stale && !canRecommend(links)} onClick={() => stale ? cancelGroup(key) : applyRecommendations([key])}>{stale ? '이전 지정 지우기' : '잇기'}</button>
               </div>;
             })}
+            {investigation && <InvestigationDetails result={investigation} />}
           </div>
           <div className="lk-assigned">
           <b className="lk-h">지정 <span className="num">{total}</span>개 {changed && <span className="mut12">적용 전</span>}</b>

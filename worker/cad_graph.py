@@ -220,12 +220,13 @@ class _Reader:
     """모델 공간을 블록 안까지 세계 좌표로 편다. 변환은 INSERT 행렬을 곱해 쌓는다. 층 묶음(group)은 가장 바깥 INSERT 핸들이다"""
 
     def __init__(self, doc, roles: dict, frames=(), borders=(), *, protect_units=False, bounds_cache=None,
-                 entity_roles=None, context_marks=None):
+                 entity_roles=None, context_marks=None, deadline_check=None):
         self.doc = doc
         self.frames = frames
         self.borders = borders
         self.block_bounds = {}
         self.bounds_cache = bounds_cache
+        self.deadline_check = deadline_check
         self.role = role_map(doc, roles)
         self.entity_roles = entity_roles or {}
         self.context_marks = context_marks or {}
@@ -276,6 +277,8 @@ class _Reader:
         if name not in cache:
             seen, stack, found = set(), [name], False
             while stack and not found:
+                if self.deadline_check:
+                    self.deadline_check()
                 block = self.doc.blocks.get(stack.pop())
                 if block is None or block.name in seen:
                     continue
@@ -331,8 +334,12 @@ class _Reader:
 
     def _visit(self, entities, matrix, group, depth, inherited="0"):
         for e in entities:
+            if self.deadline_check:
+                self.deadline_check()
             try:
                 self._entity(e, matrix, group, depth, inherited)
+            except TimeoutError:
+                raise
             except Exception:
                 if self.frames:
                     raise
@@ -695,6 +702,7 @@ class _Graph:
         self.end_aliases = defaultdict(list)
         self.unit_memberships = {}
         self.diagram_members = {}
+        self.source_connection_facts = defaultdict(list)
         self.adj: dict = defaultdict(list)
         tol, self.tie = PORT_MM / scale_mm, TIE_MM / scale_mm
         self.port_tol = tol
@@ -1387,7 +1395,7 @@ def _link_hints(g, rows, radius, mm_per_unit=1.0):
             if g.kind[node] == "OPEN":
                 g.kind[node] = "PASS"
         e = g._edge(u, v, ("riser", deltas[0]))
-        if (u, v) in gaps:
+        if (u, v) in gaps or any(str(row.get("candidate", "")).startswith("AGENT-") for row in records[u, v]):
             g.unmeasured.add(e)
         g.directed_risers.add(e)
         g.applied_links[u].extend(records[u, v])
@@ -1618,6 +1626,7 @@ def _geometry(g, verts, edges):
     reasons = sorted({g.name_reasons[v] for v in verts if v in g.name_reasons})
     memberships = [g.unit_memberships[v] for v in sorted(verts) if v in g.unit_memberships]
     diagram_members = [entry for v in sorted(verts) for entry in g.diagram_members.get(v, ())]
+    source_facts = [entry for v in sorted(verts) for entry in g.source_connection_facts.get(v, ())]
     applied_links = [row for v in sorted(verts) for row in g.applied_links.get(v, ())]
     return {**({"suggestions": suggestions} if suggestions else {}),
             "appliedLinks": applied_links,
@@ -1626,13 +1635,17 @@ def _geometry(g, verts, edges):
             **({"systemNames": names, "connectionReasons": reasons} if names or reasons else {}),
             **({"unitMemberships": memberships} if memberships else {}),
             **({"diagramMembers": diagram_members} if diagram_members else {}),
+            **({"sourceConnectionFacts": source_facts} if source_facts else {}),
+            "connectionComponents": [{"points": [[n["x"], n["y"]] for n in (*ends, *candidates)],
+                                      "members": sorted(n["handle"] for n in candidates if n["kind"] in ("INDOOR", "OUTDOOR")),
+                                      "recordedConnection": cad_system_marks._source_blocked(g, edges)}],
             "pipes": [{"handle": h, "layer": p.layer, "points": [list(v) for v in geo.samples(p.points)]}
                       for p in pipes for h in [p.handle, *p.duplicates]],
             "terminals": ends, "candidates": candidates}
 
 
 def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None, select_unconfirmed_plans=False,
-          collect_pipe_notes=False) -> dict:
+          collect_pipe_notes=False, deadline_check=None) -> dict:
     """배관 성분마다 연결된 계통이나 담당자가 이어 볼 보류 계통을 돌려준다."""
     insunits = INPUT_UNIT.get(str(inp.get("unit") or "")) or str(doc.header.get("$INSUNITS", 0))
     if not insunits.isascii() or not insunits.isdigit() or len(insunits) > 4:
@@ -1652,15 +1665,17 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     sheet_kinds = {}
     display_sheets = {}
     labels, rows = _read_text(doc, roles)
+    if deadline_check:
+        deadline_check()
     mode = inp.get("pipingMode")
     protect = mode == "NEW_ROUTE" and inp.get("layerRoles") is not None
     if ((inp.get("layerRoles") is not None or select_unconfirmed_plans)
             and (mode in ("NEW_ROUTE", "REPLACE_AFTER_DEMO") or (select_unconfirmed_plans and not mode))):
         try:
-            if selection := cad_sheets.select_plans(doc, inp.get("topologyHints"), scale * 1000, True, display_sheets):
+            if selection := cad_sheets.select_plans(doc, inp.get("topologyHints"), scale * 1000, True, display_sheets, deadline_check):
                 frames, borders = selection[:2]
                 sheet_kinds = selection[2] if len(selection) > 2 else {}
-                reader = _Reader(doc, roles, frames, borders, protect_units=True, bounds_cache=bounds_cache)
+                reader = _Reader(doc, roles, frames, borders, protect_units=True, bounds_cache=bounds_cache, deadline_check=deadline_check)
                 if inp.get("layerRoles") is not None:
                     try:
                         rows = cad_system_marks.scoped_ehp_schedule(reader, labels, sheet_kinds, rows)
@@ -1668,7 +1683,9 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
                                                                           powers=cad_system_marks.schedule_powers(rows))
                         if entity_roles:
                             reader = _Reader(doc, roles, frames, borders, protect_units=True, bounds_cache=bounds_cache,
-                                             entity_roles=entity_roles, context_marks=context_marks)
+                                             entity_roles=entity_roles, context_marks=context_marks, deadline_check=deadline_check)
+                    except TimeoutError:
+                        raise
                     except Exception:
                         log.warning("개체 역할을 추가로 확인하지 못해 확정한 평면 범위에서 기존 역할을 사용함", exc_info=True)
                 hints = inp.get("topologyHints") or {}
@@ -1678,18 +1695,24 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
                 reader.sheet_kinds = sheet_kinds
                 if not reader.pipes and not reader.context_marks and "diagram" not in sheet_kinds.values():
                     frames = ()
+        except TimeoutError:
+            raise
         except Exception:
             log.warning("평면도 범위를 확정하지 못해 전체 도면을 읽음", exc_info=True)
             frames = ()
     else:
         try:
-            selection = cad_sheets.classify_sheets(doc, inp.get("topologyHints"), scale * 1000, display_sheets)
+            selection = cad_sheets.classify_sheets(doc, inp.get("topologyHints"), scale * 1000, display_sheets, deadline_check)
             if selection and collect_pipe_notes:
                 sheet_kinds = selection[2]
+        except TimeoutError:
+            raise
         except Exception:
             log.warning("표시할 층 평면을 확인하지 못함", exc_info=True)
     if not frames:
-        reader = _Reader(doc, roles, protect_units=protect)
+        reader = _Reader(doc, roles, protect_units=protect, deadline_check=deadline_check)
+    if deadline_check:
+        deadline_check()
     raw_count = len(reader.pipes)
     _validate_owner_refs(reader)
     owners = {str(n.xdata["OWNER_ID"]) for n in reader.nodes if "OWNER_ID" in n.xdata and not n.owner_invalid and not n.owner_ambiguous}
@@ -1706,6 +1729,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             schedule[row.model.casefold()].add(row.kind.removesuffix("_UNIT"))
     mm_per_unit = scale * 1000
     g = _Graph(reader, mm_per_unit)
+    if deadline_check:
+        deadline_check()
     notes = None
     if collect_pipe_notes:
         try:
@@ -1722,6 +1747,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             g.note_terminal_kinds = {v: end["kind"] for v, end in ends.items() if end["kind"] in cad_pipe_notes.END_KINDS}
         except Exception:
             log.exception("배관 글씨를 확인하지 못해 계통을 저장함")
+    if deadline_check:
+        deadline_check()
     isolated_copies = _isolated_unit_copies(g)
     hints = inp.get("topologyHints")
     hints = hints if isinstance(hints, dict) else {}
@@ -1740,7 +1767,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             if ("n", i) in g.kind:
                 g.kind["n", i] = n.kind
     links = hints.get("links") or []
-    g.confirmations = [row for row in links if row.get("candidate") is not None]
+    g.confirmations = [row for row in links if row.get("candidate") is not None and not str(row["candidate"]).startswith("AGENT-")]
     if frames:
         cad_plan_links.connect(g)
     g.outdoor_assemblies(PORT_MM / mm_per_unit)
@@ -1751,7 +1778,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
 
     def apply_links(confirm_risers=None):
         nonlocal unmatched_links, manual
-        manual_rows = [row for row in links if row.get("candidate") is None]
+        manual_rows = [row for row in links if row.get("candidate") is None or str(row["candidate"]).startswith("AGENT-")]
         blocked = set()
         mixed = confirm_risers is not None and manual_rows and any(
             str(row.get("candidate", "")).startswith("RISER-") for row in g.confirmations)
@@ -1776,6 +1803,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         return allow_auto
 
     cad_system_marks.connect(g, all_labels, marks, hints, rows, before_links=apply_links)
+    if deadline_check:
+        deadline_check()
     if not display_sheets and isinstance(frames, dict):
         display_sheets = {box: (floor, "INSTALLATION") for box, floor in frames.items()}
     g.display_regions = cad_floor_view.regions(reader, display_sheets, g.floor_levels)
@@ -1793,6 +1822,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     detached = []                                     # 실외기 계통에 속하지 않고 실내기가 있는 성분
     by_owner = defaultdict(list)
     for seed in sorted((v for v in g.kind if g.kind[v] == "OUTDOOR"), key=lambda v: g.at[v]):
+        if deadline_check:
+            deadline_check()
         if seed in used:
             continue
         verts, edges = g.component(seed)
@@ -1831,6 +1862,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     for v in g.kind:
         if v in used:
             continue
+        if deadline_check:
+            deadline_check()
         verts, edges = g.component(v)
         used.update(verts)
         named = not named_units.isdisjoint(verts)
@@ -1896,6 +1929,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     items = [_legend_item(s, mm, desc) for s, (mm, desc) in legend.items()]
     cad_floor_view.decorate_systems(systems, g.display_regions)
     for s in systems:
+        if deadline_check:
+            deadline_check()
         s["graph"]["mmPerUnit"] = scale * 1000      # 미리보기가 도면 좌표를 mm로 바꾼다
         _finish_items(s, insunits)
     result = {"systems": [{"key": s["key"], "graph": s["graph"], "items": s["items"]} for s in systems], "items": items,
@@ -1911,6 +1946,12 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
                       "unmatchedUnitHints": unmatched_units, "unmatchedLinkHints": unmatched_links}}
     result["physicalUnitCandidates"] = [(n.handle, n.at[0], n.at[1], g.kind[("n", i)]) for i, n in enumerate(reader.nodes)
                                         if (n.physical or n.bounds) and g.kind.get(("n", i)) in ("INDOOR", "OUTDOOR")]
+    result["unconnectedOutdoorCandidates"] = [(n.handle, *n.at) for i, n in enumerate(reader.nodes)
+                                              if g.kind.get(("n", i)) == "OUTDOOR" and not g.adj[("n", i)]]
+    result["automaticRiserLinks"] = [{"from": list(g.at[a]), "to": list(g.at[b]), "floors": what[1],
+                                      "through": [list(p) for p in g.riser_waypoints.get(e, ())]}
+                                     for e in sorted(g.auto_risers) for a, b, what in (g.edges[e],)
+                                     if e in g.adj[a] and e in g.adj[b]]
     if held := [v for v in g.kind if v[0] == "n" and g.kind[v] == "INDOOR" and
                 v not in g.system_names and v in g.name_reasons]:
         result["membershipHeld"] = [{"handle":reader.nodes[v[1]].handle,"reason":g.name_reasons[v]} for v in held]

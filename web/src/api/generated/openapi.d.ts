@@ -1443,6 +1443,90 @@ export interface components {
              */
             source: "LATS" | "DRAWING" | "COPIED" | "MANUAL";
         };
+        /** @description 미확정 레이어 또는 배관을 조사한 결과와 도구로 확인한 사실. 제안은 담당자가 선택한다 */
+        Investigation: {
+            /**
+             * Format: int32
+             * @example 5
+             */
+            calls: number;
+            /** @example LINKS */
+            kind: string;
+            linkProposals?: components["schemas"]["InvestigationLinkProposal"][] | null;
+            roleProposals?: components["schemas"]["InvestigationRoleProposal"][] | null;
+            /**
+             * Format: double
+             * @example 12.5
+             */
+            seconds: number;
+            /** @example STOPPED */
+            status: string;
+            steps: components["schemas"]["InvestigationStep"][];
+            stops: components["schemas"]["InvestigationStop"][];
+            /**
+             * Format: int32
+             * @example 8
+             */
+            targetCount: number;
+            /**
+             * Format: int32
+             * @example 0
+             */
+            unvisitedCount: number;
+            /**
+             * Format: double
+             * @example 0.002
+             */
+            usd: number;
+        };
+        InvestigationLinkProposal: {
+            /** @example AGENT-1234567890abcdef */
+            candidate: string;
+            evidence: string[];
+        };
+        InvestigationRoleProposal: {
+            /**
+             * Format: int32
+             * @example 5
+             */
+            afterIndoor: number;
+            /**
+             * Format: int32
+             * @example 1
+             */
+            afterTrees: number;
+            /**
+             * Format: int32
+             * @example 0
+             */
+            beforeIndoor: number;
+            /**
+             * Format: int32
+             * @example 0
+             */
+            beforeTrees: number;
+            evidence: string[];
+            fromRole: components["schemas"]["LayerRole"];
+            /** @example IDU */
+            layer: string;
+            role: components["schemas"]["LayerRole"];
+        };
+        InvestigationStep: {
+            /** @example 계통도 소속을 확인했습니다. */
+            fact: string;
+            /** @example true */
+            ok: boolean;
+            /** @example P1 */
+            target?: string | null;
+            /** @example diagram */
+            tool: string;
+        };
+        InvestigationStop: {
+            /** @example 도면에서 이어질 위치를 확인해 주세요. */
+            reason: string;
+            /** @example PIPE-1 OPEN */
+            target: string;
+        };
         LatestAnalysis: {
             /**
              * Format: uuid
@@ -2289,6 +2373,7 @@ export interface components {
             floorCount?: components["schemas"]["FloorCountSuggestion"] | (null);
             floorHeights?: components["schemas"]["FloorHeightSuggestion"][] | null;
             indoorHeight?: components["schemas"]["InstallationHeightSuggestion"] | (null);
+            investigation?: components["schemas"]["Investigation"] | (null);
             layerChange?: components["schemas"]["LayerChange"] | (null);
             pipingMode?: components["schemas"]["PipingModeSuggestion"] | (null);
         };
