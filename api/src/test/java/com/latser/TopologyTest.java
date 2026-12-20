@@ -64,6 +64,25 @@ class TopologyTest {
     }
 
     @Test
+    void topologyReturnsOriginalPipeNotesAndExistingEndpointFromSavedAnalysis() throws Exception {
+        UUID analysisId = insertAnalysis("REVIEW", null, """
+                {"pipeNotes":[{"id":"note-1","handle":"A1","text":"기존 냉매배관에 연결","point":[1000.01,2000.0],
+                  "layer":"NOTE","kind":"EXISTING_CONNECTION","medium":"REFRIGERANT","status":"ATTACHED",
+                  "terminal":[1200.0,2200.0],"systemKey":"PIPE-1","reason":"기존 배관 구간 길이 확인 필요","source":"CODE"}]}
+                """);
+        insertGraph(analysisId, "PIPE-1", """
+                {"mmPerUnit":1000.0,"holdReason":"NO_OUTDOOR","pipes":[{"points":[[1.2,2.2],[2,2.2]]}],
+                 "terminals":[{"x":1.2,"y":2.2,"kind":"EXISTING_PIPE"}]}
+                """);
+        mvc.perform(get("/api/analyses/{id}/topology", analysisId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pipeNotes[0].text").value("기존 냉매배관에 연결"))
+                .andExpect(jsonPath("$.pipeNotes[0].point[0]").value(1000.01))
+                .andExpect(jsonPath("$.pipeNotes[0].terminal[0]").value(1200.0))
+                .andExpect(jsonPath("$.fragments[0].terminals[0].kind").value("EXISTING_PIPE"));
+    }
+
+    @Test
     void getTopologyReturnsMmFragmentsBoundsAndUnmatchedMeta() throws Exception {
         UUID analysisId = insertAnalysis("REVIEW", null, "{\"unmatchedLinkHints\": 2, \"unmatchedUnitHints\": 1}");
         insertGraph(analysisId, "ODU-1", """

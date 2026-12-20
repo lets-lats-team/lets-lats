@@ -12,6 +12,8 @@ def link_fields(row):
 
 def confirm(g, owner, kind, pairs, *, offer=True):
     # 재분석에서 좌표와 묶음 전체가 다시 일치해야 한다. 한 끝만 선택하면 적용하지 않는다.
+    if any(math.dist(p, g.at[v]) <= g.tie for pair in pairs for p in pair for v in g.note_terminal_kinds):
+        return False
     coords = sorted((tuple(x/g.port_tol for x in a), tuple(x/g.port_tol for x in b)) for a, b in pairs)
     key = kind + "-" + sha256(repr(coords).encode()).hexdigest()[:16]
     rows = [{"from": list(a), "to": list(b), "candidate": key, "floors": 0} for a, b in coords]

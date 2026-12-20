@@ -26,7 +26,7 @@ class TopologyBuilderTest {
                       {"from":{"point":[1.00001,1],"floorId":"floor-1","floor":"1층"},
                        "to":{"point":[3,2],"floorId":null,"floor":null},"through":[]}]}]}
                 """);
-        var topology = TopologyBuilder.build(List.of(new TopologyBuilder.GraphEntry("ODU-1", graph)), 0, 0);
+        var topology = TopologyBuilder.build(List.of(new TopologyBuilder.GraphEntry("ODU-1", graph)), 0, 0, null);
         var preview = PreviewBuilder.build("ODU-1", graph, false);
         assertThat(topology.floorRegions()).isEqualTo(preview.floorRegions());
         assertThat(preview.floorRegions().getFirst().outline()).contains(List.of(3000.0, 3000.0));
@@ -77,7 +77,7 @@ class TopologyBuilderTest {
         TopologyView view = TopologyBuilder.build(List.of(
                 new TopologyBuilder.GraphEntry("PIPE-10", JSON.readTree(legacyWithoutCandidates)),
                 new TopologyBuilder.GraphEntry("PIPE-2", JSON.readTree(meterGraph))
-        ), 2, 1);
+        ), 2, 1, null);
 
         assertThat(view.unmatchedLinkHints()).isEqualTo(2);
         assertThat(view.unmatchedUnitHints()).isEqualTo(1);
@@ -112,16 +112,33 @@ class TopologyBuilderTest {
         TopologyView mixed = TopologyBuilder.build(List.of(
                 new TopologyBuilder.GraphEntry("PIPE-1", JSON.readTree(emptyFrag)),
                 new TopologyBuilder.GraphEntry("ODU-1", JSON.readTree(offOriginUnit))
-        ), 0, 0);
+        ), 0, 0, null);
         assertThat(mixed.bounds()).isEqualTo(new Preview.Bounds(-518560.0, 1186201.0, -518560.0, 1186201.0));
 
         TopologyView allEmpty = TopologyBuilder.build(List.of(
                 new TopologyBuilder.GraphEntry("PIPE-1", JSON.readTree(emptyFrag))
-        ), 0, 0);
+        ), 0, 0, null);
         assertThat(allEmpty.bounds()).isEqualTo(new Preview.Bounds(0.0, 0.0, 0.0, 0.0));
 
-        TopologyView noFragments = TopologyBuilder.build(List.of(), 0, 0);
+        TopologyView noFragments = TopologyBuilder.build(List.of(), 0, 0, null);
         assertThat(noFragments.bounds()).isEqualTo(new Preview.Bounds(0.0, 0.0, 0.0, 0.0));
         assertThat(noFragments.fragments()).isEmpty();
+        assertThat(noFragments.pipeNotes()).isEmpty();
+    }
+
+    @Test
+    void keepsOriginalPipeNoteCoordinatesAndUnattachedNotes() {
+        var notes = JSON.readTree("""
+                [{"id":"note-1","handle":"A1","text":"기존 냉매배관에 연결","point":[1000.01,2000],
+                  "layer":"NOTE","kind":"EXISTING_CONNECTION","medium":"REFRIGERANT","status":"ATTACHED",
+                  "terminal":[1200,2200],"systemKey":"PIPE-1","reason":"기존 배관 구간 길이 확인 필요","source":"CODE"},
+                 {"id":"note-2","handle":"A2","text":"기존 제어선에 연결","point":[2000,3000],
+                  "layer":"NOTE","kind":"UNRELATED","medium":"OTHER","status":"IGNORED","source":"CODE"}]
+                """);
+        TopologyView view = TopologyBuilder.build(List.of(), 0, 0, notes);
+        assertThat(view.pipeNotes()).hasSize(2);
+        assertThat(view.pipeNotes().getFirst().point()).containsExactly(1000.01, 2000.0);
+        assertThat(view.pipeNotes().getFirst().terminal()).containsExactly(1200.0, 2200.0);
+        assertThat(view.pipeNotes().getLast().terminal()).isNull();
     }
 }

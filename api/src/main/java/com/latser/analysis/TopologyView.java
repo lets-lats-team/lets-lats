@@ -13,7 +13,29 @@ public record TopologyView(
         @Schema(description = "자리를 찾지 못한 배관 잇기 지정 수", example = "0") int unmatchedLinkHints,
         @Schema(description = "자리를 찾지 못한 장비 종류 지정 수", example = "0") int unmatchedUnitHints,
         List<Fragment> fragments,
-        List<FloorRegion> floorRegions) {
+        List<FloorRegion> floorRegions,
+        List<PipeNote> pipeNotes) {
+
+    @Schema(name = "TopologyPipeNote", description = "원본 배관 문구와 도면 위치. point 및 terminal은 mm 좌표이며 접속을 찾지 못한 terminal은 null이다.")
+    public record PipeNote(
+            @Schema(example = "note-1") String id,
+            @Schema(example = "A1") String handle,
+            @Schema(example = "기존 냉매배관에 연결") String text,
+            @Schema(example = "[1000.01, 2000.0]") @Size(min = 2, max = 2) List<Double> point,
+            @Schema(example = "NOTE") String layer,
+            @Schema(example = "1층") @Nullable String floor,
+            @Schema(example = "1층 냉난방배관 평면도") @Nullable String sheet,
+            @Schema(description = "기존 접속, 재사용, 층 이동, 실외기 연결, 추후 공사 끝, 철거, 무관 또는 미확정", example = "EXISTING_CONNECTION") String kind,
+            @Schema(example = "REFRIGERANT") String medium,
+            @Schema(example = "ATTACHED") String status,
+            @Schema(example = "[1200.0, 2200.0]") @Size(min = 2, max = 2) @Nullable List<Double> terminal,
+            @Schema(example = "PIPE-1") @Nullable String systemKey,
+            @Schema(example = "false") boolean globalCondition,
+            @Schema(example = "기존 배관 구간 길이 확인 필요") @Nullable String reason,
+            @Schema(example = "CODE") String source,
+            @Schema(example = "A2") @Nullable String leaderHandle,
+            @Schema(example = "AI_NO_RESPONSE") @Nullable String holdCode) {
+    }
 
     @Schema(name = "TopologyFragment", description = "계통 또는 아직 실외기에 이어지지 않은 배관 묶음")
     public record Fragment(
@@ -80,7 +102,7 @@ public record TopologyView(
             @Size(min = 2) List<@Size(min = 2, max = 2) List<Double>> points) {
     }
 
-    @Schema(name = "TopologyTerminal", description = "배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다.")
+    @Schema(name = "TopologyTerminal", description = "배관 끝점(mm). OPEN만 이을 수 있다. EXISTING_PIPE는 기존 배관 접속이고 FUTURE_END는 추후 공사를 위한 끝이다.")
     public record Terminal(
             @Schema(example = "1200.0") double x,
             @Schema(example = "3400.0") double y,

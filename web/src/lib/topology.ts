@@ -3,6 +3,12 @@ import type { Point, Topology, TopologyFragment, TopologyLink, TopologySuggestio
 export const ptKey = (x: number, y: number) => `${x}:${y}`;
 export const canAddLinks = (count: number, links: TopologyLink[]) => count + links.length <= 500;
 
+export const pipeNoteLabel = (kind: string) => ({
+  EXISTING_CONNECTION: '기존 배관에 접속', REUSE: '기존 배관 재사용', FLOOR_TRANSFER: '다른 층으로 이동',
+  OUTDOOR_CONNECTION: '실외기로 연결', FUTURE_END: '추후 공사를 위한 배관 끝', DEMOLITION: '철거',
+  UNRELATED: '배관과 무관', UNKNOWN: '문구 확인 필요',
+} as Record<string, string>)[kind] ?? '문구 확인 필요';
+
 export function connectionGroups(t: Topology) {
   const groups = new Map<string, { members: Set<number>; links: TopologySuggestion[] }>();
   t.fragments.forEach((fr, f) => {

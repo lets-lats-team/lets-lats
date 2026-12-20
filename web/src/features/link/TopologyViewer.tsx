@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { Point, Topology, TopologyHints, TopologySuggestion, ViewFit } from '../../api/contracts';
 import { Icon } from '../../components/Sprite';
 import { useBackground } from '../../hooks/queries';
-import { ptKey } from '../../lib/topology';
+import { pipeNoteLabel, ptKey } from '../../lib/topology';
 import { Arch } from '../review/Arch';
 import { FloorPicker } from '../../components/FloorPicker';
 import { floorMatches, pointBounds, regionAt, UNKNOWN_FLOOR } from '../../lib/floors';
@@ -28,7 +28,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   pick: PickRef | null;
   /** 함께 고른 장비(종류를 한 번에 정할 때). pick과 같은 고리로 표시한다 */
   picks?: PickRef[];
-  focus: { f: number; points?: Point[] } | null;
+  focus: { f: number; points?: Point[]; noteId?: string } | null;
   preview?: TopologySuggestion[];
   previewMembers?: Set<number>;
   ranks?: PickRef[];
@@ -38,9 +38,11 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   onSelectFragment: (f: number) => void;
 }) {
   const regions = topology.floorRegions ?? [];
+  const focusedNote = topology.pipeNotes?.find(n => n.id === focus?.noteId);
   const [floor, setFloor] = useState('all');
   const [minX, minY, maxX, maxY] = pointBounds([
     [topology.bounds.minX, topology.bounds.minY], [topology.bounds.maxX, topology.bounds.maxY], ...regions.flatMap(r => r.outline),
+    ...(!topology.fragments.length && !regions.length ? (topology.pipeNotes ?? []).map(n => n.point) : []),
   ]);
   const bw = Math.max(1, maxX - minX);
   const bh = Math.max(1, maxY - minY);
@@ -112,7 +114,8 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
       fr.units.forEach((p) => include(p.x, p.y));
     });
     if (x0 === Infinity) return fitAll();
-    if (floor !== 'all' && !floorMatches(regions, floor, [[x0,y0],[x1,y1]])) setFloor('all');
+    if (focusedNote) setFloor(regionAt(regions, focusedNote.point)?.id ?? 'all');
+    else if (floor !== 'all' && !floorMatches(regions, floor, [[x0,y0],[x1,y1]])) setFloor('all');
     const evidenceFocus = focus?.points?.some((p) => preview?.some((l) => l.evidence?.some((q) => ptKey(...q) === ptKey(...p))));
     fitTo(...L(x0, y1), ...L(x1, y0), evidenceFocus ? 0.45 : 0.25);
   }, [focus, scope, measured, topology]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -302,6 +305,14 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
               stroke="var(--cad-sel)" strokeWidth={2.5} vectorEffect="non-scaling-stroke"
               d={`M${x-r} ${y-r}l${2*r} ${2*r}m0 ${-2*r}l${-2*r} ${2*r}`}><title>{label}</title></path>;
           }
+          if (t.kind === 'EXISTING_PIPE' || t.kind === 'FUTURE_END') {
+            const label = pipeNoteLabel(t.kind === 'EXISTING_PIPE' ? 'EXISTING_CONNECTION' : 'FUTURE_END');
+            return <g key={'t' + i} opacity={opacity([[t.x,t.y]])} className="tv-note-end" role="img" aria-label={label}>
+              <circle cx={x} cy={y} r={R.unit} />
+              <text x={x + 12*u} y={y - 8*u} fontSize={11*u}>{label}</text>
+              <title>{label}</title>
+            </g>;
+          }
           if (t.kind !== 'OPEN') return null;
           const taken = used.has(ptKey(t.x, t.y));
           const live = canPick({ kind: 'terminal', f, i });
@@ -356,6 +367,10 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
         {focus?.points?.filter((p) => !preview?.some((l) => ptKey(...l.from) === ptKey(...p) || ptKey(...l.to) === ptKey(...p))).map(([x, y], i) => (
           <circle key={i} cx={x - minX} cy={maxY - y} r={evidencePoints.has(ptKey(x, y)) ? R.unit : R.ring} className="tv-ring" />
         ))}
+        {focusedNote && <g className="tv-note-end" role="img" aria-label="도면 원문 위치">
+          <circle cx={L(...focusedNote.point)[0]} cy={L(...focusedNote.point)[1]} r={R.unit} />
+          <text x={L(...focusedNote.point)[0] + 12*u} y={L(...focusedNote.point)[1] - 8*u} fontSize={12*u}>원문 위치</text>
+        </g>}
         {preview?.map((l, i) => {
           const [x1, y1] = L(...l.from), [x2, y2] = L(...l.to);
           return <g key={i} className="tv-preview"><line x1={x1} y1={y1} x2={x2} y2={y2} className="tv-link" />

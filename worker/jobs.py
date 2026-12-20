@@ -27,12 +27,13 @@ from .gateway.routing import Routing
 from .gateway.run import run_role
 from .roles import registry
 from .roles.l1_layer.checks import LINE_TYPES, evidence_hold
+from .roles.l1_layer import pipe_notes as pipe_note_ai
 from .roles.l2_boq import sheet_kind
 from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-19 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 notes1 s3s4-19 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -89,9 +90,12 @@ def ai_plan(ai_enabled: bool, role: str, module=None):
     if not ai_enabled:
         return None
     try:
-        module, routing = module or registry.discover().get(role), Routing()
+        module = module or (pipe_note_ai.MODULE if role == "L1_NOTE" else registry.discover().get(role))
+        routing = Routing()
         # 재사용 키에 넣을 모델 이름까지 여기서 읽어 설정 오류가 이 try 안에서 나게 한다
         ready = module is not None and routing.ready(role) and bool(routing.model(routing.primary(role)))
+        if role == "L1_NOTE":
+            ready = ready and routing.verifier(role) is not None
     except Exception:  # noqa: BLE001 - 선택 기능인 AI의 설정 오류로 분석을 실패시키지 않는다
         log.exception("%s 준비 실패, AI 후보 없이 진행", role)
         return None
@@ -425,6 +429,33 @@ def suggest_types(job: dict, texts: list[str], module, routing, budget=None) -> 
     return out
 
 
+def suggest_pipe_notes(job, notes, plan, budget, checkpoint):
+    if not any(n["kind"] == "UNKNOWN" and n["status"] == "HELD" for n in notes):
+        return
+    if not plan:
+        for note in notes:
+            if note["kind"] == "UNKNOWN" and note["status"] == "HELD":
+                note["holdCode"] = "AI_DISABLED" if not job["ai_enabled"] else "AI_NO_RESPONSE"
+        return
+    _, routing = plan
+    results = []
+    try:
+        verifier = routing.verifier_provider("L1_NOTE")
+        if verifier is not None:
+            doc = DocumentRef(id=job["document_id"], role="DRAWING", file_name=job["file_name"],
+                              extension=Path(job["file_name"]).suffix.lstrip(".").lower())
+            module = pipe_note_ai.PipeNoteModule(notes)
+            start_log, start_usd = len(budget.log), budget.usd
+            results = run_role(module, WorkerContext(job["id"], [], routing.limits("L1_NOTE")), doc,
+                               routing.provider("L1_NOTE"), budget, verifier, checkpoint=checkpoint)
+            log.info("analysis %s L1 문구 호출 %s, $%.5f", job["id"], budget.log[start_log:], budget.usd - start_usd)
+    except analysis_docs.AnalysisLeaseLost:
+        raise
+    except Exception:
+        log.exception("analysis %s 배관 문구 판독 실패, 해당 문구만 보류", job["id"])
+    pipe_note_ai.apply_results(notes, results)
+
+
 def fit_models(job: dict, graph: dict, plan, budget=None) -> None:
     """S9: 장비 검토 항목에 도면 용량과 LG 모델 후보를 넣는다. 모델은 담당자가 고르므로 model 값은 바꾸지 않는다."""
     units = []
@@ -527,6 +558,7 @@ def handle_analysis(db, storage, job: dict) -> None:
         # 첫 분석은 레이어 역할(L1), 역할 확정 분석은 장비 형식(L4)을 구한다.
         ai_role = "L1" if roles is None else "L4"
         plan = ai_plan(job["ai_enabled"], ai_role)
+        note_plan = ai_plan(job["ai_enabled"], "L1_NOTE") if roles is not None else None
         selected, documents = analysis_docs.select_documents(db, job, roles is None)
         doc_plans = {role: prepared for role in sorted({analysis_docs.ROLE_BY_DOCUMENT[row["role"]] for row in selected
                                                        if not analysis_docs.pdf_boq(row)})
@@ -534,7 +566,7 @@ def handle_analysis(db, storage, job: dict) -> None:
         if "L2" in doc_plans and (e1 := ai_plan(True, "E1", sheet_kind.MODULE)) is not None:
             doc_plans["E1"] = e1      # E1 모듈은 L2 패키지 안이라 registry가 찾지 않는다
         ai_config = {"aiEnabled": job["ai_enabled"]}
-        plans = ({ai_role: plan} if plan else {}) | doc_plans
+        plans = ({ai_role: plan} if plan else {}) | doc_plans | ({"L1_NOTE": note_plan} if note_plan else {})
         for role, (module, routing) in plans.items():
             ai_config[role] = {"model": routing.model(routing.primary(role)), "promptVersion": module.prompt_version,
                                "effort": routing.config["roles"][role].get("effort")}
@@ -561,7 +593,8 @@ def handle_analysis(db, storage, job: dict) -> None:
         if roles is not None:
             started = time.perf_counter()
             bounds_cache = {} if check_roles else None
-            graph = cad_graph.build(doc, roles, inp, collect_units=bool(selected), bounds_cache=bounds_cache)
+            graph = cad_graph.build(doc, roles, inp, collect_units=bool(selected), bounds_cache=bounds_cache,
+                                    collect_pipe_notes=True)
             log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], (time.perf_counter() - started) * 1000)
 
         def checkpoint():
@@ -577,9 +610,9 @@ def handle_analysis(db, storage, job: dict) -> None:
                 layers = document_layers
             docs = analysis_docs.download_documents(storage, selected, doc_plans, documents, Path(tmp), checkpoint, job["id"])
             budget = None
-            if plan or (docs and doc_plans):
+            if plan or note_plan or (docs and doc_plans):
                 checkpoint()  # CAD와 다운로드 뒤부터 해당 분석의 모델 예산과 lease를 계산한다.
-                budget = (plan or next(iter(doc_plans.values())))[1].budget()
+                budget = (plan or note_plan or next(iter(doc_plans.values())))[1].budget()
             if roles is None and plan:
                 evidence_layers = layers.copy()
                 candidates = suggest_layer_roles(job, layers, *plan, budget=budget)
@@ -601,6 +634,10 @@ def handle_analysis(db, storage, job: dict) -> None:
                     fit_models(job, graph, plan, **options)
                 except Exception:  # noqa: BLE001 - 모델 후보는 선택 기능이라 실패해도 계통은 저장한다
                     log.exception("analysis %s LG 모델 후보 실패, 후보 없이 진행", job["id"])
+                notes = graph.get("pipeNotes", [])
+                suggest_pipe_notes(job, notes, note_plan, budget, checkpoint)
+                for note in notes:
+                    note.pop("nearby", None)
         except analysis_docs.AnalysisLeaseLost:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 문서 또는 AI 단계에서 멈춤", job["id"], job["attempt"])
             return
@@ -772,6 +809,8 @@ class Db:
         }
         if topology_meta and background:
             topology_meta["background"] = background       # 파일을 올린 뒤에만 키를 적는다. A04의 hasBackground가 이 값이다
+        if topology_meta and graph.get("pipeNotes"):
+            topology_meta["pipeNotes"] = graph["pipeNotes"]
         with self.conn.transaction():
             if not self._own(analysis_id, attempt, """state = 'REVIEW', stage = %s, lease_until = NULL,
                              finished_at = now(), error_code = %s, suggested_inputs_json = %s,

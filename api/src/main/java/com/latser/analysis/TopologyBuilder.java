@@ -16,7 +16,7 @@ final class TopologyBuilder {
     private TopologyBuilder() {
     }
 
-    static TopologyView build(List<GraphEntry> entries, int unmatchedLinkHints, int unmatchedUnitHints) {
+    static TopologyView build(List<GraphEntry> entries, int unmatchedLinkHints, int unmatchedUnitHints, JsonNode noteRows) {
         List<TopologyView.Fragment> fragments = new ArrayList<>();
         List<FloorRegion> floorRegions = List.of();
         double minX = Double.POSITIVE_INFINITY;
@@ -138,7 +138,24 @@ final class TopologyBuilder {
         Preview.Bounds bounds = Double.isFinite(minX)
                 ? new Preview.Bounds(minX, minY, maxX, maxY)
                 : new Preview.Bounds(0.0, 0.0, 0.0, 0.0);
-        return new TopologyView(bounds, unmatchedLinkHints, unmatchedUnitHints, fragments, floorRegions);
+        List<TopologyView.PipeNote> notes = new ArrayList<>();
+        if (noteRows != null) {
+            for (JsonNode row : noteRows) {
+                List<Double> sourcePoint = point(row.path("point"));
+                List<Double> terminal = point(row.path("terminal"));
+                String id = row.path("id").asString("");
+                String original = row.path("text").asString("");
+                if (!id.isEmpty() && !original.isBlank() && !sourcePoint.isEmpty()) {
+                    notes.add(new TopologyView.PipeNote(id, row.path("handle").asString(""), original, sourcePoint,
+                            row.path("layer").asString(""), text(row, "floor"), text(row, "sheet"),
+                            row.path("kind").asString("UNKNOWN"), row.path("medium").asString("UNKNOWN"),
+                            row.path("status").asString("HELD"), terminal.isEmpty() ? null : terminal, text(row, "systemKey"),
+                            row.path("globalCondition").asBoolean(false), text(row, "reason"), row.path("source").asString("CODE"),
+                            text(row, "leaderHandle"), text(row, "holdCode")));
+                }
+            }
+        }
+        return new TopologyView(bounds, unmatchedLinkHints, unmatchedUnitHints, fragments, floorRegions, notes);
     }
 
     private static String text(JsonNode node, String field) {
