@@ -12,6 +12,7 @@ public record Preview(
         @Schema(example = Examples.SYSTEM_KEY) String systemKey,
         Bounds bounds,
         List<PreviewElement> elements,
+        List<FloorRegion> floorRegions,
         @Schema(description = "false면 A04A를 부르지 않는다", example = "true") boolean hasBackground) {
 
     @Schema(description = "좌표 범위(mm)")
@@ -32,6 +33,18 @@ public record Preview(
             @Schema(description = "구간 시작 노드", example = "node-3") @Nullable String fromNodeId,
             @Schema(description = "구간 끝 노드", example = "node-4") @Nullable String toNodeId,
             @Schema(description = "판독 엘보 수에 입상 추정치를 더했으면 true", example = "true") @Nullable Boolean riserElbowsEstimated,
-            @Schema(description = "구간 계산 안내. installationHeightMissing, installationHeightInput, installationHeightFromDrawing, installationHeightHeld, installationHeightUnverified, installationLengthHeld, recordedLengthUnchanged 등", example = "[\"installationHeightMissing\"]") @Nullable List<String> estimated) {
+            @Schema(description = "구간 계산 안내. installationHeightMissing, installationHeightInput, installationHeightFromDrawing, installationHeightHeld, installationHeightUnverified, installationLengthHeld, recordedLengthUnchanged 등", example = "[\"installationHeightMissing\"]") @Nullable List<String> estimated,
+            @Schema(example = "2") @Nullable Integer riserFloors,
+            @Schema(example = "[\"1층\", \"3층\"]") @Nullable List<String> floorPath,
+            @Nullable List<FloorTransition> floorTransitions) {
+    }
+
+    @Schema(description = "원본 접속으로 확인한 입상 양쪽과 중간 통과 지점")
+    public record FloorTransition(FloorStep from, FloorStep to, List<FloorStep> through) {
+    }
+
+    public record FloorStep(@Schema(example = "[1000.0, 2000.0]") List<Double> point,
+                            @Schema(example = "floor-1") @Nullable String floorId,
+                            @Schema(example = "1층") @Nullable String floor) {
     }
 }

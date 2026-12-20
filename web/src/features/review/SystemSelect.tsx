@@ -9,10 +9,10 @@ export function SystemSelect({ a, compact = false }: { a: Analysis; compact?: bo
   if (!a.systems.length) return null;
   return (
     <select value={cur?.systemId ?? ''} onChange={(e) => setSystem(a.analysisId, e.target.value)} aria-label="계통 선택"
-      style={compact ? undefined : { width: 'auto', padding: '6px 10px', fontWeight: 700 }}>
+      style={compact ? { maxWidth: '100%' } : { width: 'auto', maxWidth: '100%', padding: '6px 10px', fontWeight: 700 }}>
       {a.systems.map((s) => (
         <option key={s.systemId} value={s.systemId}>
-          {s.name} · {s.segmentCount}구간 · 실내기 {s.indoorCount}{s.shdRequiredUnconfirmedCount != null ? ` · 남은 필수 ${s.shdRequiredUnconfirmedCount}` : ''}
+          {s.name}{s.floorNames && s.floorNames.length > 1 ? ` (${s.floorNames.join(', ')})` : ''} · {s.segmentCount}구간 · 실내기 {s.indoorCount}{s.shdRequiredUnconfirmedCount != null ? ` · 남은 필수 ${s.shdRequiredUnconfirmedCount}` : ''}
         </option>
       ))}
     </select>

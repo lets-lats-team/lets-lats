@@ -13,6 +13,34 @@ class TopologyBuilderTest {
     static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Test
+    void servesFloorGeometryAndExactRiserPointsInMillimeters() {
+        var graph = JSON.readTree("""
+                {"mmPerUnit":1000, "floorRegions":[
+                  {"id":"floor-1","floor":"1층","label":"1층","purpose":"INSTALLATION",
+                   "level":1,"outline":[[0,0],[3,0],[3,3],[0,0]],"indoorCount":1,"outdoorCount":0}],
+                 "nodes":[{"targetKey":"odu","kind":"OUTDOOR","x":1,"y":1},
+                          {"targetKey":"idu-1","kind":"INDOOR","x":3,"y":2}],
+                 "segments":[{"targetKey":"seg-1","from":"odu","to":"idu-1","points":[[1,1],[3,2]],
+                    "floorLines":[[[1,1],[1.2,1]],[[2.8,2],[3,2]]],
+                    "floorPath":["1층","층 확인 필요"],"floorTransitions":[
+                      {"from":{"point":[1.00001,1],"floorId":"floor-1","floor":"1층"},
+                       "to":{"point":[3,2],"floorId":null,"floor":null},"through":[]}]}]}
+                """);
+        var topology = TopologyBuilder.build(List.of(new TopologyBuilder.GraphEntry("ODU-1", graph)), 0, 0);
+        var preview = PreviewBuilder.build("ODU-1", graph, false);
+        assertThat(topology.floorRegions()).isEqualTo(preview.floorRegions());
+        assertThat(preview.floorRegions().getFirst().outline()).contains(List.of(3000.0, 3000.0));
+        var transition = preview.elements().getFirst().floorTransitions().getFirst();
+        assertThat(transition.from().point()).containsExactly(1000.01, 1000.0);
+        assertThat(transition.from().floorId()).isEqualTo("floor-1");
+        assertThat(transition.to().floor()).isNull();
+        assertThat(preview.elements().stream().filter(e -> e.elementId().startsWith("seg-1-run-"))).hasSize(2);
+        assertThat(PreviewBuilder.build("ODU-1", JSON.readTree("""
+                {"pipes":[{"points":[[0,0],[1,1]]}]}
+                """), false).floorRegions()).isEmpty();
+    }
+
+    @Test
     void preservesExactMmPrecisionAndCountsIndoorFromCandidatesOnly() {
         String meterGraph = """
                 {

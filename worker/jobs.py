@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-18 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-19 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -606,7 +606,7 @@ def handle_analysis(db, storage, job: dict) -> None:
             return
     options = {"documents": documents} if documents is not None else {}
     if roles is not None and (key := upload_background(storage, job["id"], job["attempt"], doc, roles,
-                                                      graph.get("mmPerUnit"), graph.get("planFrames", ()),
+                                                      graph.get("mmPerUnit"), graph.get("backgroundFrames", graph.get("planFrames", ())),
                                                       graph.get("diagramFrames", ()))):
         options["background"] = key
     if not db.finish_analysis(job["id"], job["attempt"], layers, suggested, graph, candidates, roles, **options):

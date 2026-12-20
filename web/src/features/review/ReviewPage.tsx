@@ -93,7 +93,7 @@ export function ReviewPage() {
   if (block || !a) return <section className="view"><Guide view="review" />{block}{analysis.data && <AnalysisIdLabel id={analysis.data.analysisId} />}</section>;
 
   const c = counts(a.reviewItems);
-  const items = a.reviewItems.filter((it) => (filter === 'ALL' || it.status === filter) && (!q || `${itemName(it)}${nodes[it.from]?.label}${nodes[it.to]?.label}`.toUpperCase().includes(q.toUpperCase())));
+  const items = a.reviewItems.filter((it) => (filter === 'ALL' || it.status === filter) && (!q || `${itemName(it)}${nodes[it.from]?.label}${nodes[it.to]?.label}${it.floorPath?.join(' ') ?? ''}`.toUpperCase().includes(q.toUpperCase())));
   const pick = (id: string, move: boolean) => {
     select(id);
     if (move) setFocusKey((k) => k + 1);
@@ -172,6 +172,7 @@ export function ReviewPage() {
               <button key={it.itemId} className={`ti ${selectedItemId === it.itemId ? 'sel' : ''}`} onClick={() => { pick(it.itemId, true); if (innerWidth < 980) setMtab('detail'); }}>
                 <span>
                   <b>{itemName(it)}</b> <span style={{ display: 'inline', color: 'var(--t2)' }}>{nodes[it.from]?.label} → {nodes[it.to]?.label}</span>
+                  {!!it.floorPath?.length && <div className="mut12">{it.floorPath.join(' → ')}</div>}
                   <span>{diameterText(it)} · {it.originalLengthMissing && it.adoptedLengthM == null ? '길이 보류' : `${(it.adoptedLengthM ?? it.planLengthM).toFixed(2)} m · ${it.lengthType}`}</span>
                   {installationHeightNote(it) && <span className="mut12">{installationHeightNote(it)}</span>}
                 </span>
@@ -248,7 +249,8 @@ function Detail({ it, a, nodes, onSave, busy, cfx, setCfx, onLocate }: {
     <>
       <div className="sec">
         <div className="row" style={{ marginBottom: 6 }}>
-          <b className="num" style={{ fontSize: 18, flex: 1 }}>{itemName(it)} · {nodes[it.from]?.label} → {nodes[it.to]?.label}</b>
+          <b className="num" style={{ fontSize: 18, flex: 1 }}>{itemName(it)} · {nodes[it.from]?.label} → {nodes[it.to]?.label}
+            {!!it.floorPath?.length && <span className="floor-path">{it.floorPath.join(' → ')}</span>}</b>
           <Badge s={it.status} />
         </div>
         <div className="mut12">계통 {currentSystem(a)?.name} · review_version v{a.reviewVersion} · shd_required {String(it.shdRequired)}</div>

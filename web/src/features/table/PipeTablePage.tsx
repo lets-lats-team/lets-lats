@@ -63,7 +63,7 @@ export function PipeTablePage() {
                 {rows.map((it) => (
                   <tr key={it.itemId} onClick={() => open(it.itemId)}>
                     <td className="num"><b>{itemName(it)}</b></td>
-                    <td>{nodes[it.from]?.label} → {nodes[it.to]?.label}</td>
+                    <td>{nodes[it.from]?.label} → {nodes[it.to]?.label}{!!it.floorPath?.length && <span className="floor-path">{it.floorPath.join(' → ')}</span>}</td>
                     <td className="num">Ø{it.diameterMm}</td>
                     <td className="r num">{it.originalLengthMissing ? '보류' : it.planLengthM.toFixed(2)}</td>
                     <td className="r num">{it.verticalLengthM?.toFixed(2) ?? '—'}</td>
@@ -79,7 +79,7 @@ export function PipeTablePage() {
           <div className="mcards show-m">
             {rows.map((it) => (
               <button key={it.itemId} className="mcard" onClick={() => open(it.itemId)}>
-                <span className="mcard-h"><b className="num">{itemName(it)} · {nodes[it.from]?.label} → {nodes[it.to]?.label}</b><Badge s={it.status} /></span>
+                <span className="mcard-h"><b className="num">{itemName(it)} · {nodes[it.from]?.label} → {nodes[it.to]?.label}{!!it.floorPath?.length && <span className="floor-path">{it.floorPath.join(' → ')}</span>}</b><Badge s={it.status} /></span>
                 <span className="mkv">
                   <span>관경<b className="num">Ø{it.diameterMm}</b></span>
                   <span>{originalLengthLabel(it)}<b className="num">{it.originalLengthMissing ? '보류' : `${it.planLengthM.toFixed(2)} m`}</b></span>

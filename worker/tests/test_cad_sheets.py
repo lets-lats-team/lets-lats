@@ -98,6 +98,12 @@ def test_new_graph_and_background_share_transformed_frames():
     bg = cad_background.build(doc, ROLES, 1, result["planFrames"])
     assert bg["bounds"] == {"minX": 400, "minY": 700, "maxX": 700, "maxY": 750}
     assert len(bg["rooms"]) == 1
+    regions = result["systems"][0]["graph"]["floorRegions"]
+    assert [region["label"] for region in regions] == ["1층 (설치)", "1층 (철거)"]
+    assert [region["purpose"] for region in regions] == ["INSTALLATION", "DEMOLITION"]
+    assert "indoorCount" not in regions[1]
+    full_bg = cad_background.build(doc, ROLES, 1, result["backgroundFrames"])
+    assert len(full_bg["rooms"]) == 2
 
 
 def test_before_and_after_revision_selects_only_installed_pipes():
@@ -198,7 +204,8 @@ def test_job_includes_only_new_sheet_with_index_and_wrapped_title(tmp_path):
     db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.dxf", "input_json": NEW})
     storage = FakeStorage(path)
     assert jobs.run_once(db, storage)
-    assert json.loads(storage.uploaded[db.background])["bounds"]["maxY"] == 750
+    assert json.loads(storage.uploaded[db.background])["bounds"]["maxY"] == 2750
+    assert len(json.loads(storage.uploaded[db.background])["rooms"]) == 2
 
 
 def test_hint_units_and_background_use_mm():

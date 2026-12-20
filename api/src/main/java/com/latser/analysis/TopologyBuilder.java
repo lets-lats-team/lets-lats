@@ -18,6 +18,7 @@ final class TopologyBuilder {
 
     static TopologyView build(List<GraphEntry> entries, int unmatchedLinkHints, int unmatchedUnitHints) {
         List<TopologyView.Fragment> fragments = new ArrayList<>();
+        List<FloorRegion> floorRegions = List.of();
         double minX = Double.POSITIVE_INFINITY;
         double minY = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY;
@@ -33,6 +34,7 @@ final class TopologyBuilder {
             if (!Double.isFinite(mmPerUnit) || mmPerUnit <= 0) {
                 mmPerUnit = 1.0;
             }
+            if (floorRegions.isEmpty()) floorRegions = FloorRegion.read(graph, mmPerUnit);
             String holdReason = graph.path("holdReason").isString() ? graph.path("holdReason").asString() : null;
 
             List<TopologyView.Pipe> pipes = new ArrayList<>();
@@ -136,7 +138,7 @@ final class TopologyBuilder {
         Preview.Bounds bounds = Double.isFinite(minX)
                 ? new Preview.Bounds(minX, minY, maxX, maxY)
                 : new Preview.Bounds(0.0, 0.0, 0.0, 0.0);
-        return new TopologyView(bounds, unmatchedLinkHints, unmatchedUnitHints, fragments);
+        return new TopologyView(bounds, unmatchedLinkHints, unmatchedUnitHints, fragments, floorRegions);
     }
 
     private static String text(JsonNode node, String field) {
@@ -164,7 +166,7 @@ final class TopologyBuilder {
     }
 
     /** 1.00001 * 1000 같은 IEEE 754 곱셈 꼬리 잡음을 없애면서 원본 정밀도를 그대로 유지한다 */
-    private static double mm(double value, double mmPerUnit) {
+    static double mm(double value, double mmPerUnit) {
         if (!Double.isFinite(value) || !Double.isFinite(mmPerUnit)) {
             return Double.NaN;
         }

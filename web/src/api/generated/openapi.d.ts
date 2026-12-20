@@ -1269,6 +1269,72 @@ export interface components {
              */
             value: number;
         };
+        /** @description 원본에서 확인한 층 평면 영역. 외곽 좌표는 mm다 */
+        FloorRegion: {
+            /** @example 1층 */
+            floor: string;
+            /** @example floor-1 */
+            id: string;
+            /**
+             * Format: int32
+             * @example 12
+             */
+            indoorCount?: number | null;
+            /** @example 1층 (설치) */
+            label: string;
+            /**
+             * Format: int32
+             * @example 1
+             */
+            level?: number | null;
+            /**
+             * Format: int32
+             * @example 1
+             */
+            outdoorCount?: number | null;
+            /**
+             * @example [
+             *       [
+             *         0,
+             *         0
+             *       ],
+             *       [
+             *         5000,
+             *         0
+             *       ],
+             *       [
+             *         5000,
+             *         4000
+             *       ],
+             *       [
+             *         0,
+             *         0
+             *       ]
+             *     ]
+             */
+            outline: number[][];
+            /** @example INSTALLATION */
+            purpose: string;
+        };
+        FloorStep: {
+            /** @example 1층 */
+            floor?: string | null;
+            /** @example floor-1 */
+            floorId?: string | null;
+            /**
+             * @example [
+             *       1000,
+             *       2000
+             *     ]
+             */
+            point: number[];
+        };
+        /** @description 원본 접속으로 확인한 입상 양쪽과 중간 통과 지점 */
+        FloorTransition: {
+            from: components["schemas"]["FloorStep"];
+            through: components["schemas"]["FloorStep"][];
+            to: components["schemas"]["FloorStep"];
+        };
         /** @description 보류. reason을 보류 사유로 남긴다. value는 보내지 않는다 */
         HoldReviewChange: {
             /**
@@ -1705,6 +1771,7 @@ export interface components {
         Preview: {
             bounds: components["schemas"]["Bounds"];
             elements: components["schemas"]["PreviewElement"][];
+            floorRegions: components["schemas"]["FloorRegion"][];
             /**
              * @description false면 A04A를 부르지 않는다
              * @example true
@@ -1739,6 +1806,14 @@ export interface components {
              */
             estimated?: string[] | null;
             /**
+             * @example [
+             *       "1층",
+             *       "3층"
+             *     ]
+             */
+            floorPath?: string[] | null;
+            floorTransitions?: components["schemas"]["FloorTransition"][] | null;
+            /**
              * @description 구간 시작 노드
              * @example node-3
              */
@@ -1762,6 +1837,11 @@ export interface components {
              * @example true
              */
             riserElbowsEstimated?: boolean | null;
+            /**
+             * Format: int32
+             * @example 2
+             */
+            riserFloors?: number | null;
             /** @example OAC-5-1 */
             tag?: string | null;
             /**
@@ -2152,6 +2232,13 @@ export interface components {
              */
             comparisonKey?: string | null;
             /**
+             * @example [
+             *       "1층",
+             *       "3층"
+             *     ]
+             */
+            floorNames: string[];
+            /**
              * Format: int32
              * @example 1
              */
@@ -2496,6 +2583,7 @@ export interface components {
         /** @description A04B 배관 잇기 화면용 배관 묶음과 열린 끝, 장비 좌표. 좌표는 mm, 도면 좌표계(y 위쪽)다 */
         TopologyView: {
             bounds: components["schemas"]["Bounds"];
+            floorRegions: components["schemas"]["FloorRegion"][];
             fragments: components["schemas"]["TopologyFragment"][];
             /**
              * Format: int32

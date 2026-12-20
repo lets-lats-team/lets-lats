@@ -1,6 +1,7 @@
 import type { components } from '../generated/openapi';
+import { pointBounds } from '../../lib/floors';
 import type {
-  Analysis, AnalysisErrorCode, AnalysisStage, Layer, LayerRole, LengthType, PlainPipe, PlanNode, PreviewBackground, ReviewItem, SourceRef, SystemSummary, TopologyHints, ValueItem, ModelCandidate, ViewFit,
+  Analysis, AnalysisErrorCode, AnalysisStage, FloorRegion, FloorStep, FloorTransition, Layer, LayerRole, LengthType, PlainPipe, PlanNode, PreviewBackground, ReviewItem, SourceRef, SystemSummary, TopologyHints, ValueItem, ModelCandidate, ViewFit,
 } from '../contracts';
 
 /**
@@ -57,6 +58,7 @@ function toSystem(s: Schemas['SystemSummary']): SystemSummary {
     comparisonKey: s.comparisonKey,
     systemId: s.systemKey, name: s.outdoorUnitTag || s.systemKey, segmentCount: s.segmentCount, indoorCount: s.indoorUnitCount,
     shdRequiredUnconfirmedCount: s.shdRequiredUnconfirmedCount,
+    floorNames: s.floorNames,
   };
 }
 
@@ -120,6 +122,9 @@ function toReviewItems(v: View): ReviewItem[] {
     const revision = it.lastRevision;
     const source = it.sourceRefs[0]?.kind;
     const estimated = [...(segment?.estimated ?? [])];
+    const floorTransitions = segment?.floorTransitions?.map((t): FloorTransition => ({
+      from: floorStep(t.from), to: floorStep(t.to), through: (t.through ?? []).map(floorStep),
+    }));
     if (!estimated.some(flag => flag.startsWith('installationHeight'))) estimated.push('installationHeightUnverified');
     let lengthType = LENGTH_TYPE[(adopted ?? original).lengthKind] ?? '평면 계산값';
     if (!adopted || adopted.lengthM === original.lengthM) {
@@ -149,7 +154,9 @@ function toReviewItems(v: View): ReviewItem[] {
       elbowCount: (adopted ?? original).elbowCount ?? null,
       riserElbowsEstimated: segment?.riserElbowsEstimated ?? false,
       estimated,
-      crossesFloors: original.lengthKind === 'FIELD_INPUT',
+      crossesFloors: floorTransitions != null ? floorTransitions.length > 0 : original.lengthKind === 'FIELD_INPUT',
+      floorPath: segment?.floorPath ?? undefined,
+      floorTransitions,
       history: revision ? [{ who: revision.changedBy?.displayName ?? '', what: revision.reason, at: revision.changedAt }] : [],
       updatedBy: revision?.changedBy?.displayName,
       updatedAt: revision?.changedAt,
@@ -157,6 +164,11 @@ function toReviewItems(v: View): ReviewItem[] {
     }];
   });
 }
+
+const floorStep = (s: Schemas['FloorStep']): FloorStep => ({ ...s, point: [s.point[0], s.point[1]] });
+
+export const floorRegions = (rows: Schemas['FloorRegion'][] = []): FloorRegion[] =>
+  rows.map(r => ({ ...r, outline: r.outline.map(([x, y]) => [x, y]) }));
 
 /**
  * 검토 항목이 없는 배관 구간도 그린다(누를 수 없는 선). 이어지지 않은 계통은 구간 항목이 없어
@@ -196,7 +208,7 @@ export function fromAnalysisView(v: View, systemKey: string | null = null): Anal
     systems: (v.systems ?? []).map(toSystem),
     systemKey,
     valueItems: toValueItems(v),
-    ...(() => { const items = toReviewItems(v); return fitToViewer(toNodes(v.preview), items, toPipes(v, items)); })(),
+    ...(() => { const items = toReviewItems(v); return fitToViewer(toNodes(v.preview), items, toPipes(v, items), floorRegions(v.preview?.floorRegions)); })(),
     hasBackground: v.preview?.hasBackground ?? false,
     reviewVersion: v.reviewVersion,
     compareVersion: v.compareVersion,
@@ -233,25 +245,25 @@ function toInput(i: View['input'] | undefined): Analysis['input'] {
  * 비율을 지키고 여백 30을 두며, 큰 값을 그대로 SVG에 넣으면 확대할 때 선이 떨리므로 옮겨서 넣는다.
  * 원본 위치(sourceRef)는 바꾸지 않는다
  */
-export function fitToViewer(nodes: PlanNode[], items: ReviewItem[], pipes: PlainPipe[] = []): { nodes: PlanNode[]; reviewItems: ReviewItem[]; pipes: PlainPipe[]; viewFit: ViewFit | null } {
-  const pts: [number, number][] = [...nodes.map((n) => [n.x, n.y] as [number, number]), ...items.flatMap((i) => i.points ?? []), ...pipes.flatMap((p) => p.points)];
+export function fitToViewer(nodes: PlanNode[], items: ReviewItem[], pipes: PlainPipe[] = [], regions: FloorRegion[] = []): { nodes: PlanNode[]; reviewItems: ReviewItem[]; pipes: PlainPipe[]; viewFit: ViewFit | null; floorRegions?: FloorRegion[] } {
+  const pts: [number, number][] = [...nodes.map((n) => [n.x, n.y] as [number, number]), ...items.flatMap((i) => i.points ?? []), ...pipes.flatMap((p) => p.points), ...regions.flatMap(r => r.outline)];
   if (!pts.length) return { nodes, reviewItems: items, pipes, viewFit: null };
-  const xs = pts.map((p) => p[0]);
-  const ys = pts.map((p) => p[1]);
-  const minX = Math.min(...xs);
-  const maxY = Math.max(...ys);
-  const w = Math.max(Math.max(...xs) - minX, 1);
-  const h = Math.max(maxY - Math.min(...ys), 1);
+  const [minX,minY,maxX,maxY] = pointBounds(pts);
+  const w = Math.max(maxX - minX, 1);
+  const h = Math.max(maxY - minY, 1);
   const k = Math.min(940 / w, 640 / h);
   const ox = 30 + (940 - w * k) / 2;
   const oy = 30 + (640 - h * k) / 2;
   const viewFit: ViewFit = { minX, maxY, k, ox, oy };
   const f = (p: [number, number]) => toViewer(viewFit, p);
+  const step = (s: FloorStep): FloorStep => ({ ...s, point: f(s.point) });
   return {
     viewFit,
     nodes: nodes.map((n) => { const [x, y] = f([n.x, n.y]); return { ...n, x, y }; }),
-    reviewItems: items.map((i) => (i.points ? { ...i, points: i.points.map(f) } : i)),
+    reviewItems: items.map(i => ({ ...i, ...(i.points ? { points: i.points.map(f) } : {}),
+      ...(i.floorTransitions ? { floorTransitions: i.floorTransitions.map(t => ({ from: step(t.from), to: step(t.to), through: t.through.map(step) })) } : {}) })),
     pipes: pipes.map((p) => ({ ...p, points: p.points.map(f) })),
+    ...(regions.length ? { floorRegions: regions.map(r => ({ ...r, outline: r.outline.map(f) })) } : {}),
   };
 }
 

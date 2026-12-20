@@ -144,6 +144,37 @@ test.describe('같은 층 연결 후보', () => {
     return posted;
   }
 
+  test('배관 잇기는 설치와 철거 평면을 구분하고 선택한 층의 배관만 강조한다', async ({ page }) => {
+    const topology: Topology = {
+      bounds: { minX: 0, minY: 0, maxX: 3000, maxY: 1000 },
+      unmatchedLinkHints: 0, unmatchedUnitHints: 0,
+      floorRegions: [
+        { id: 'floor-1', floor: '1층', label: '1층 (설치)', purpose: 'INSTALLATION', outline: [[0,0],[900,0],[900,1000],[0,1000]] },
+        { id: 'floor-old', floor: '1층', label: '1층 (철거)', purpose: 'DEMOLITION', outline: [[1000,0],[1900,0],[1900,1000],[1000,1000]] },
+        { id: 'floor-2', floor: '2층', label: '2층', purpose: 'INSTALLATION', outline: [[2000,0],[2900,0],[2900,1000],[2000,1000]] },
+      ],
+      fragments: [{ systemKey: 'PIPE-1', holdReason: 'NO_OUTDOOR', indoorUnitCount: 1,
+        pipes: [{ points: [[200,200],[600,600]] }, { points: [[2100,200],[2600,600]] },
+          { points: [[3000,200],[3000,600]] }], terminals: [], units: [{ x: 2100, y: 200, kind: 'INDOOR' }] },
+        { systemKey:'DONE-1',holdReason:null,indoorUnitCount:1,pipes:[],terminals:[],
+          units:[{x:200,y:200,kind:'OUTDOOR'},{x:2200,y:200,kind:'OUTDOOR'}] }],
+    };
+    await show(page, topology);
+    const picker = page.getByRole('group', { name: '도면 층 선택' });
+    await expect(picker.getByRole('button')).toHaveText(['전체','1층 (설치)','1층 (철거)','2층','층 확인 필요']);
+    const pipes = page.locator('.tv-pipe');
+    await picker.getByRole('button', { name: '1층 (설치)', exact: true }).click();
+    await expect(pipes.nth(0)).toHaveAttribute('opacity','1');
+    await expect(pipes.nth(1)).toHaveAttribute('opacity','0.18');
+    await expect(page.locator('.tv-unit.k-OUTDOOR').first()).toHaveCSS('opacity','1');
+    await expect(page.locator('.tv-unit.k-OUTDOOR').nth(1)).toHaveCSS('opacity','0.18');
+    await picker.getByRole('button', { name: '층 확인 필요', exact: true }).click();
+    await expect(pipes.nth(2)).toHaveAttribute('opacity','1');
+    await picker.getByRole('button', { name: '전체', exact: true }).click();
+    await expect(pipes.nth(0)).toHaveAttribute('opacity','1');
+    await expect(pipes.nth(1)).toHaveAttribute('opacity','1');
+  });
+
   test('사라진 계통을 빼고 남은 계통과 새로 선택한 계통으로 다시 대조한다', async ({ page }) => {
     const posted = await show(page, brokenTopology(), null, 'missing');
     await expect(page.getByText(/계통 구성이 달라져 보류/)).toBeVisible();

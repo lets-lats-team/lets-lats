@@ -33,7 +33,7 @@ class AnalysisRepository {
     }
 
     /** candidateIndoor: 실외기까지 이어지지 않아 root가 없는 계통에서 찾은 실내기 수 */
-    record SystemRow(String systemKey, String outdoorTag, String rootJson, String equipment, int candidateIndoor, int pending, int held, int unconfirmed) {
+    record SystemRow(String systemKey, String outdoorTag, String rootJson, String equipment, int candidateIndoor, int pending, int held, int unconfirmed, String floorNames) {
     }
 
     private final JdbcClient jdbc;
@@ -113,6 +113,7 @@ class AnalysisRepository {
     List<SystemRow> systems(UUID analysisId) {
         return jdbc.sql("""
                 SELECT g.system_key, g.graph_json -> 'outdoor' ->> 'tag' AS tag, COALESCE(g.graph_json -> 'root', 'null') AS root,
+                       COALESCE(g.graph_json -> 'floorNames', '[]') AS floor_names,
                        jsonb_path_query_array(g.graph_json, '$.nodes[*] ? (@.kind == "INDOOR" || @.kind == "OUTDOOR")') AS equipment,
                        jsonb_array_length(jsonb_path_query_array(g.graph_json, '$.candidates[*] ? (@.kind == "INDOOR")')) AS indoor,
                        count(r.id) FILTER (WHERE r.status = 'PENDING') AS pending,
@@ -122,7 +123,7 @@ class AnalysisRepository {
                 WHERE g.analysis_id = ? GROUP BY g.id""")
                 .param(analysisId)
                 .query((rs, n) -> new SystemRow(rs.getString("system_key"), rs.getString("tag"), rs.getString("root"), rs.getString("equipment"),
-                        rs.getInt("indoor"), rs.getInt("pending"), rs.getInt("held"), rs.getInt("unconfirmed")))
+                        rs.getInt("indoor"), rs.getInt("pending"), rs.getInt("held"), rs.getInt("unconfirmed"), rs.getString("floor_names")))
                 .list();
     }
 

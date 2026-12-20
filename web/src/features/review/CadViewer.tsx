@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
-import type { Analysis, PlanNode, ReviewItem } from '../../api/contracts';
+import type { Analysis, FloorTransition, PlanNode, Point, ReviewItem } from '../../api/contracts';
 import { Arch } from './Arch';
 import { useBackground } from '../../hooks/queries';
 import { Icon } from '../../components/Sprite';
 import { safeStorage } from '../../lib/util';
 import { useTheme } from '../../lib/theme';
 import { elementName, itemName } from '../../lib/names';
+import { FloorPicker } from '../../components/FloorPicker';
+import { floorMatches, pointBounds, regionAt, UNKNOWN_FLOOR } from '../../lib/floors';
 
 /** 배관 흐름 애니메이션 켜기/끄기. 눈이 피로할 수 있어 사용자가 끌 수 있고, 모든 도면 화면에서 같은 값을 쓴다 */
 const flowStore = safeStorage<boolean>('letslats-cad-flow', true);
@@ -34,6 +36,12 @@ const LABEL_GAP = 36;
 
 export const segPoints = (it: ReviewItem, nodes: Record<string, PlanNode>): [number, number][] =>
   it.points ?? [[nodes[it.from].x, nodes[it.from].y], [nodes[it.to].x, nodes[it.to].y]];
+
+function riserPairs(it: ReviewItem, nodes: Record<string, PlanNode>): FloorTransition[] {
+  if (it.floorTransitions?.length) return it.floorTransitions;
+  const p = segPoints(it, nodes);
+  return [{ from: { point: p[0] }, to: { point: p[p.length - 1] }, through: [] }];
+}
 
 /** 구간 가운데(꺾인 선이면 가운데 마디의 중점) */
 const midOf = (p: [number, number][]): [number, number] => {
@@ -88,9 +96,30 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
     flowStore.set(!flow);
   };
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const drag = useRef<{ x: number; y: number; vb: VB; moved: boolean; pinch?: number; id?: string; end?: 0 | 1 } | null>(null);
+  const drag = useRef<{ x: number; y: number; vb: VB; moved: boolean; pinch?: number; id?: string; end?: 0 | 1; transition?: number } | null>(null);
   const nodes = Object.fromEntries(analysis.nodes.map((n) => [n.id, n]));
-  const home = useMemo(() => (analysis.isDemo ? FULL : homeVb(analysis, Object.fromEntries(analysis.nodes.map((n) => [n.id, n])))), [analysis]);
+  const regions = analysis.floorRegions ?? [];
+  const [floor, setFloor] = useState('all');
+  const home = useMemo(() => (analysis.isDemo || analysis.floorRegions?.length ? FULL : homeVb(analysis, Object.fromEntries(analysis.nodes.map((n) => [n.id, n])))), [analysis]);
+  const unknownPoints = useMemo(() => {
+    const allPoints: Point[] = [...analysis.nodes.map(n => [n.x, n.y] as Point), ...(analysis.pipes ?? []).flatMap(p => p.points),
+      ...analysis.reviewItems.flatMap(i => [...(i.points ?? []), ...(i.floorTransitions ?? []).flatMap(t => [t.from.point, t.to.point])])];
+    const unresolved = analysis.reviewItems.flatMap(i => (i.floorTransitions ?? []).flatMap(t => [t.from,t.to])
+      .filter(step => !step.floorId).map(step => step.point));
+    return analysis.floorRegions?.length ? [...allPoints.filter(p => !regionAt(analysis.floorRegions!, p)), ...unresolved] : [];
+  }, [analysis]);
+  const opacity = (pts: Point[]) => floorMatches(regions, floor, pts) ? 1 : 0.18;
+  const floorFit = (points: Point[]) => {
+    if (!points.length) return;
+    const [x0, y0, x1, y1] = pointBounds(points);
+    const w = clampW(Math.max(x1-x0, (y1-y0)/0.7) * 1.25, 20);
+    setVb({ x: (x0+x1-w)/2, y: (y0+y1-w*0.7)/2, w, h: w*0.7 });
+  };
+  const selectFloor = (id: string) => {
+    setFloor(id);
+    if (id === 'all') setVb(FULL);
+    else floorFit(id === 'unknown' ? unknownPoints : regions.find(r => r.id === id)?.outline ?? []);
+  };
   const minW = Math.min(20, home.w / 2);
   const minWRef = useRef(minW);
   minWRef.current = minW;
@@ -101,7 +130,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
   /** 층 이동 구간 표식으로 옮긴 구간과, 화면이 가 있는 쪽 끝(0 첫 점, 1 끝 점) */
   /** 표식을 누른 직후 부모가 focusKey를 올려도 반대쪽 끝으로 옮긴 화면을 구간 전체 맞춤으로 덮지 않게 적어 둔다 */
   const pendingJump = useRef<{ id: string; end: 0 | 1 } | null>(null);
-  const [riserSide, setRiserSide] = useState<{ id: string; end: 0 | 1 } | null>(null);
+  const [riserSide, setRiserSide] = useState<{ id: string; end: 0 | 1; transition: number } | null>(null);
   // 배경은 배관 · 장비와 따로 불러온다. 불러오는 중이거나 실패해도 배관과 장비는 먼저 그린다
   const bg = useBackground(analysis.analysisId, !!analysis.hasBackground);
 
@@ -118,6 +147,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
   // 실제 분석은 실내기가 모인 곳에서 시작한다(분석이나 계통이 바뀔 때만). Mock 도면은 전체
   useEffect(() => {
     if (!analysis.isDemo) setVb(home);
+    setFloor('all');
     setRiserSide(null);
     pendingJump.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -130,8 +160,9 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
     if (!it) return;
     if (pendingJump.current?.id === selected) { pendingJump.current = null; return; }
     // 층 이동 구간은 목록에서 골라도 양 끝 연결선이 보이게 한다(화면은 구간 전체 맞춤, 말풍선은 첫 점)
-    setRiserSide(it.crossesFloors ? { id: selected, end: 0 } : null);
+    setRiserSide(it.crossesFloors ? { id: selected, end: 0, transition: 0 } : null);
     const p = segPoints(it, nodes);
+    if (regions.length && floor !== 'all' && !floorMatches(regions, floor, p)) setFloor('all');
     const xs = p.map((a) => a[0]);
     const ys = p.map((a) => a[1]);
     const w = Math.min(1000, clampW(Math.max((Math.max(...xs) - Math.min(...xs)) * 2.4, ((Math.max(...ys) - Math.min(...ys)) / 0.7) * 1.4, 60)));
@@ -170,7 +201,8 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
     const hit = (e.target as Element).closest?.('[data-id]') as SVGElement | null;
     const id = hit?.dataset.id;
     const end = hit?.dataset.end;
-    drag.current = { x: e.clientX, y: e.clientY, vb, moved: false, id, end: end === undefined ? undefined : (Number(end) as 0 | 1), pinch: pts.length === 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : undefined };
+    drag.current = { x: e.clientX, y: e.clientY, vb, moved: false, id, end: end === undefined ? undefined : (Number(end) as 0 | 1),
+      transition: Number(hit?.dataset.transition ?? 0), pinch: pts.length === 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : undefined };
   };
   const onMove = (e: RPointerEvent) => {
     if (!drag.current || !svg.current) return;
@@ -196,23 +228,27 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
     setVb({ ...drag.current.vb, x: drag.current.vb.x - dx * k, y: drag.current.vb.y - dy * k });
   };
   /** 층 이동 구간의 한쪽 끝 표식을 누르면 그 구간을 고르고 화면을 반대쪽 끝으로 옮긴다 */
-  const goOtherEnd = (id: string, end: 0 | 1) => {
+  const goOtherEnd = (id: string, end: 0 | 1, transition = 0) => {
     const it = analysis.reviewItems.find((i) => i.itemId === id);
     if (!it || (!onSelect && id !== selected)) return;
-    const p = segPoints(it, nodes);
-    const [x, y] = end === 0 ? p[p.length - 1] : p[0];
-    const jump = { id, end: end === 0 ? 1 : 0 } as const;
+    const pair = riserPairs(it, nodes)[transition];
+    const target = end === 0 ? pair.to : pair.from;
+    const [x, y] = target.point;
+    const jump = { id, end: end === 0 ? 1 : 0, transition } as const;
     pendingJump.current = jump;
     setTimeout(() => { if (pendingJump.current === jump) pendingJump.current = null; }, 300);
     onSelect?.(id);
     setRiserSide(jump);
-    setVb((v) => ({ ...v, x: x - v.w / 2, y: y - v.h / 2 }));
+    if (regions.length && it.floorTransitions?.length) {
+      if (target.floorId) selectFloor(target.floorId);
+      else { setFloor('unknown'); setVb(v => ({ ...v, x: x - v.w / 2, y: y - v.h / 2 })); }
+    } else setVb((v) => ({ ...v, x: x - v.w / 2, y: y - v.h / 2 }));
   };
   /** 누르기를 끝낸다. 취소(pointercancel)된 누르기는 구간을 고르지 않는다 */
   const release = (e: RPointerEvent, select: boolean) => {
     pointers.current.delete(e.pointerId);
     if (select && drag.current && !drag.current.moved && drag.current.id) {
-      if (drag.current.end !== undefined) goOtherEnd(drag.current.id, drag.current.end);
+      if (drag.current.end !== undefined) goOtherEnd(drag.current.id, drag.current.end, drag.current.transition);
       else onSelect?.(drag.current.id);
     }
     // 손가락이 남아 있으면 앞서 누른 표식이나 구간은 실행되지 않게 한다
@@ -250,11 +286,12 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
   const anchorOf = (it: ReviewItem): [number, number] => {
     const p = segPoints(it, nodes);
     if (!it.crossesFloors) return midOf(p);
-    return riserSide?.id === it.itemId && riserSide.end === 1 ? p[p.length - 1] : p[0];
+    const pair = riserPairs(it, nodes)[riserSide?.id === it.itemId ? riserSide.transition : 0];
+    return riserSide?.id === it.itemId && riserSide.end === 1 ? pair.to.point : pair.from.point;
   };
 
   return (
-    <div className={`viewer ${dark ? 'cad-dark' : 'cad-light'} ${compact ? 'compact' : ''}`} ref={wrap}>
+    <div className={`viewer ${dark ? 'cad-dark' : 'cad-light'} ${compact ? 'compact' : ''} ${regions.length ? 'has-floors' : ''}`} ref={wrap}>
       <svg
         id="cad"
         ref={svg}
@@ -265,7 +302,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
         onPointerMove={onMove}
         onPointerUp={(e) => release(e, true)}
         onPointerCancel={(e) => release(e, false)}
-        onDoubleClick={() => setVb(FULL)}
+        onDoubleClick={() => selectFloor('all')}
       >
         <rect x={-2000} y={-2000} width={5000} height={5000} fill="var(--cad-bg)" />
         {/* 건축 배경(A04A): 배관 · 장비 아래 겹. 타 계통 선은 Mock 교육용 도면에서만 */}
@@ -273,7 +310,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
         {layers.other && analysis.isDemo && <g className="other"><line x1="760" y1="60" x2="760" y2="640" /></g>}
         {/* 검토 항목이 없는 배관(이어지지 않은 계통 · 연결관): 누를 수 없는 선 */}
         {layers.pipe && analysis.pipes?.map((pp) => (
-          <polyline key={pp.elementId} className="seg plain" points={pp.points.map((a) => a.join(',')).join(' ')}><title>{`${elementName(pp.elementId)} · 검토 항목 없음`}</title></polyline>
+          <polyline key={pp.elementId} className="seg plain" style={floor === 'all' ? undefined : { opacity: opacity(pp.points) }} points={pp.points.map((a) => a.join(',')).join(' ')}><title>{`${elementName(pp.elementId)} · 검토 항목 없음`}</title></polyline>
         ))}
         {layers.pipe && analysis.reviewItems.map((it) => {
           // 층 이동 구간은 평면에서 다른 층을 가로지르는 선이 되므로 선 대신 양 끝 표식만 그린다
@@ -281,7 +318,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
           const p = segPoints(it, nodes).map((a) => a.join(',')).join(' ');
           const on = it.itemId === selected;
           return (
-            <g key={it.itemId}>
+            <g key={it.itemId} opacity={opacity(segPoints(it, nodes))}>
               {on && <polyline className="halo" points={p} />}
               <polyline className={`seg ${it.status} ${on ? 'on' : ''}`} points={p} />
               {flow && <polyline className="flow" points={p} />}
@@ -291,53 +328,59 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
         })}
         {layers.other && layers.pipe && analysis.isDemo && <circle className="xing" cx="760" cy="365" r="9" />}
         {layers.br && analysis.nodes.filter((n) => n.kind === 'BRANCH').map((n) => (
-          <rect key={n.id} className="br" x={-4} y={-4} width="8" height="8" transform={`translate(${n.x} ${n.y}) scale(${s}) rotate(45)`} />
+          <rect key={n.id} className="br" opacity={opacity([[n.x,n.y]])} x={-4} y={-4} width="8" height="8" transform={`translate(${n.x} ${n.y}) scale(${s}) rotate(45)`} />
         ))}
         {layers.unit && analysis.nodes.map((n) =>
           n.kind === 'IDU' ? (
-            <g key={n.id} className={`unit ${selU === n.id ? 'on' : ''}`} transform={`translate(${n.x} ${n.y}) scale(${s})`}>
+            <g key={n.id} opacity={opacity([[n.x,n.y]])} className={`unit ${selU === n.id ? 'on' : ''}`} transform={`translate(${n.x} ${n.y}) scale(${s})`}>
               <rect className="o" x={-10} y={-10} width="20" height="20" rx="3" />
               <rect className="i" x={-4.5} y={-4.5} width="9" height="9" rx="1.5" />
             </g>
           ) : n.kind === 'OU' ? (
-            <g key={n.id} className="ou" transform={`translate(${n.x} ${n.y}) scale(${s})`}><rect x={-12} y={-12} width="24" height="24" rx="3" /><circle r="7" fill="none" stroke="#fff" strokeWidth="2" /></g>
+            <g key={n.id} opacity={opacity([[n.x,n.y]])} className="ou" transform={`translate(${n.x} ${n.y}) scale(${s})`}><rect x={-12} y={-12} width="24" height="24" rx="3" /><circle r="7" fill="none" stroke="#fff" strokeWidth="2" /></g>
           ) : null,
         )}
         {layers.lbl && analysis.nodes.filter((n) => shownLabels.has(n.id)).map((n) => (
-          <text key={n.id} className="lbl" transform={`translate(${n.x} ${n.y}) scale(${s}) translate(${n.kind === 'BRANCH' ? 9 : 0} ${n.kind === 'OU' ? 26 : n.kind === 'IDU' ? (n.y < 365 ? -16 : 24) : -7}) scale(${g})`} textAnchor={n.kind === 'BRANCH' ? 'start' : 'middle'} style={n.kind === 'BRANCH' ? { fontSize: 10 } : undefined}>{n.label}</text>
+          <text key={n.id} opacity={opacity([[n.x,n.y]])} className="lbl" transform={`translate(${n.x} ${n.y}) scale(${s}) translate(${n.kind === 'BRANCH' ? 9 : 0} ${n.kind === 'OU' ? 26 : n.kind === 'IDU' ? (n.y < 365 ? -16 : 24) : -7}) scale(${g})`} textAnchor={n.kind === 'BRANCH' ? 'start' : 'middle'} style={n.kind === 'BRANCH' ? { fontSize: 10 } : undefined}>{n.label}</text>
         ))}
         {layers.pipe && sel?.crossesFloors && riserSide?.id === sel.itemId && (() => {
-          const p = segPoints(sel, nodes);
-          return <polyline className="riser-link" points={`${p[0].join(',')} ${p[p.length - 1].join(',')}`} />;
+          const pair = riserPairs(sel, nodes)[riserSide.transition];
+          return <polyline className="riser-link" points={`${pair.from.point.join(',')} ${pair.to.point.join(',')}`} />;
         })()}
         {layers.pipe && (() => {
           // 같은 끝 점을 공유하는 층 이동 구간의 표식은 순서대로 아래로 비켜 놓아 모두 누를 수 있게 한다
           const taken = new Map<string, number>();
           return analysis.reviewItems.filter((it) => it.crossesFloors && (it.points || (nodes[it.from] && nodes[it.to]))).flatMap((it) => {
-            const p = segPoints(it, nodes);
-            return ([0, 1] as const).map((end) => {
-              const [x, y] = end === 0 ? p[0] : p[p.length - 1];
+            return riserPairs(it, nodes).flatMap((pair, transition) => ([0, 1] as const).map((end) => {
+              const step = end === 0 ? pair.from : pair.to;
+              const point = step.point;
+              const [x, y] = point;
               const at = `${Math.round(x)},${Math.round(y)}`;
               const slot = taken.get(at) ?? 0;
               taken.set(at, slot + 1);
-              const top = end === (p[0][1] <= p[p.length - 1][1] ? 0 : 1); // 화면에서 더 위에 있는 끝
+              const top = end === (pair.from.point[1] <= pair.to.point[1] ? 0 : 1);
+              const names = [pair.from, ...pair.through, pair.to].map(step => step.floor ?? UNKNOWN_FLOOR);
+              const label = it.floorTransitions?.length ? names.join(' → ') : '층 이동 구간';
+              const width = Math.max(86, label.length * 10 + 12);
               return (
                 <g
-                  key={`${it.itemId}-${end}`}
+                  key={`${it.itemId}-${transition}-${end}`}
+                  opacity={it.floorTransitions?.length ? (floor === 'all' || floor === (step.floorId ?? 'unknown') ? 1 : 0.18) : opacity([point])}
                   className={`riser-end ${it.itemId === selected ? 'on' : ''}`}
                   data-id={it.itemId}
                   data-end={end}
+                  data-transition={transition}
                   role="button"
                   tabIndex={0}
-                  aria-label={`${itemName(it)} 층 이동 구간 ${top ? '위쪽' : '아래쪽'} 끝, 누르면 반대쪽 끝으로`}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goOtherEnd(it.itemId, end); svg.current?.querySelector<SVGElement>(`.riser-end[data-id="${CSS.escape(it.itemId)}"][data-end="${1 - end}"]`)?.focus({ preventScroll: true }); } }}
+                  aria-label={`${itemName(it)} 층 이동 구간 ${it.floorTransitions?.length ? label : top ? '위쪽' : '아래쪽'} 끝, 누르면 반대쪽 끝으로`}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goOtherEnd(it.itemId, end, transition); svg.current?.querySelector<SVGElement>(`.riser-end[data-id="${CSS.escape(it.itemId)}"][data-transition="${transition}"][data-end="${1 - end}"]`)?.focus({ preventScroll: true }); } }}
                   transform={`translate(${x} ${y}) scale(${s}) translate(0 ${slot * 24})`}
                 >
-                  <rect x="24" y="2" width="86" height="20" rx="4" />
-                  <text x="67" y="16" textAnchor="middle">층 이동 구간</text>
+                  <rect x="24" y="2" width={width} height="20" rx="4" />
+                  <text x={24 + width/2} y="16" textAnchor="middle">{label}</text>
                 </g>
               );
-            });
+            }));
           });
         })()}
         {marks && Object.entries(marks).map(([id, t]) => {
@@ -362,6 +405,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
           );
         })()}
       </svg>
+      <FloorPicker regions={regions} selected={floor} unknown={!!unknownPoints.length} onChange={selectFloor} />
       <div className="vtag">
         {analysis.isDemo && <span className="badge s-DEMO"><Icon name="i-info" />Mock · 가상 교육용 도면</span>}
         <span className="zoomv">{Math.round((1000 / vb.w) * 100)}%</span>
@@ -369,7 +413,7 @@ export function CadViewer({ analysis, selected, onSelect, focusKey, children, ma
       <div className="vt">
         <button onClick={() => zoom(0.8)} aria-label="확대"><Icon name="i-zin" /></button>
         <button onClick={() => zoom(1.25)} aria-label="축소"><Icon name="i-zout" /></button>
-        <button onClick={() => setVb(FULL)} aria-label="맞춤 보기"><Icon name="i-fit" /></button>
+        <button onClick={() => selectFloor(floor)} aria-label="맞춤 보기"><Icon name="i-fit" /></button>
         {!compact && <button onClick={() => setLyrOpen(!lyrOpen)} aria-label="레이어" aria-pressed={lyrOpen}><Icon name="i-layers" /></button>}
         {!compact && (
           <button onClick={toggleCadTheme} aria-pressed={dark} aria-label={dark ? '도면 라이트 모드로' : '도면 다크 모드로'} title={dark ? '도면 다크 모드 · 누르면 라이트' : '도면 라이트 모드 · 누르면 다크'}>

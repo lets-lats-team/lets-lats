@@ -569,6 +569,58 @@ def test_lats_riser_floor_uses_the_pipe_end_not_the_pit_insert_point():
     out = cg.build(lats_riser(pit_x=2000), ROLES, {"floorHeightM": 4.0})
     segment, = out["systems"][0]["graph"]["segments"]
     assert (segment["riserFloors"], segment["heightDiffM"]) == (2, -8.0)
+    transition, = segment["floorTransitions"]
+    assert transition["from"]["floor"] == "옥상"
+    assert transition["from"]["point"] == [1000, 0]
+    assert transition["to"]["floor"] == "2층"
+    assert transition["through"] == []
+
+
+def test_floor_view_keeps_actual_upward_direction_without_guessing_middle_floor():
+    out = cg.build(lats_riser(boundaries=((2, 1000), (4, 5000), (3, 10000))), ROLES, {"floorHeightM": 4.0})
+    graph = out["systems"][0]["graph"]
+    assert [r["floor"] for r in graph["floorRegions"]] == ["2층", "3층", "옥상"]
+    transition, = graph["segments"][0]["floorTransitions"]
+    assert (transition["from"]["floor"], transition["to"]["floor"]) == ("2층", "옥상")
+    assert transition["through"] == []
+    assert len(graph["segments"][0]["floorLines"]) == 2
+
+
+def test_unnamed_overlapping_boundary_does_not_certify_a_floor():
+    doc = lats_riser(boundaries=((4, 1000), (3, 1000), (2, 5000)))
+    ring = [e for e in doc.modelspace().query("LWPOLYLINE") if e.has_xdata("LATS_BOUNDARY")][1]
+    ring.set_xdata("LATS_BOUNDARY", [(1070, 1), (1070, 3)])
+    graph = cg.build(doc, ROLES, {"floorHeightM": 4.0})["systems"][0]["graph"]
+    assert any(r["purpose"] == "UNKNOWN" for r in graph["floorRegions"])
+    transition, = graph["segments"][0]["floorTransitions"]
+    assert transition["from"]["floor"] is None
+    assert transition["to"]["floor"] == "2층"
+
+
+def test_actual_intermediate_pits_require_matching_span():
+    from types import SimpleNamespace
+    from worker import cad_floor_view as fv
+
+    rings = [{"id": f"floor-{i}", "floor": f"{i}층", "level": i, "purpose": "FLOOR",
+              "outline": [(i*10-2,-2),(i*10+2,-2),(i*10+2,2),(i*10-2,2),(i*10-2,-2)]} for i in range(1,5)]
+    g = SimpleNamespace(display_regions=rings, at={"a":(10,0),"b":(40,0)}, edges=[("a","b",("riser",3))],
+                        riser_waypoints={0:[(30,0),(20,0)]}, other=lambda _,v: "b" if v=="a" else "a")
+    forward, = fv.segment_metadata(g,"a",[0])["floorTransitions"]
+    backward, = fv.segment_metadata(g,"b",[0])["floorTransitions"]
+    assert [p["floor"] for p in forward["through"]] == ["2층","3층"]
+    assert [p["floor"] for p in backward["through"]] == ["3층","2층"]
+    g.edges[0] = ("a","b",("riser",2))
+    assert fv.segment_metadata(g,"a",[0])["floorTransitions"][0]["through"] == []
+
+
+def test_floor_display_keeps_explicit_zero_level():
+    from types import SimpleNamespace
+    from worker import cad_floor_view as fv
+
+    box = (0,0,100,100)
+    reader = SimpleNamespace(floor_unusable=False, floor_bounds=[])
+    region, = fv.regions(reader,{box:("기계실", "INSTALLATION")},{box:0})
+    assert region["level"] == 0
 
 
 def test_lats_riser_holes_with_other_floors_hold():

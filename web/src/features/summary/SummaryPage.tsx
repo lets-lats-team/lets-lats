@@ -26,7 +26,7 @@ import { itemName } from '../../lib/names';
  */
 
 type Nodes = Record<string, PlanNode>;
-const label = (it: ReviewItem, n: Nodes) => `${n[it.from]?.label ?? it.from} → ${n[it.to]?.label ?? it.to}`;
+const label = (it: ReviewItem, n: Nodes) => `${n[it.from]?.label ?? it.from} → ${n[it.to]?.label ?? it.to}${it.floorPath?.length ? ` (${it.floorPath.join(' → ')})` : ''}`;
 
 /** 층고 기본값 (현업 인터뷰: 단면도가 없으면 통상 3~4 m, 경험상 5 m로 잡는 곳도 있음). 작업마다 기억한다 */
 const floorStore = safeStorage<Record<string, number>>('letslats-floor-height', {});

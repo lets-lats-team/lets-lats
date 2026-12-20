@@ -235,5 +235,6 @@ def connect(g):
         g.r.nodes[root[1]].clues.add("OUTDOOR")
         g.kind[root] = "OUTDOOR"
         edge = g._edge(source, target, ("riser", levels))
+        g.riser_waypoints[edge] = [g.r.nodes[v[1]].at for v in reversed(through)]
         g.auto_risers.add(edge)
         g.plan_risers[root] = (edge, number, floor, hp)

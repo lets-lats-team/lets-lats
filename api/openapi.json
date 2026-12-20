@@ -4759,6 +4759,139 @@
           "value"
         ]
       },
+      "FloorRegion" : {
+        "type" : "object",
+        "description" : "원본에서 확인한 층 평면 영역. 외곽 좌표는 mm다",
+        "properties" : {
+          "floor" : {
+            "type" : "string",
+            "example" : "1층"
+          },
+          "id" : {
+            "type" : "string",
+            "example" : "floor-1"
+          },
+          "indoorCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 12,
+            "nullable" : true
+          },
+          "label" : {
+            "type" : "string",
+            "example" : "1층 (설치)"
+          },
+          "level" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 1,
+            "nullable" : true
+          },
+          "outdoorCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 1,
+            "nullable" : true
+          },
+          "outline" : {
+            "type" : "array",
+            "example" : [
+              [
+                0.0,
+                0.0
+              ],
+              [
+                5000.0,
+                0.0
+              ],
+              [
+                5000.0,
+                4000.0
+              ],
+              [
+                0.0,
+                0.0
+              ]
+            ],
+            "items" : {
+              "type" : "array",
+              "example" : [
+                0.0,
+                0.0
+              ],
+              "items" : {
+                "type" : "number",
+                "format" : "double",
+                "example" : 0.0
+              }
+            }
+          },
+          "purpose" : {
+            "type" : "string",
+            "example" : "INSTALLATION"
+          }
+        },
+        "required" : [
+          "floor",
+          "id",
+          "label",
+          "outline",
+          "purpose"
+        ]
+      },
+      "FloorStep" : {
+        "type" : "object",
+        "properties" : {
+          "floor" : {
+            "type" : "string",
+            "example" : "1층",
+            "nullable" : true
+          },
+          "floorId" : {
+            "type" : "string",
+            "example" : "floor-1",
+            "nullable" : true
+          },
+          "point" : {
+            "type" : "array",
+            "example" : [
+              1000.0,
+              2000.0
+            ],
+            "items" : {
+              "type" : "number",
+              "format" : "double",
+              "example" : 1000.0
+            }
+          }
+        },
+        "required" : [
+          "point"
+        ]
+      },
+      "FloorTransition" : {
+        "type" : "object",
+        "description" : "원본 접속으로 확인한 입상 양쪽과 중간 통과 지점",
+        "properties" : {
+          "from" : {
+            "$ref" : "#/components/schemas/FloorStep"
+          },
+          "through" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FloorStep"
+            }
+          },
+          "to" : {
+            "$ref" : "#/components/schemas/FloorStep"
+          }
+        },
+        "required" : [
+          "from",
+          "through",
+          "to"
+        ]
+      },
       "HoldReviewChange" : {
         "type" : "object",
         "additionalProperties" : false,
@@ -5660,6 +5793,12 @@
               "$ref" : "#/components/schemas/PreviewElement"
             }
           },
+          "floorRegions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FloorRegion"
+            }
+          },
           "hasBackground" : {
             "type" : "boolean",
             "description" : "false면 A04A를 부르지 않는다",
@@ -5673,6 +5812,7 @@
         "required" : [
           "bounds",
           "elements",
+          "floorRegions",
           "hasBackground",
           "systemKey"
         ]
@@ -5735,6 +5875,25 @@
             },
             "nullable" : true
           },
+          "floorPath" : {
+            "type" : "array",
+            "example" : [
+              "1층",
+              "3층"
+            ],
+            "items" : {
+              "type" : "string",
+              "example" : "1층"
+            },
+            "nullable" : true
+          },
+          "floorTransitions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FloorTransition"
+            },
+            "nullable" : true
+          },
           "fromNodeId" : {
             "type" : "string",
             "description" : "구간 시작 노드",
@@ -5776,6 +5935,12 @@
             "type" : "boolean",
             "description" : "판독 엘보 수에 입상 추정치를 더했으면 true",
             "example" : true,
+            "nullable" : true
+          },
+          "riserFloors" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 2,
             "nullable" : true
           },
           "tag" : {
@@ -6648,6 +6813,17 @@
             "example" : "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
             "nullable" : true
           },
+          "floorNames" : {
+            "type" : "array",
+            "example" : [
+              "1층",
+              "3층"
+            ],
+            "items" : {
+              "type" : "string",
+              "example" : "1층"
+            }
+          },
           "heldCount" : {
             "type" : "integer",
             "format" : "int32",
@@ -6698,6 +6874,7 @@
           }
         },
         "required" : [
+          "floorNames",
           "heldCount",
           "indoorUnitCount",
           "lengthSummaries",
@@ -7356,6 +7533,12 @@
           "bounds" : {
             "$ref" : "#/components/schemas/Bounds"
           },
+          "floorRegions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FloorRegion"
+            }
+          },
           "fragments" : {
             "type" : "array",
             "items" : {
@@ -7377,6 +7560,7 @@
         },
         "required" : [
           "bounds",
+          "floorRegions",
           "fragments",
           "unmatchedLinkHints",
           "unmatchedUnitHints"

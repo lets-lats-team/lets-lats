@@ -171,7 +171,7 @@ export const worker = setupWorker(
       input: { drawingId: job.drawingId, documentIds: job.documentIds, scope: {}, pipingMode: 'NEW_ROUTE' },
       layers: review ? [{ name: 'REFRIGERANT', entityCounts: { LINE: 1 }, textSamples: [], role: null,
         aiCandidate: aiProjects.has(job.projectId) ? { role: 'REFRIGERANT_PIPE', evidenceSamples: [] } : null }] : [],
-      systems: review ? [{ systemKey, segmentCount: 5, indoorUnitCount: 3, lengthSummaries: [],
+      systems: review ? [{ systemKey, segmentCount: 5, indoorUnitCount: 3, lengthSummaries: [], floorNames: [],
         pendingCount: 0, heldCount: 0, shdRequiredUnconfirmedCount: 0 }] : [],
     });
   }),
