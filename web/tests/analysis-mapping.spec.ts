@@ -51,6 +51,8 @@ test('A04 검토 단계: 계통 · 노드 · 구간 길이 행으로 바꾼다',
         original: { valueType: 'SEGMENT_LENGTH', lengthKind: 'PLANAR', lengthM: 4.75 }, sourceRefs: [cad] },
       { itemId: 'i-dia', kind: 'CAD_VALUE', targetKey: 'OAC-5-1:seg-1:diameter', systemKey: 'OAC-5-1', elementId: 'seg-1', status: 'PENDING', shdRequired: true,
         original: { valueType: 'SEGMENT_DIAMETER', gasMm: 15.88, liquidMm: 9.52 }, sourceRefs: [cad] },
+      { itemId: 'i-height', kind: 'CAD_VALUE', targetKey: 'OAC-5-1:seg-1:height', systemKey: 'OAC-5-1', elementId: 'seg-1', status: 'PENDING', shdRequired: true,
+        original: { valueType: 'SEGMENT_HEIGHT', heightDiffM: -3.5 }, adopted: { valueType: 'SEGMENT_HEIGHT', heightDiffM: 0 }, sourceRefs: [cad] },
     ],
   });
   expect(a.stage).toBe('SYSTEM_REVIEW');
@@ -60,7 +62,7 @@ test('A04 검토 단계: 계통 · 노드 · 구간 길이 행으로 바꾼다',
   expect(a.reviewItems).toHaveLength(1);
   expect(a.reviewItems[0]).toMatchObject({
     itemId: 'i-len', systemId: 'OAC-5-1', from: 'ou-1', to: 'br-1', diameterMm: '15.88/9.52', planLengthM: 4.75,
-    adoptedLengthM: null, lengthType: '평면 계산값', riserElbowsEstimated: true,
+    adoptedLengthM: null, verticalLengthM: 0, lengthType: '평면 계산값', riserElbowsEstimated: true,
     sourceRef: { handle: '2F3A', layer: 'DVM_PIPE', x: 10, y: 20 }, source: 'CAD',
   });
 });
@@ -87,6 +89,7 @@ test('설치 높이 적용 구간에서 기록 길이, 보류 길이 및 좌표 
   expect(installationHeightNote(held)).toContain('길이 보류');
   expect(installationHeightNote(legacy)).toContain('출처 확인 필요');
   expect(installationHeightWarnings([legacy])[0]).toContain('높이 출처를 확인할 수 없는 구간 1개');
+  expect(originalLengthLabel({ ...legacy, estimated: ['floorHeightProfile', 'installationHeightMissing'] })).toBe('층고 반영 길이');
 });
 
 test('A04 레이어: aiCandidate(L1 후보)와 시도 번호를 넘긴다', () => {

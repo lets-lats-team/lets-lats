@@ -339,7 +339,7 @@ class OpenApiContractTest {
                 .isEqualTo("#/components/schemas/LatestDrawing");
         assertShape("AnalysisInput",
                 Set.of("drawingId", "documentIds", "scope", "pipingMode"),
-                Set.of("unit", "scale", "floorCount", "floorHeightM", "branchHeightM", "indoorHeightM", "layerRoles", "topologyHints", "comparisonSystemKeys"));
+                Set.of("unit", "scale", "floorCount", "floorHeightM", "branchHeightM", "indoorHeightM", "floorHeights", "layerRoles", "topologyHints", "comparisonSystemKeys"));
         assertShape("TopologyView",
                 Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments", "floorRegions", "pipeNotes"),
                 Set.of());

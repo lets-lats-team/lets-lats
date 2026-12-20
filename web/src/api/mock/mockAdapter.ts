@@ -41,6 +41,7 @@ interface StoredAnalysis {
   /** A03으로 받은 층 수 · 층고 (A04 input으로 돌려준다) */
   floorCount?: number | null;
   floorHeightM?: number | null;
+  floorHeights?: StartAnalysisBody['floorHeights'];
   branchHeightM?: number | null;
   indoorHeightM?: number | null;
   /** A03으로 받은 나머지 입력(A04 input으로 그대로 돌려준다) */
@@ -175,6 +176,7 @@ function materialize(sa: StoredAnalysis, systemKey?: string | null): Analysis {
     compareVersion: sa.reviewVersion, reference: null, isDemo: true,
     input: {
       floorCount: sa.floorCount ?? null, floorHeightM: sa.floorHeightM ?? null,
+      floorHeights: sa.floorHeights ?? null,
       branchHeightM: sa.branchHeightM ?? null, indoorHeightM: sa.indoorHeightM ?? null,
       drawingId: sa.drawingId, documentIds: sa.documentIds ?? [], scope: sa.scope ?? { building: null, floors: [] }, unit: sa.unit ?? null, scale: sa.scale ?? 100,
       pipingMode: sa.pipingMode ?? 'NEW_ROUTE', layerRoles: sa.layerRoles && Object.keys(sa.layerRoles).length ? sa.layerRoles : null, topologyHints: sa.topologyHints ?? null,
@@ -429,6 +431,7 @@ export class MockApiAdapter implements ApiAdapter {
       analysisId: id, projectId, requestId: body.requestId, drawingName: p.drawing.fileName, drawingSize: p.drawing.sizeBytes,
       layerRoles: body.layerRoles ?? null, fail, aiEnabled: p.aiEnabled,
       floorCount: body.floorCount ?? null, floorHeightM: body.floorHeightM ?? null,
+      floorHeights: body.floorHeights ?? null,
       branchHeightM: body.branchHeightM ?? null, indoorHeightM: body.indoorHeightM ?? null,
       drawingId: body.drawingId, documentIds: body.documentIds, scope: body.scope ?? null, unit: body.unit ?? null, scale: body.scale ?? null, pipingMode: body.pipingMode ?? null,
       topologyHints: body.topologyHints ?? null,
@@ -501,7 +504,9 @@ export class MockApiAdapter implements ApiAdapter {
           n.history.push({ who: body.actor, what: `보류 · ${n.holdReason}`, at });
         } else if (o.action === 'EDIT') {
           const v = o.value ?? 0;
-          if (!o.diameter && !(v > 0)) throw new ApiError(400, 'INVALID_VALUE', '0보다 큰 값을 입력해 주세요.');
+          if (!o.diameter && (o.value == null || !Number.isFinite(v) || (o.valueKind !== 'VERTICAL' && v <= 0))) {
+            throw new ApiError(400, 'INVALID_VALUE', '길이 또는 고저차를 올바르게 입력해 주세요.');
+          }
           if (!o.reason?.trim()) throw new ApiError(400, 'REASON_REQUIRED', '수정 근거를 입력해 주세요.');
           n = o.diameter ? { ...n, diameterMm: o.diameter }
             : o.valueKind === 'VERTICAL' ? { ...n, verticalLengthM: v, lengthType: '수직 보정값' } : { ...n, adoptedLengthM: v };

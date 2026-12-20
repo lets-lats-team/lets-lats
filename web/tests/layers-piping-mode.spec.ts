@@ -63,6 +63,44 @@ const roleDialog = async (page: Page) => {
   return page.getByRole('dialog');
 };
 
+test('층별 높이의 출처, 빈 층 채움, 확정 및 다시 분석 입력이 이어진다', async ({ page }) => {
+  const floorHeights = [{ level: 1, floor: '1층', heightM: 3.5, source: 'LATS', evidenceText: 'LATS 장비의 층 기준 높이 차' },
+    { level: 2, floor: '2층' }, { level: 3, floor: '3층' }];
+  const suggested = { floorHeights, branchHeight: { heightM: 3.2, source: 'LATS', evidenceText: '분기관 속성' },
+    indoorHeight: { heightM: 2.7, source: 'LATS', evidenceText: '실내기 속성' },
+    ceilingNotes: [{ floor: '2층', text: 'CH:2700' }] };
+  let a = analysis({ pipingMode: 'NEW_ROUTE' }, suggested);
+  const posted = await intercept(page, () => a);
+  await page.goto('/#layers?p=pr-1');
+  await closeGuide(page);
+  const table = page.getByRole('table', { name: '층별 층고' });
+  await expect(table.getByLabel('1층 높이 (m)')).toHaveValue('3.5');
+  await expect(table.getByLabel('2층 높이 (m)')).toHaveValue('');
+  await expect(table.getByText('LATS 장비의 층 기준 높이 차')).toBeVisible();
+  await expect(page.getByLabel('분기관 높이 (m)')).toHaveValue('3.2');
+  await expect(page.getByLabel('실내기 높이 (m)')).toHaveValue('2.7');
+  await page.getByText('CH 표기 참고', { exact: true }).click();
+  await expect(page.getByText('2층 CH:2700')).toBeVisible();
+  await table.getByLabel('2층 높이 (m)').pressSequentially('4.2');
+  await table.getByLabel('2층 높이 (m)').press('Tab');
+  await expect(table.getByLabel('3층 높이 (m)')).toHaveValue('4.2');
+  await expect(table.getByText('다른 층 값으로 채움')).toBeVisible();
+  await table.getByLabel('3층 높이 (m)').fill('');
+  await page.getByRole('combobox', { name: 'PIPE 역할' }).selectOption('REFRIGERANT_PIPE');
+  const modal = await roleDialog(page);
+  await expect(modal).toContainText('층별 층고 2개');
+  await modal.getByRole('button', { name: '새 분석 생성' }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0].floorHeights).toEqual([{ level: 1, floor: '1층', heightM: 3.5, source: 'LATS' },
+    { level: 2, floor: '2층', heightM: 4.2, source: 'MANUAL' }]);
+  expect(posted[0]).toMatchObject({ branchHeightM: 3.2, indoorHeightM: 2.7 });
+  a = { ...analysis({ ...posted[0], layerRoles: { PIPE: 'REFRIGERANT_PIPE' } }, suggested), stage: 'SYSTEM_REVIEW' };
+  await page.reload();
+  await page.goto('/#layers?p=pr-1');
+  await expect(table.getByLabel('2층 높이 (m)')).toHaveValue('4.2');
+  await expect(table.getByLabel('3층 높이 (m)')).toHaveValue('');
+});
+
 test('확신이 낮은 계통 후보는 이유와 확인 필요를 보이고 선택된 역할로 제출한다', async ({ page }) => {
   const posted = await intercept(page, {
     ...analysis({ pipingMode: 'NEW_ROUTE' }, null),

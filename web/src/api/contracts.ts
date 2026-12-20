@@ -308,7 +308,7 @@ export interface Analysis {
   createdAt: string;
 }
 
-/** 수직 구간 계산 입력. 층 수는 1 이상 정수, 층고는 0보다 큰 m. 둘 다 있어야 수직 구간을 계산한다 */
+/** 수직 구간 계산 입력. 층별 값이 없는 층은 공통 층고를 사용한다 */
 /**
  * A04 input. 다시 분석(A03)할 때 이 값을 그대로 다시 보낸다. 하나라도 빠지면 그 값 없이 분석된다.
  * 층 수 · 층고 말고는 서버가 주지 않으면 비어 있을 수 있다(Mock의 옛 분석 등)
@@ -316,6 +316,7 @@ export interface Analysis {
 export interface AnalysisInputValues {
   floorCount: number | null;
   floorHeightM: number | null;
+  floorHeights?: FloorHeightInput[] | null;
   branchHeightM?: number | null;
   indoorHeightM?: number | null;
   drawingId?: string;
@@ -406,6 +407,7 @@ export interface TopologyAutomaticLink { id: string; from: Point; to: Point; flo
 export interface TopologyHints { links: TopologyLink[]; units: TopologyUnitHint[]; excludedAutoLinks?: string[] | null }
 /** floorCount: 도면 글자에서 찾은 지상 층 수(value)와 근거 문구(evidenceText) */
 export type SuggestedInputs = components['schemas']['SuggestedInputs'];
+export type FloorHeightInput = components['schemas']['FloorHeightInput'];
 export type FloorCountSuggestion = components['schemas']['FloorCountSuggestion'];
 /** 공사 방식 네 값(A03 pipingMode, A04 input · suggestedInputs) */
 export type PipingMode = components['schemas']['PipingMode'];
@@ -435,6 +437,7 @@ export interface StartAnalysisBody {
   /** 비우면 빼거나 null로 보낸다(빈 문자열 · 0 · NaN은 보내지 않는다) */
   floorCount?: number | null;
   floorHeightM?: number | null;
+  floorHeights?: FloorHeightInput[] | null;
   branchHeightM?: number | null;
   indoorHeightM?: number | null;
   requestId: string;

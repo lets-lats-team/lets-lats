@@ -28,9 +28,6 @@ import { itemName } from '../../lib/names';
 type Nodes = Record<string, PlanNode>;
 const label = (it: ReviewItem, n: Nodes) => `${n[it.from]?.label ?? it.from} → ${n[it.to]?.label ?? it.to}${it.floorPath?.length ? ` (${it.floorPath.join(' → ')})` : ''}`;
 
-/** 층고 기본값 (현업 인터뷰: 단면도가 없으면 통상 3~4 m, 경험상 5 m로 잡는 곳도 있음). 작업마다 기억한다 */
-const floorStore = safeStorage<Record<string, number>>('letslats-floor-height', {});
-const FLOOR_H = [3.0, 3.6, 4.0, 5.0];
 /** 견적 참고용 할증 (현업 인터뷰: 10~15%). SHD와 검토 값에는 넣지 않는다 */
 const marginStore = safeStorage<number>('letslats-margin', 10);
 
@@ -86,9 +83,8 @@ export function SummaryPage() {
   const measured = a.reviewItems.filter(i => !i.originalLengthMissing);
   const missingLengths = a.reviewItems.length - measured.length;
   const planSum = measured.reduce((s, i) => s + i.planLengthM, 0);
-  const heightCalculated = a.reviewItems.some(it => it.estimated?.includes('installationHeightInput'));
+  const heightCalculated = a.reviewItems.some(it => it.estimated?.some(flag => ['installationHeightInput', 'floorHeightProfile'].includes(flag)));
   const vert = a.reviewItems.filter((i) => i.verticalLengthM != null);
-  const vertSum = vert.reduce((s, i) => s + (i.verticalLengthM ?? 0), 0);
   const withMargin = (v: number) => (v * (1 + margin / 100)).toFixed(1);
 
   return (
@@ -125,13 +121,13 @@ export function SummaryPage() {
             <div className="sum-sec-h"><h2>길이 합계 <small>종류별 · 합산하지 않음</small></h2></div>
             <dl className="sum-len">
               <dt>{heightCalculated ? '판독 및 계산 길이' : '평면 계산값'}</dt><dd className="num">{measured.length ? `${planSum.toFixed(2)} m` : missingLengths ? '보류' : '0.00 m'}</dd>
-              <dt>수직 보정값</dt><dd className="num">{vert.length ? `${vertSum.toFixed(2)} m · ${vert.length}구간` : '—'}</dd>
+              <dt>고저차 값이 있는 구간</dt><dd className="num">{vert.length} / {total}구간</dd>
             </dl>
             {missingLengths > 0 && <p className="mut12">원본 길이가 보류된 {missingLengths}개 구간은 길이 합계와 할증에서 제외합니다.</p>}
             <div className="sum-margin">
               <span>견적 참고 할증</span>
               {[0, 10, 15].map((m) => <button key={m} className="chip" aria-pressed={margin === m} onClick={() => setM(m)}>{m}%</button>)}
-              {margin > 0 && <span className="mut12 num">{heightCalculated ? '길이' : '평면'} {measured.length || !missingLengths ? `${withMargin(planSum)} m` : '보류'}{vert.length ? ` · 수직 ${withMargin(vertSum)} m` : ''}</span>}
+              {margin > 0 && <span className="mut12 num">{heightCalculated ? '길이' : '평면'} {measured.length || !missingLengths ? `${withMargin(planSum)} m` : '보류'}</span>}
             </div>
             <p className="mut12">할증은 견적 참고용으로만 보여 주고 검토 값과 SHD에는 넣지 않습니다.</p>
           </div>
@@ -302,7 +298,7 @@ function FocusSheet({ ids, groups, start, a, nodes, projectId, projectName, busy
   const [fk, setFk] = useState(1);
   const it = idx < ids.length ? a.reviewItems.find((i) => i.itemId === ids[idx]) ?? null : null;
   useEffect(() => setFk((k) => k + 1), [idx]);
-  // 확정된 항목은 건너뛴다. 방금 확정한 항목과 '같은 값 적용'으로 함께 확정된 항목 모두 여기서 넘어간다
+  // 확정된 항목은 건너뛴다.
   useEffect(() => {
     if (it?.status === 'CONFIRMED') setIdx((i) => i + 1);
   }, [it?.status, it?.itemId]);
@@ -347,7 +343,7 @@ function FocusSheet({ ids, groups, start, a, nodes, projectId, projectName, busy
   );
 }
 
-type Method = 'floor' | 'field' | 'riser' | 'estimate' | 'dim' | 'plan' | 'mark' | 'ai' | 'other';
+type Method = 'field' | 'riser' | 'estimate' | 'dim' | 'plan' | 'mark' | 'ai' | 'other';
 
 function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
   it: ReviewItem; a: Analysis; nodes: Nodes; busy: boolean; nextLabel: string;
@@ -358,47 +354,35 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
   const projectId = a.projectId;
   /** 이어지지 않은 계통(서버가 확정을 받지 않음) · 층고가 없어 길이와 고저차가 함께 빈 구간: 값을 넣지 않고 다른 화면으로 보낸다 */
   const redirect = kind === 'LINK' ? { view: 'link', label: '배관 잇기' } : kind === 'FLOOR_HEIGHT' ? { view: 'layers', label: '층고 입력하러 가기' } : null;
-  const [floorH, setFloorH] = useState(() => floorStore.get()[projectId] ?? 3.6);
-  const [floors, setFloors] = useState(1);
   const marked = it.check?.match(/L=([\d.]+)/)?.[1];
   const prev = a.reviewItems.find((i) => i.to === it.from);
   const diaOptions = [...new Set([prev?.diameterMm, it.diameterMm, '9.52/6.35', '12.70/6.35', '15.88/9.52', '19.05/9.52'].filter(Boolean) as string[])];
 
-  // 무엇을 입력하는 항목인지에 따라 기본 방법과 값을 채워 둔다 (현업 인터뷰: 빈칸보다 추정값이라도 채워 주는 쪽을 선호)
-  const initial: Method = tier === 'review'
+  // 고저차는 원본에 확인된 값이 있을 때만 미리 채운다.
+  const initial: Method = kind === 'VERTICAL' ? 'field' : tier === 'review'
     ? it.status === 'HELD' ? 'plan' : it.source === 'AI' ? 'ai' : marked ? 'mark' : 'plan'
-    : kind === 'VERTICAL' ? 'floor' : kind === 'DIAMETER' ? 'other' : 'estimate';
+    : kind === 'DIAMETER' ? 'other' : 'estimate';
   const [method, setMethod] = useState<Method>(initial);
-  const [value, setValue] = useState(() => initial === 'floor' ? (floorH * floors).toFixed(2) : it.originalLengthMissing ? '' : it.planLengthM.toFixed(2));
+  const [value, setValue] = useState(() => kind === 'VERTICAL' ? String(it.verticalLengthM ?? '') : it.originalLengthMissing ? '' : it.planLengthM.toFixed(2));
   const [dia, setDia] = useState(prev?.diameterMm ?? it.diameterMm);
-  const sameRiser = a.reviewItems.filter((i) => i.itemId !== it.itemId && tierOf(i) === 'missing' && i.holdCode === 'NO_VERTICAL_EVIDENCE');
-  const [applyAll, setApplyAll] = useState(sameRiser.length > 0);
-  const reasonFor = (m: Method, h = floorH, n = floors) => ({
-    floor: `공사 조건 층고 ${h.toFixed(1)} m × ${n}개 층 적용`, field: '현장 실측값', riser: '입상도 치수 확인',
+  const reasonFor = (m: Method) => ({
+    field: '현장 실측값', riser: '입상도 치수 확인',
     estimate: '도면 1:100 가정 추정값 확인', dim: '도면 치수 표기 확인', plan: '평면 계산값 원본 확인',
     mark: `도면 표기 L=${marked} m 채택`, ai: '원본 표기와 AI 추천 일치 확인', other: prev ? `앞 구간(${itemName(prev)})과 같은 관경` : '원본 표기 확인',
   }[m]);
-  const [reason, setReason] = useState(reasonFor(initial));
+  const [reason, setReason] = useState(kind === 'VERTICAL' ? '' : reasonFor(initial));
 
   const pick = (m: Method) => {
     setMethod(m);
-    setReason(reasonFor(m));
-    if (m === 'floor') setValue((floorH * floors).toFixed(2));
+    setReason(kind === 'VERTICAL' ? '' : reasonFor(m));
     if (m === 'field' || m === 'riser') setValue('');
     if (m === 'estimate' || m === 'plan') setValue(it.originalLengthMissing ? '' : it.planLengthM.toFixed(2));
     if (m === 'mark' && marked) setValue(marked);
   };
-  const setFloor = (h: number, n: number) => {
-    setFloorH(h);
-    setFloors(n);
-    setValue((h * n).toFixed(2));
-    setReason(reasonFor('floor', h, n));
-    floorStore.set({ ...floorStore.get(), [projectId]: h });
-  };
-
-  const v = parseFloat(value);
+  const v = Number(value);
   const needsValue = kind !== 'DIAMETER' && !(tier === 'review' && (method === 'ai' || (method === 'plan' && it.status !== 'HELD')));
-  const canSave = !busy && reason.trim().length > 0 && (!needsValue || v > 0);
+  const canSave = !busy && reason.trim().length > 0 && (!needsValue || value.trim() !== '' && Number.isFinite(v) && (kind === 'VERTICAL' || v > 0));
+  const heightOnly = kind === 'VERTICAL' && it.originalLengthMissing;
 
   const confirm = async () => {
     if (!canSave) return;
@@ -408,17 +392,10 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
       if (dia !== it.diameterMm || it.status === 'HELD') ops.push({ itemId: it.itemId, action: 'EDIT', diameter: dia, evidence, reason });
     } else if (needsValue) {
       const valueKind = kind === 'VERTICAL' ? 'VERTICAL' : 'ADOPTED';
-      ops.push({ itemId: it.itemId, action: 'EDIT', valueKind, value: v, evidence, reason });
+      ops.push({ itemId: it.itemId, action: 'EDIT', valueKind, value: v, reason, ...(kind === 'VERTICAL' ? {} : { evidence }) });
     }
-    ops.push({ itemId: it.itemId, action: 'CONFIRM', reason });
-    let what = `${itemName(it)} 확정`;
-    if (method === 'floor' && applyAll && sameRiser.length) {
-      for (const o of sameRiser) {
-        ops.push({ itemId: o.itemId, action: 'EDIT', valueKind: 'VERTICAL', value: v, evidence, reason }, { itemId: o.itemId, action: 'CONFIRM', reason });
-      }
-      what = `입상 구간 ${sameRiser.length + 1}개 확정`;
-    }
-    // 저장되면 항목이 확정 상태가 되고, FocusSheet가 다음 항목으로 넘긴다
+    if (!heightOnly) ops.push({ itemId: it.itemId, action: 'CONFIRM', reason });
+    const what = `${itemName(it)} ${heightOnly ? '고저차 수정' : '확정'}`;
     await submit(ops, what);
   };
   const hold = async () => {
@@ -427,12 +404,12 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
     if (await submit([{ itemId: it.itemId, action: 'HOLD', reason: reason.trim() || '현장 확인 필요', evidence: reason }], `${itemName(it)} 보류`)) onNext();
   };
 
-  const chips: [Method, string][] = tier === 'review'
+  const chips: [Method, string][] = kind === 'VERTICAL' ? [['field', '현장 실측'], ['riser', '입상도']]
+    : tier === 'review'
     ? it.source === 'AI' ? [['ai', `AI 추천 Ø${it.diameterMm} 맞음`], ['other', '다른 관경']]
       : it.status === 'HELD' ? [['plan', '냉매 배관 맞음'], ['field', '현장 실측']]
         : [['plan', `${originalLengthLabel(it)} ${it.planLengthM.toFixed(2)} m`], ...(marked ? [['mark', `도면 표기 ${marked} m`]] as [Method, string][] : []), ['field', '현장 실측']]
-    : kind === 'VERTICAL' ? [['floor', `층고 ${floorH.toFixed(1)} m × ${floors}개 층`], ['field', '현장 실측'], ['riser', '입상도']]
-      : kind === 'DIAMETER' ? [] : [['estimate', '추정값 (1:100 가정)'], ['dim', '도면 치수 표기'], ['field', '현장 실측']];
+    : kind === 'DIAMETER' ? [] : [['estimate', '추정값 (1:100 가정)'], ['dim', '도면 치수 표기'], ['field', '현장 실측']];
 
   return (
     <div className="focus-body">
@@ -463,11 +440,11 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
           </div>
         </>
       ) : <>
-      {kind === 'VERTICAL' && tier === 'missing' && <label className="focus-lbl" htmlFor="fv">수직 보정값</label>}
+      {kind === 'VERTICAL' && <label className="focus-lbl" htmlFor="fv">구간 고저차</label>}
       {kind === 'LENGTH' && tier === 'missing' && <label className="focus-lbl" htmlFor="fv">길이 (채택값)</label>}
       {needsValue && method !== 'other' && (
         <div className="focus-input">
-          <input id="fv" type="number" inputMode="decimal" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)}
+          <input id="fv" type="number" inputMode="decimal" step="0.01" min={kind === 'VERTICAL' ? undefined : 0} value={value} onChange={(e) => setValue(e.target.value)}
             placeholder={method === 'field' ? '현장에서 잰 값' : '0.00'} onKeyDown={(e) => e.key === 'Enter' && void confirm()} data-autofocus />
           <span>m</span>
         </div>
@@ -486,32 +463,16 @@ function FocusItem({ it, a, nodes, busy, submit, onNext, nextLabel }: {
           {chips.map(([m, l]) => <button key={m} className="chip big" aria-pressed={method === m} onClick={() => pick(m)}>{l}</button>)}
         </div>
       )}
-      {method === 'floor' && (
-        <div className="floor-row">
-          <span className="mut12">층고</span>
-          {FLOOR_H.map((h) => <button key={h} className="chip" aria-pressed={floorH === h} onClick={() => setFloor(h, floors)}>{h.toFixed(1)} m</button>)}
-          <span className="mut12">층 수</span>
-          <span className="stepper">
-            <button onClick={() => setFloor(floorH, Math.max(1, floors - 1))} aria-label="층 수 줄이기">−</button>
-            <b className="num">{floors}</b>
-            <button onClick={() => setFloor(floorH, Math.min(10, floors + 1))} aria-label="층 수 늘리기">+</button>
-          </span>
-        </div>
-      )}
-      {method === 'floor' && sameRiser.length > 0 && (
-        <label className="apply-all">
-          <input type="checkbox" checked={applyAll} onChange={(e) => setApplyAll(e.target.checked)} />
-          <span>남은 입상 구간 <b>{sameRiser.length}개</b>({sameRiser.map((i) => itemName(i)).join(', ')})에도 같은 값 적용</span>
-        </label>
-      )}
+      {kind === 'VERTICAL' && <button className="btn b-ghost sm" onClick={() => go('layers', projectId)}>층별 층고 입력하러 가기 <Icon name="i-arrow" /></button>}
+      {heightOnly && <p className="mut13">구간 길이도 확인하신 뒤 확정해 주세요.</p>}
       <label className="focus-reason">
         <span>사유</span>
-        <input value={reason} onChange={(e) => setReason(e.target.value)} aria-label="사유" />
+        <input value={reason} onChange={(e) => setReason(e.target.value)} aria-label="사유" placeholder={kind === 'VERTICAL' ? '확인한 실측 또는 도면 근거' : undefined} />
       </label>
 
       <div className="sheet-act focus-act">
         <button className="btn b-ghost" onClick={hold} disabled={busy}><Icon name="i-hold" />{it.status === 'HELD' ? '나중에' : '보류'}</button>
-        <button className="btn b-pri" onClick={confirm} disabled={!canSave}>{busy ? <BusyLabel>저장 중</BusyLabel> : nextLabel}</button>
+        <button className="btn b-pri" onClick={confirm} disabled={!canSave}>{busy ? <BusyLabel>저장 중</BusyLabel> : heightOnly ? '고저차 저장' : nextLabel}</button>
       </div>
       </>}
     </div>

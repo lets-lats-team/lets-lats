@@ -35,6 +35,8 @@ public record CreateAnalysisRequest(
         @DecimalMin("0") Double branchHeightM,
         @Schema(description = "실내기 설치 높이(m). 분기관 높이와 함께 입력한다", example = "2.7") @Nullable
         @DecimalMin("0") Double indoorHeightM,
+        @Schema(description = "도면의 층 번호별 층고(m). 생략한 층은 공통 층고를 사용한다") @Nullable
+        List<@NotNull @Valid FloorHeightInput> floorHeights,
         @Nullable Map<@NotBlank String, @NotNull LayerRole> layerRoles,
         @Schema(description = "문서와 대조할 계통 식별값. 생략하면 도면 전체를 대조한다", example = "[\"" + Examples.SHA256 + "\"]") @Nullable @Size(min = 1)
         List<@NotNull @Pattern(regexp = "[a-f0-9]{64}") String> comparisonSystemKeys,

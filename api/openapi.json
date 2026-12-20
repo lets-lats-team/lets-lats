@@ -3152,6 +3152,13 @@
             "example" : 3.6,
             "nullable" : true
           },
+          "floorHeights" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FloorHeightInput"
+            },
+            "nullable" : true
+          },
           "indoorHeightM" : {
             "type" : "number",
             "format" : "double",
@@ -3574,6 +3581,23 @@
           "shdVerified"
         ]
       },
+      "CeilingNote" : {
+        "type" : "object",
+        "properties" : {
+          "floor" : {
+            "type" : "string",
+            "example" : "2층",
+            "nullable" : true
+          },
+          "text" : {
+            "type" : "string",
+            "example" : "CH:2700"
+          }
+        },
+        "required" : [
+          "text"
+        ]
+      },
       "CheckStep" : {
         "type" : "object",
         "properties" : {
@@ -3872,6 +3896,14 @@
             "example" : 3.6,
             "exclusiveMinimum" : true,
             "minimum" : 0,
+            "nullable" : true
+          },
+          "floorHeights" : {
+            "type" : "array",
+            "description" : "도면의 층 번호별 층고(m). 생략한 층은 공통 층고를 사용한다",
+            "items" : {
+              "$ref" : "#/components/schemas/FloorHeightInput"
+            },
             "nullable" : true
           },
           "indoorHeightM" : {
@@ -4759,6 +4791,85 @@
           "value"
         ]
       },
+      "FloorHeightInput" : {
+        "type" : "object",
+        "description" : "도면의 층 번호별 층고(m). 생략한 층은 공통 층고를 사용한다",
+        "properties" : {
+          "floor" : {
+            "type" : "string",
+            "example" : "2층",
+            "minLength" : 1
+          },
+          "heightM" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 3.5,
+            "exclusiveMinimum" : true,
+            "minimum" : 0
+          },
+          "level" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 2
+          },
+          "source" : {
+            "type" : "string",
+            "enum" : [
+              "LATS",
+              "DRAWING",
+              "COPIED",
+              "MANUAL"
+            ],
+            "example" : "LATS",
+            "nullable" : true
+          }
+        },
+        "required" : [
+          "floor",
+          "heightM",
+          "level"
+        ]
+      },
+      "FloorHeightSuggestion" : {
+        "type" : "object",
+        "properties" : {
+          "evidenceText" : {
+            "type" : "string",
+            "example" : "LATS 장비의 층 기준 높이 차",
+            "nullable" : true
+          },
+          "floor" : {
+            "type" : "string",
+            "example" : "2층"
+          },
+          "heightM" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 3.5,
+            "nullable" : true
+          },
+          "level" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 2
+          },
+          "source" : {
+            "type" : "string",
+            "enum" : [
+              "LATS",
+              "DRAWING",
+              "COPIED",
+              "MANUAL"
+            ],
+            "example" : "LATS",
+            "nullable" : true
+          }
+        },
+        "required" : [
+          "floor",
+          "level"
+        ]
+      },
       "FloorRegion" : {
         "type" : "object",
         "description" : "원본에서 확인한 층 평면 영역. 외곽 좌표는 mm다",
@@ -4983,6 +5094,35 @@
           "documentId",
           "kind",
           "sourceRefId"
+        ]
+      },
+      "InstallationHeightSuggestion" : {
+        "type" : "object",
+        "properties" : {
+          "evidenceText" : {
+            "type" : "string",
+            "example" : "LATS 장비 설치 높이 일치"
+          },
+          "heightM" : {
+            "type" : "number",
+            "format" : "double",
+            "example" : 2.7
+          },
+          "source" : {
+            "type" : "string",
+            "enum" : [
+              "LATS",
+              "DRAWING",
+              "COPIED",
+              "MANUAL"
+            ],
+            "example" : "LATS"
+          }
+        },
+        "required" : [
+          "evidenceText",
+          "heightM",
+          "source"
         ]
       },
       "LatestAnalysis" : {
@@ -6759,10 +6899,52 @@
         "type" : "object",
         "description" : "분석에서 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다",
         "properties" : {
+          "branchHeight" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/InstallationHeightSuggestion"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
+          },
+          "ceilingNotes" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CeilingNote"
+            },
+            "nullable" : true
+          },
           "floorCount" : {
             "oneOf" : [
               {
                 "$ref" : "#/components/schemas/FloorCountSuggestion"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
+          },
+          "floorHeights" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FloorHeightSuggestion"
+            },
+            "nullable" : true
+          },
+          "indoorHeight" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/InstallationHeightSuggestion"
               },
               {
                 "type" : "string",

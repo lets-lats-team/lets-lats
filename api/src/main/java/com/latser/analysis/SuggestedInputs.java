@@ -5,12 +5,36 @@ import com.latser.common.Examples;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.UUID;
+import java.util.List;
 
 @Schema(description = "분석에서 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다")
 public record SuggestedInputs(
         @Nullable PipingModeSuggestion pipingMode,
         @Nullable FloorCountSuggestion floorCount,
+        @Nullable List<FloorHeightSuggestion> floorHeights,
+        @Nullable InstallationHeightSuggestion branchHeight,
+        @Nullable InstallationHeightSuggestion indoorHeight,
+        @Nullable List<CeilingNote> ceilingNotes,
         @Nullable LayerChange layerChange) {
+
+    public record FloorHeightSuggestion(
+            @Schema(example = "2") int level,
+            @Schema(example = "2층") String floor,
+            @Schema(example = "3.5") @Nullable Double heightM,
+            @Nullable FloorHeightInput.Source source,
+            @Schema(example = "LATS 장비의 층 기준 높이 차") @Nullable String evidenceText) {
+    }
+
+    public record InstallationHeightSuggestion(
+            @Schema(example = "2.7") double heightM,
+            FloorHeightInput.Source source,
+            @Schema(example = "LATS 장비 설치 높이 일치") String evidenceText) {
+    }
+
+    public record CeilingNote(
+            @Schema(example = "2층") @Nullable String floor,
+            @Schema(example = "CH:2700") String text) {
+    }
 
     @Schema(description = "레이어 역할 하나를 바꿔 비교한 완성 계통 수와 그 계통에 연결된 실내기 수")
     public record LayerChange(

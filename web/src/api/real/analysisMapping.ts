@@ -104,6 +104,7 @@ function toSourceRef(refs: Schemas['SourceRef'][]): SourceRef {
 function toReviewItems(v: View): ReviewItem[] {
   const segments = new Map((v.preview?.elements ?? []).map((e) => [e.elementId, e]));
   const diameterOf = new Map<string, string>();
+  const heightOf = new Map<string, number>();
   const diameterRequired = new Set<string>();
   for (const it of v.reviewItems) {
     const value = (it.adopted ?? it.original);
@@ -111,6 +112,9 @@ function toReviewItems(v: View): ReviewItem[] {
       if (it.shdRequired) diameterRequired.add(`${it.systemKey ?? ''}|${it.elementId}`);
       const pair = [mm(value.gasMm), mm(value.liquidMm)].filter(Boolean).join('/');
       if (pair) diameterOf.set(`${it.systemKey ?? ''}|${it.elementId}`, pair);
+    }
+    if (it.elementId && value.valueType === 'SEGMENT_HEIGHT' && value.heightDiffM != null) {
+      heightOf.set(`${it.systemKey ?? ''}|${it.elementId}`, value.heightDiffM);
     }
   }
   return v.reviewItems.flatMap((it): ReviewItem[] => {
@@ -140,7 +144,7 @@ function toReviewItems(v: View): ReviewItem[] {
       diameterRequired: diameterRequired.has(`${it.systemKey ?? ''}|${it.elementId ?? ''}`),
       planLengthM: original.lengthM ?? 0,
       originalLengthMissing: original.lengthM == null,
-      verticalLengthM: null,
+      verticalLengthM: heightOf.get(`${it.systemKey ?? ''}|${it.elementId ?? ''}`) ?? null,
       adoptedLengthM: adopted?.lengthM ?? null,
       lengthType,
       status: it.status,
@@ -226,6 +230,7 @@ function toInput(i: View['input'] | undefined): Analysis['input'] {
   return {
     floorCount: i?.floorCount ?? null,
     floorHeightM: i?.floorHeightM ?? null,
+    floorHeights: i?.floorHeights ?? null,
     branchHeightM: i?.branchHeightM ?? null,
     indoorHeightM: i?.indoorHeightM ?? null,
     drawingId: i?.drawingId,

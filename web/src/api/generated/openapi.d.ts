@@ -457,6 +457,7 @@ export interface components {
              * @example 3.6
              */
             floorHeightM?: number | null;
+            floorHeights?: components["schemas"]["FloorHeightInput"][] | null;
             /**
              * Format: double
              * @example 2.7
@@ -691,6 +692,12 @@ export interface components {
              */
             typeName?: string | null;
         };
+        CeilingNote: {
+            /** @example 2층 */
+            floor?: string | null;
+            /** @example CH:2700 */
+            text: string;
+        };
         CheckStep: {
             /** @example 경고 0건 */
             note?: string | null;
@@ -843,6 +850,8 @@ export interface components {
              * @example 3.6
              */
             floorHeightM?: number | null;
+            /** @description 도면의 층 번호별 층고(m). 생략한 층은 공통 층고를 사용한다 */
+            floorHeights?: components["schemas"]["FloorHeightInput"][] | null;
             /**
              * Format: double
              * @description 실내기 설치 높이(m). 분기관 높이와 함께 입력한다
@@ -1269,6 +1278,47 @@ export interface components {
              */
             value: number;
         };
+        /** @description 도면의 층 번호별 층고(m). 생략한 층은 공통 층고를 사용한다 */
+        FloorHeightInput: {
+            /** @example 2층 */
+            floor: string;
+            /**
+             * Format: double
+             * @example 3.5
+             */
+            heightM: number;
+            /**
+             * Format: int32
+             * @example 2
+             */
+            level: number;
+            /**
+             * @example LATS
+             * @enum {string|null}
+             */
+            source?: "LATS" | "DRAWING" | "COPIED" | "MANUAL" | null;
+        };
+        FloorHeightSuggestion: {
+            /** @example LATS 장비의 층 기준 높이 차 */
+            evidenceText?: string | null;
+            /** @example 2층 */
+            floor: string;
+            /**
+             * Format: double
+             * @example 3.5
+             */
+            heightM?: number | null;
+            /**
+             * Format: int32
+             * @example 2
+             */
+            level: number;
+            /**
+             * @example LATS
+             * @enum {string|null}
+             */
+            source?: "LATS" | "DRAWING" | "COPIED" | "MANUAL" | null;
+        };
         /** @description 원본에서 확인한 층 평면 영역. 외곽 좌표는 mm다 */
         FloorRegion: {
             /** @example 1층 */
@@ -1378,6 +1428,20 @@ export interface components {
              * @example 5b2c4d6e-7f80-4912-ca34-d5e6f7081923
              */
             sourceRefId: string;
+        };
+        InstallationHeightSuggestion: {
+            /** @example LATS 장비 설치 높이 일치 */
+            evidenceText: string;
+            /**
+             * Format: double
+             * @example 2.7
+             */
+            heightM: number;
+            /**
+             * @example LATS
+             * @enum {string}
+             */
+            source: "LATS" | "DRAWING" | "COPIED" | "MANUAL";
         };
         LatestAnalysis: {
             /**
@@ -2220,7 +2284,11 @@ export interface components {
         SourceRef: components["schemas"]["CadSourceRef"] | components["schemas"]["PdfSourceRef"] | components["schemas"]["XlsxSourceRef"] | components["schemas"]["HwpSourceRef"] | components["schemas"]["AiSourceRef"] | components["schemas"]["ManualSourceRef"];
         /** @description 분석에서 찾은 입력 제안. 담당자가 확인한 뒤 A03에 넣는다 */
         SuggestedInputs: {
+            branchHeight?: components["schemas"]["InstallationHeightSuggestion"] | (null);
+            ceilingNotes?: components["schemas"]["CeilingNote"][] | null;
             floorCount?: components["schemas"]["FloorCountSuggestion"] | (null);
+            floorHeights?: components["schemas"]["FloorHeightSuggestion"][] | null;
+            indoorHeight?: components["schemas"]["InstallationHeightSuggestion"] | (null);
             layerChange?: components["schemas"]["LayerChange"] | (null);
             pipingMode?: components["schemas"]["PipingModeSuggestion"] | (null);
         };

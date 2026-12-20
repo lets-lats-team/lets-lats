@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -99,6 +100,14 @@ class AnalysisController {
         if (request.branchHeightM() != null && (!Double.isFinite(request.branchHeightM()) || !Double.isFinite(request.indoorHeightM()))) {
             throw new InvalidRequestException("branchHeightM", "설치 높이는 0 이상인 유한한 숫자로 입력하세요.");
         }
+        if (request.floorHeights() != null) {
+            var levels = new HashSet<Integer>();
+            for (var row : request.floorHeights()) {
+                if (!Double.isFinite(row.heightM()) || !levels.add(row.level())) {
+                    throw new InvalidRequestException("floorHeights", "층 번호는 중복 없이 지정하고 층고는 유한한 양수로 입력하세요.");
+                }
+            }
+        }
         var keys = request.comparisonSystemKeys();
         if (keys != null && (request.documentIds() == null || request.documentIds().isEmpty()
                 || request.layerRoles() == null || request.layerRoles().isEmpty() || Set.copyOf(keys).size() != keys.size())) {
@@ -124,6 +133,7 @@ class AnalysisController {
                 request.unit(), request.scale(),
                 request.pipingMode() == null ? PipingMode.NEW_ROUTE : request.pipingMode(),
                 request.floorCount(), request.floorHeightM(), request.branchHeightM(), request.indoorHeightM(),
+                request.floorHeights(),
                 request.layerRoles(), topologyHints, keys);
         analyses.insertIfAbsent(projectId, request.drawingId(), documentIds, json.writeValueAsString(input),
                 request.requestId(), requestHash);

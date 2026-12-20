@@ -107,6 +107,34 @@ def segment_metadata(g, start, path):
     return result
 
 
+def profile_rise(g, start, path, metadata, heights, common):
+    """연결된 두 층과 입상 정보가 일치할 때 지나가는 층고를 더한다."""
+    transitions = iter(metadata.get("floorTransitions", ()))
+    levels = {r["id"]: r["level"] for r in g.display_regions}
+    net = total = 0.0
+    v = start
+    for e in path:
+        edge_start, _, (kind, span) = g.edges[e]
+        if kind == "riser" and span != 0:
+            transition = next(transitions, None)
+            if transition is None or span is None:
+                return None, None
+            a = levels.get(transition["from"]["floorId"])
+            b = levels.get(transition["to"]["floorId"])
+            if a is None or b is None or abs(b-a) != abs(span):
+                return None, None
+            if e in g.directed_risers and b-a != (span if v == edge_start else -span):
+                return None, None
+            values = [heights.get(level, common) for level in range(min(a, b), max(a, b))]
+            if None in values:
+                return None, None
+            rise = sum(values)
+            total += rise
+            net += rise if b > a else -rise
+        v = g.other(e, v)
+    return net, total
+
+
 def decorate_systems(systems, regions):
     if not regions:
         return

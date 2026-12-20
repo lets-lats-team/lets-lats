@@ -372,7 +372,9 @@ def test_analysis_job_saves_floor_count_suggestion(tmp_path):
     db = FakeDb(analysis={"id": "a1", "object_key": "projects/p/uploads/u.dxf"})
     jobs.run_once(db, FakeStorage(tmp_path / "floors.dxf"))
     assert db.calls[-1][0] == "finish_analysis"
-    assert db.suggested == {"floorCount": {"value": 2, "evidenceText": "1층, 2층, RF"}}
+    assert db.suggested == {"floorCount": {"value": 2, "evidenceText": "1층, 2층, RF"},
+                            "floorHeights": [{"level": 1, "floor": "1층"}, {"level": 2, "floor": "2층"},
+                                             {"level": 3, "floor": "옥상"}]}
 
 
 def test_floor_count_error_does_not_fail_analysis(dxf, monkeypatch, caplog):
