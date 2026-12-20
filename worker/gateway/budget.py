@@ -49,12 +49,21 @@ class Metered:
         return getattr(self.inner, "usage", None)
 
     def complete(self, system_prompt: str, schema: dict, parts: list) -> dict | None:
+        return self._call(self.inner.complete, system_prompt, schema, parts)
+
+    def tool_step(self, prompt: str, data: dict, tools: list, timeout_s=None) -> dict | None:
+        timeout = self.budget.max_seconds - (self.budget.clock() - self.budget.started)
+        if timeout_s is not None:
+            timeout = min(timeout, timeout_s)
+        return self._call(self.inner.tool_step, prompt, data, tools, max(0.001, timeout))
+
+    def _call(self, method, *args):
         if self.budget.over():
             self.blocked = True
             raise BudgetExceeded(self.inner.name)
         started = time.perf_counter()
         try:
-            return self.inner.complete(system_prompt, schema, parts)
+            return method(*args)
         finally:
             b, u = self.budget, self.usage or {}
             price_in, price_out = b.prices[self.inner.name]

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode }
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
 import { LAYER_ROLE_LABEL, PIPING_MODE_LABEL, SYSTEM_ROLES, type FloorHeightInput, type Layer, type LayerRole, type PipingMode } from '../../api/contracts';
+import { InvestigationDetails } from '../investigation/InvestigationDetails';
 import { AnalysisIdLabel, Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
@@ -302,6 +303,18 @@ export function LayersPage() {
         </button>
       </div>
       <Info>레이어마다 역할을 지정하면 <b>layerRoles</b>를 포함해 A03으로 <b>새 분석</b>을 만듭니다. 이전 분석 결과는 덮어쓰지 않습니다. AI를 켠 작업은 첫 분석에서 역할 후보가 함께 나옵니다. 후보는 담당자가 확인하고 확정해야 반영됩니다.</Info>
+      {a.suggestedInputs?.investigation?.kind === 'LAYERS' && <>
+        {a.suggestedInputs.investigation.roleProposals?.filter((proposal) => !hidden.has(proposal.layer)).map((proposal) =>
+          <Info kind="warn" key={proposal.layer}><div style={{ overflowWrap: 'anywhere' }}>
+            <b>AI가 조사함</b>
+            <div>{proposal.layer} 레이어를 {LAYER_ROLE_LABEL[proposal.fromRole]}에서 {LAYER_ROLE_LABEL[proposal.role]}로 바꿔 검산했습니다.</div>
+            <div>완성 계통 {proposal.beforeTrees}개 → {proposal.afterTrees}개, 연결 실내기 {proposal.beforeIndoor}대 → {proposal.afterIndoor}대</div>
+            <details><summary>조사 근거 보기</summary><ul>{proposal.evidence.map((fact, i) => <li key={i}>{fact}</li>)}</ul></details>
+            <button type="button" className="btn b-sec sm" disabled={roles[proposal.layer] !== proposal.fromRole || inputsEdited.current || editedCount > 0}
+              onClick={() => choose(proposal.layer, proposal.role)}>AI 조사 제안 적용</button>
+          </div></Info>)}
+        <InvestigationDetails result={a.suggestedInputs.investigation} />
+      </>}
       {showChange && <Info kind="warn">
         <div style={{ overflowWrap: 'anywhere' }}>
           <b>도면 연결 결과에 따른 제안</b>

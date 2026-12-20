@@ -63,6 +63,31 @@ const roleDialog = async (page: Page) => {
   return page.getByRole('dialog');
 };
 
+test('AI 역할 조사는 근거와 보류 이유를 보여 주고 확정하기 전에는 역할을 바꾸지 않는다', async ({ page }, testInfo) => {
+  const posted = await intercept(page, analysis({ pipingMode: 'NEW_ROUTE' }, { investigation: {
+    kind: 'LAYERS', status: 'STOPPED', targetCount: 2, calls: 4, usd: 0.002, seconds: 12, unvisitedCount: 1,
+    steps: [{ tool: 'try_role', fact: '신설 배관을 검산했습니다.', ok: true }],
+    stops: [{ target: 'IDU', reason: '도면에서 장비 소속을 확인해 주세요.' }],
+    roleProposals: [{ layer: 'PIPE', fromRole: 'UNKNOWN', role: 'REFRIGERANT_PIPE', beforeTrees: 0, afterTrees: 1,
+      beforeIndoor: 0, afterIndoor: 2, evidence: ['신설 평면에서 배관을 확인했습니다.'] }],
+  } }));
+  await page.goto('/#layers?p=pr-1');
+  await closeGuide(page);
+  await expect(page.getByText('AI가 조사함', { exact: true })).toBeVisible();
+  await page.getByText('조사 근거 보기').click();
+  await expect(page.getByText('신설 평면에서 배관을 확인했습니다.')).toBeVisible();
+  await page.getByText('AI 조사 과정', { exact: true }).click();
+  await expect(page.getByText('도면에서 장비 소속을 확인해 주세요.', { exact: false })).toBeVisible();
+  await expect(page.getByText('원본 근거를 직접 조회하지 못한 대상이 1곳 남았습니다.')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('investigation-layer.png') });
+  expect(posted).toHaveLength(0);
+  await page.getByRole('button', { name: 'AI 조사 제안 적용' }).click();
+  expect(posted).toHaveLength(0);
+  await (await roleDialog(page)).getByRole('button', { name: '새 분석 생성' }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0]).toMatchObject({ layerRoles: { PIPE: 'REFRIGERANT_PIPE' } });
+});
+
 test('숫자와 긴 레이어 이름을 실제 개체로 설명하고 화면 폭 안에서 역할을 확정한다', async ({ page, isMobile }) => {
   const longName = 'A_�깨진이름_' + 'ARCHITECTURE'.repeat(20);
   const candidate = { role: 'ARCH_BACKGROUND', status: 'SURE', reason: '건축 평면의 선과 글자', evidenceSamples: ['4350'] };

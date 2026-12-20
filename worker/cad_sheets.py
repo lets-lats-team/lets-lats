@@ -276,22 +276,24 @@ def hint_points(hints, mm_per_unit):
     for unit in hints.get("units", []):
         yield unit["x"]/mm_per_unit, unit["y"]/mm_per_unit
     for link in hints.get("links", []):
-        if link.get("candidate") is not None:
+        if link.get("candidate") is not None and not str(link["candidate"]).startswith("AGENT-"):
             continue
         for x, y in (link["from"], link["to"]):
             yield x/mm_per_unit, y/mm_per_unit
 
 
-def select_plans(doc, hints, mm_per_unit, details=False, floor_names=None):
-    selection = classify_sheets(doc, hints, mm_per_unit, floor_names)
+def select_plans(doc, hints, mm_per_unit, details=False, floor_names=None, deadline_check=None):
+    selection = classify_sheets(doc, hints, mm_per_unit, floor_names, deadline_check=deadline_check)
     return (selection if details else selection[:2]) if selection else ()
 
 
-def _placed_contracts(doc):
+def _placed_contracts(doc, deadline_check=None):
     lats, dvm, attributes = False, False, False
     pending, visited = [doc.modelspace()], set()
     while pending:
         for e in pending.pop():
+            if deadline_check:
+                deadline_check()
             if e.xdata:
                 lats |= any(app.startswith("LATS_") for app in e.xdata.data)
                 if e.dxftype() == "INSERT" and e.has_xdata("DVM"):
@@ -306,11 +308,13 @@ def _placed_contracts(doc):
     return lats, dvm, attributes
 
 
-def classify_sheets(doc, hints, mm_per_unit, floor_names=None):
+def classify_sheets(doc, hints, mm_per_unit, floor_names=None, deadline_check=None):
     """신설과 철거의 층 목록, 도면 제목과 표제란이 모두 맞을 때만 분리한다."""
     inserts = defaultdict(list)
     texts = []
     for e in doc.modelspace():
+        if deadline_check:
+            deadline_check()
         if e.dxftype() == "INSERT":
             inserts[e.dxf.name].append(e)
         elif e.dxftype() in ("TEXT", "MTEXT"):
@@ -330,6 +334,8 @@ def classify_sheets(doc, hints, mm_per_unit, floor_names=None):
         borders = _drawn_borders(doc, texts)
     else:
         borders = _expand_borders(doc, borders, texts, mm_per_unit)
+    if deadline_check:
+        deadline_check()
     if not borders or len(borders) > 512 or len(texts) > 4096:
         return ()
     sheets = defaultdict(list)
@@ -345,6 +351,8 @@ def classify_sheets(doc, hints, mm_per_unit, floor_names=None):
                   and not any(_plan_title(t, installation) for t, *_ in local)
                   for local in sheets.values())
     for box in borders:
+        if deadline_check:
+            deadline_check()
         local = sheets[box]
         if not local:
             if partial:
@@ -427,7 +435,7 @@ def classify_sheets(doc, hints, mm_per_unit, floor_names=None):
     if floor_names is not None:
         floor_names.update((box, (floor, "INSTALLATION")) for box, floor in frames.items())
         floor_names.update((box, (floor, "DEMOLITION")) for floor, box in old.items())
-    lats, dvm, attributes = _placed_contracts(doc)
+    lats, dvm, attributes = _placed_contracts(doc, deadline_check)
     if lats or dvm and not (attributes and "diagram" in kinds.values()):
         return ()
     if (hints and "diagram" not in kinds.values()

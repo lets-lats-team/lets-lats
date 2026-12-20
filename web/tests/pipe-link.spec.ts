@@ -113,7 +113,7 @@ test.describe('같은 층 연결 후보', () => {
   test.use({ baseURL: 'http://localhost:5175' });
   test.skip(!!process.env.PLAYWRIGHT_BASE_URL, '실제 모드 개발 서버에서 시험');
 
-  async function show(page: Page, topology: Topology, topologyHints: TopologyHints | null = null, compare: boolean | 'duplicate' | 'missing' = false, review = false) {
+  async function show(page: Page, topology: Topology, topologyHints: TopologyHints | null = null, compare: boolean | 'duplicate' | 'missing' = false, review = false, suggestedInputs: Analysis['suggestedInputs'] = null) {
     const posted: unknown[] = [];
     await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
       const req = route.request();
@@ -138,7 +138,7 @@ test.describe('같은 층 연결 후보', () => {
           systemKey: 'ODU-' + i, comparisonKey: i === 3 ? null : String(compare === 'duplicate' ? 1 : i).repeat(64), indoorUnitCount: i, segmentCount: 2,
         })) : review ? [{ systemKey: 'ROOF-1', outdoorUnitTag: 'ROOF-1', indoorUnitCount: 0, segmentCount: 0 },
           { systemKey: 'DONE-1', outdoorUnitTag: 'DONE-1', indoorUnitCount: 3, segmentCount: 2 }] : [],
-        systemKey: review ? new URL(req.url()).searchParams.get('systemKey') ?? 'ROOF-1' : null, reviewItems: [],
+        systemKey: review ? new URL(req.url()).searchParams.get('systemKey') ?? 'ROOF-1' : null, reviewItems: [], suggestedInputs,
       } });
       return route.fulfill({ status: 404, json: {} });
     });
@@ -147,6 +147,35 @@ test.describe('같은 층 연결 후보', () => {
     if (await guide.count()) await guide.click();
     return posted;
   }
+
+  test('AI 조사 추천은 근거를 펼쳐 보고 직접 선택하면 지정으로 적용한다', async ({ page, isMobile }, testInfo) => {
+    const t = brokenTopology();
+    const roof = t.fragments[0], indoor = t.fragments[3];
+    const a = roof.terminals.find((p) => p.kind === 'OPEN')!, b = indoor.terminals.find((p) => p.kind === 'OPEN')!;
+    const link = { from: [a.x, a.y] as Point, to: [b.x, b.y] as Point, floors: -2, candidate: 'AGENT-1234567890abcdef' };
+    roof.suggestions = [{ ...link, strong: false, reason: '검산된 연결', evidenceHandles: ['A1', 'B1'] }];
+    const posted = await show(page, t, null, false, false, { investigation: {
+      kind: 'LINKS', status: 'STOPPED', targetCount: 3, calls: 3, usd: 0.001, seconds: 10, unvisitedCount: 1,
+      steps: [{ tool: 'diagram', fact: '계통도에서 소속을 확인했습니다.', ok: true }], stops: [],
+      linkProposals: [{ candidate: link.candidate, evidence: ['원본 계통도 확인', '연결 검산 통과'] }],
+    } });
+    if (isMobile) await page.getByRole('button', { name: '추천 1' }).click();
+    const card = page.locator('.lk-recommend-card');
+    await expect(card.getByText('AI가 조사함')).toBeVisible();
+    await expect(page.getByRole('button', { name: /추천 모두 잇기/ })).toHaveCount(0);
+    await card.getByText('AI 조사 근거 보기').click();
+    await expect(card.getByText('연결 검산 통과')).toBeVisible();
+    await page.getByText('AI 조사 과정', { exact: true }).click();
+    await expect(page.getByText('계통도에서 소속을 확인했습니다.')).toBeVisible();
+    await expect(page.getByText('원본 근거를 직접 조회하지 못한 대상이 1곳 남았습니다.')).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('investigation-link.png') });
+    await card.getByRole('button', { name: '잇기', exact: true }).click();
+    await expect(page.getByRole('button', { name: /적용.*새 분석 \(1\)/ })).toBeEnabled();
+    await page.getByRole('button', { name: /적용.*새 분석/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ topologyHints: { links: [link] } });
+  });
 
   test('기존 배관 접속 문구와 드레인 원문을 확인하고 기존 접속점은 이을 끝에서 제외한다', async ({ page }) => {
     const topology: Topology = {

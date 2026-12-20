@@ -525,6 +525,56 @@ def test_layer_candidates_stored_as_jsonb_and_role_left_null(db, raw, dxf, monke
                                                                               "effort": "medium"}}
 
 
+@pytest.mark.parametrize("status", ["NO_RESPONSE", "BUDGET", "STOPPED"])
+def test_investigation_failure_still_finishes_analysis(db, raw, tmp_path, monkeypatch, status):
+    from worker.gateway.routing import Routing
+    from worker.tests.test_cad_graph import ROLES, blank, line, unit
+    from worker.tests.test_investigation_gateway import Model, call
+
+    doc = blank()
+    space = doc.modelspace()
+    unit(space, (0, 0), "OUTDOOR")
+    unit(space, (3000, 0))
+    line(space, (1600, 0), (3000, 0))
+    path = tmp_path / "open.dxf"
+    doc.saveas(path)
+    routing = Routing()
+    if status == "NO_RESPONSE":
+        actions = [None]
+    elif status == "BUDGET":
+        routing.config["budgetPerAnalysis"]["calls"] = 1
+        actions = [call("nearby_text", targets=["P1"])]
+    else:
+        actions = [call("unknown"), call("try_link", pairs=[{"a": 1, "b": "P2"}]),
+                   call("propose_link", proposals=[{"trial": "T999", "evidence": ["E999"]}]),
+                   call("stop", target="all", reason="NO_EVIDENCE", finish=True)]
+    model = Model(actions)
+    model.name = routing.model(routing.primary("INVESTIGATION"))
+    monkeypatch.setattr(routing, "provider", lambda *_: model)
+    monkeypatch.setattr(jobs, "ai_plan", lambda *_: None)
+    monkeypatch.setattr(jobs, "investigation_routing", lambda enabled: routing if enabled else None)
+    real_build = jobs.cad_graph.build
+
+    def graph_with_confirmed_floor(*args, **kwargs):
+        graph = real_build(*args, **kwargs)
+        graph["planFrames"] = ((-1000, -1000, 4000, 1000),)
+        for system in graph["systems"]:
+            for item in (*system["graph"]["terminals"], *system["graph"]["candidates"]):
+                item.update(floor="1층", level=1)
+        return graph
+
+    monkeypatch.setattr(jobs.cad_graph, "build", graph_with_confirmed_floor)
+    analysis, _ = queued(raw, input_json={"layerRoles": ROLES, "pipingMode": "NEW_ROUTE"}, ai_enabled=True)
+    jobs.run_once(db, Storage(path))
+    outcome = row(raw, analysis)
+    assert outcome["state"] == "REVIEW" and outcome["error_code"] is None
+    report = outcome["suggested_inputs_json"]["investigation"]
+    assert report["status"] == status and report["linkProposals"] == []
+    assert model.requests
+    graphs = list(raw.execute("SELECT graph_json FROM system_graph WHERE analysis_id = %s", (analysis,)))
+    assert graphs and all(not g["graph_json"].get("root") for g in graphs)
+
+
 def test_background_flag_is_saved_only_after_upload(db, raw, tmp_path):
     """A04A: 파일을 올린 분석만 topology_meta_json.background에 올린 파일의 키가 들어간다. 올리기에 실패해도 분석은 REVIEW로 끝난다"""
     doc = ezdxf.new()

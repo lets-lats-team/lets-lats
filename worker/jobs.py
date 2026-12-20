@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ezdxf
 
-from . import analysis_docs, cad_background, cad_graph, cad_height_inputs, doc_equipment, layer_evidence, model_match, role_check
+from . import analysis_docs, cad_background, cad_graph, cad_height_inputs, cad_investigation, doc_equipment, layer_evidence, model_match, role_check
 from .cad import layer_summary, read_dxf, to_dxf
 from .cad_floor import floor_count_candidate
 from .errors import JobError
@@ -33,7 +33,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 heightProfile1 notes1 s3s4-19 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 heightProfile1 notes1 s3s4-21 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -108,6 +108,17 @@ def ai_plan(ai_enabled: bool, role: str, module=None):
         log.warning("AI를 켠 프로젝트지만 %s 모듈이나 주 모델 키가 없어 AI 후보 없이 진행", role)
         return None
     return module, routing
+
+
+def investigation_routing(ai_enabled):
+    if not ai_enabled:
+        return None
+    try:
+        routing = Routing()
+        return routing if routing.config.get("investigationEnabled") and routing.ready("INVESTIGATION") else None
+    except Exception:
+        log.exception("조사 설정을 읽지 못해 기존 분석을 진행함")
+        return None
 
 
 def storable(text: str) -> str:
@@ -564,6 +575,7 @@ def handle_analysis(db, storage, job: dict) -> None:
         ai_role = "L1" if roles is None else "L4"
         plan = ai_plan(job["ai_enabled"], ai_role)
         note_plan = ai_plan(job["ai_enabled"], "L1_NOTE") if roles is not None else None
+        investigation = investigation_routing(job["ai_enabled"])
         selected, documents = analysis_docs.select_documents(db, job, roles is None)
         doc_plans = {role: prepared for role in sorted({analysis_docs.ROLE_BY_DOCUMENT[row["role"]] for row in selected
                                                        if not analysis_docs.pdf_boq(row)})
@@ -571,6 +583,10 @@ def handle_analysis(db, storage, job: dict) -> None:
         if "L2" in doc_plans and (e1 := ai_plan(True, "E1", sheet_kind.MODULE)) is not None:
             doc_plans["E1"] = e1      # E1 모듈은 L2 패키지 안이라 registry가 찾지 않는다
         ai_config = {"aiEnabled": job["ai_enabled"]}
+        if investigation:
+            ai_config["investigation"] = {"model": investigation.model(investigation.primary("INVESTIGATION")),
+                                          "version": cad_investigation.VERSION,
+                                          "effort": investigation.config["roles"]["INVESTIGATION"].get("effort")}
         plans = ({ai_role: plan} if plan else {}) | doc_plans | ({"L1_NOTE": note_plan} if note_plan else {})
         for role, (module, routing) in plans.items():
             ai_config[role] = {"model": routing.model(routing.primary(role)), "promptVersion": module.prompt_version,
@@ -597,10 +613,11 @@ def handle_analysis(db, storage, job: dict) -> None:
         graph = SKELETON_GRAPH
         if roles is not None:
             started = time.perf_counter()
-            bounds_cache = {} if check_roles else None
+            bounds_cache = {} if check_roles or investigation else None
             graph = cad_graph.build(doc, roles, inp, collect_units=bool(selected), bounds_cache=bounds_cache,
                                     collect_pipe_notes=True)
-            log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], (time.perf_counter() - started) * 1000)
+            graph_seconds = time.perf_counter() - started
+            log.info("analysis %s 계통 %s %.1f ms", job["id"], graph["stats"], graph_seconds * 1000)
 
         def checkpoint():
             if not db.extend_lease(job["id"], job["attempt"]):
@@ -611,13 +628,15 @@ def handle_analysis(db, storage, job: dict) -> None:
             if roles is not None:
                 if change := role_check.suggest(doc, layers, inp, graph, checkpoint, bounds_cache=bounds_cache):
                     suggested = {**(suggested or {}), "layerChange": change}
-                del bounds_cache
+                if not investigation:
+                    bounds_cache = None
                 layers = document_layers
             docs = analysis_docs.download_documents(storage, selected, doc_plans, documents, Path(tmp), checkpoint, job["id"])
             budget = None
-            if plan or note_plan or (docs and doc_plans):
+            if plan or note_plan or (docs and doc_plans) or investigation:
                 checkpoint()  # CAD와 다운로드 뒤부터 해당 분석의 모델 예산과 lease를 계산한다.
-                budget = (plan or note_plan or next(iter(doc_plans.values())))[1].budget()
+                budget_routing = (plan or note_plan or next(iter(doc_plans.values()), (None, investigation)))[1]
+                budget = budget_routing.budget()
             if roles is None and plan:
                 evidence_layers = layers.copy()
                 candidates = suggest_layer_roles(job, layers, *plan, budget=budget)
@@ -643,6 +662,22 @@ def handle_analysis(db, storage, job: dict) -> None:
                 suggest_pipe_notes(job, notes, note_plan, budget, checkpoint)
                 for note in notes:
                     note.pop("nearby", None)
+            if investigation and budget and not budget.over():
+                try:
+                    if roles is None and candidates:
+                        agent = cad_investigation.LayerInvestigation(doc, evidence_layers, inp, candidates, budget, checkpoint)
+                    elif roles is not None:
+                        agent = cad_investigation.LinkInvestigation(doc, inp, graph, budget, checkpoint, bounds_cache=bounds_cache,
+                                                                    build_seconds=graph_seconds)
+                    else:
+                        agent = None
+                    if agent and agent.targets:
+                        report = agent.run(investigation.provider("INVESTIGATION"))
+                        suggested = {**(suggested or {}), "investigation": report}
+                except analysis_docs.AnalysisLeaseLost:
+                    raise
+                except Exception:
+                    log.exception("analysis %s 미확정 정보 조사 실패, 기존 분석을 저장함", job["id"])
         except analysis_docs.AnalysisLeaseLost:
             log.warning("analysis %s 실행 %d은 오래된 실행이라 문서 또는 AI 단계에서 멈춤", job["id"], job["attempt"])
             return

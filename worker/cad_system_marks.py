@@ -1,6 +1,6 @@
 """평면도와 배관 계통도의 이름표가 가리키는 장비 소속을 읽는다."""
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from itertools import combinations
 import math
@@ -26,6 +26,7 @@ class Mark:
     group: str = ""
     existing: bool = False
     ports: tuple = ()
+    direct_name_capacity: bool = field(default=False, compare=False)
 
 
 def _kind(text, model_kinds=None):
@@ -89,7 +90,7 @@ def _stacked_cells(local, model_kinds):
             continue
         result.append(Mark(identifier[2], kind, _capacity(capacity[2]), 1,
                            (anchor.x, anchor.y), h, (anchor.handle, identifier[1].handle, capacity[1].handle),
-                           group=anchor.group))
+                           group=anchor.group, direct_name_capacity=True))
     usage = Counter(handle for mark in result for handle in mark.handles)
     return [mark for mark in result if all(usage[handle] == 1 for handle in mark.handles)]
 
@@ -128,7 +129,8 @@ def _attrs_mark(attrs, node, handles):
         # 두 속성을 함께 쓰는 도면에서 그룹명만으로는 조합 실외기를 구별할 수 없다.
         return Mark(f"{group}/{number}", node.kind, None, 1, node.at, 0, handles)
     if attrs.get("NO") and attrs.get("CAP") and _number(attrs["NO"]):
-        return Mark(attrs["NO"], node.kind, _capacity(attrs["CAP"]), 1, node.at, 0, handles, attrs.get("INAME"))
+        return Mark(attrs["NO"], node.kind, _capacity(attrs["CAP"]), 1, node.at, 0, handles, attrs.get("INAME"),
+                    direct_name_capacity=True)
     return None
 
 
@@ -323,7 +325,7 @@ def _attribute_marks(reader, model_kinds):
                     handles = tuple(cells[key].dxf.handle for key in ("NO", "CAP", "MNAME"))
                     attributes.append(Mark(name, kind, _capacity(cap), 1, (at.x, at.y), height, handles,
                                            cells["INAME"].dxf.text if "INAME" in cells else None,
-                                           group or insert.dxf.handle))
+                                           group or insert.dxf.handle, direct_name_capacity=True))
             if reader._block_any(insert.dxf.name, has_attributes,
                                  lambda entity: entity.dxftype() == "INSERT" and bool(entity.attribs)) and (block := insert.block()):
                 visit(block, insert.matrix44() @ matrix, group or insert.dxf.handle, layer, depth+1)
@@ -383,7 +385,7 @@ def _diagram_marks(reader, labels, model_kinds, powers, borders, attribute_marks
         outside = [m for m in marks if m.kind == "OUTDOOR" and not m.existing]
         if len(outside) == 1 and outside[0].capacity is not None and any(m.kind == "INDOOR" for m in marks):
             name = f"{outside[0].capacity:g}HP"
-            return {name: [replace(m, name=name) for m in marks if m.kind == "INDOOR" or m == outside[0]]}
+            return {name: [replace(m, name=name, direct_name_capacity=False) for m in marks if m.kind == "INDOOR" or m == outside[0]]}
     return {name: values for name, values in by_name.items()
             if name and sum(mark.kind == "OUTDOOR" for mark in values) == 1 and any(mark.kind == "INDOOR" for mark in values)}
 
@@ -395,7 +397,7 @@ def _plan_names(marks, diagram):
     if not re.fullmatch(r"\d+(?:\.\d+)?HP", name) or any(m.name not in ("", name) for m in marks):
         return marks
     capacity = next(m.capacity for m in values if m.kind == "OUTDOOR")
-    return [replace(m, name=name) if not m.name and (m.kind == "INDOOR" or m.capacity == capacity and not m.existing)
+    return [replace(m, name=name, direct_name_capacity=False) if not m.name and (m.kind == "INDOOR" or m.capacity == capacity and not m.existing)
             else m for m in marks]
 
 
@@ -440,7 +442,7 @@ def _fill_diagram_numbers(g, labels, diagram, plan_tags, borders, powers, model_
     reasons = {}
     for mark in blank:
         name = assignments[mark.capacity]
-        diagram[name].append(replace(mark,name=name))
+        diagram[name].append(replace(mark,name=name,direct_name_capacity=False))
         reasons[name] = (f"계통도의 {mark.capacity:g}HP 실내기에 번호가 없습니다. 실제 평면도 장비와 "
                          f"용량별 수량을 대조해 {name}번 소속을 확인했습니다.")
     return reasons
@@ -461,7 +463,7 @@ def _fill_plan_numbers(g,diagram,plan_tags):
         if (count != sum(m.quantity for m in indoors) or not signature or
                 [other for other,values in diagram.items() if _signature([m for m in values if m.kind == "INDOOR"]) == signature] != [name]):
             continue
-        plan_tags[box] = [replace(m,name=name) if m.kind == "INDOOR" and not m.name else m for m in tags]
+        plan_tags[box] = [replace(m,name=name,direct_name_capacity=False) if m.kind == "INDOOR" and not m.name else m for m in tags]
         reasons[name] = f"번호가 빠진 평면 이름표는 실제 장비 수와 계통도의 용량 구성이 일치해 {name}번 소속으로 확인했습니다."
     return reasons
 
@@ -826,7 +828,7 @@ def _explicit_inventory(g,frames,diagram,attrs):
                 g.r.detected_marks.pop(v[1],None)
                 original = None
             tag = original if original and original.name == name else replace(declared,kind=g.kind[v],
-                    capacity=declared.capacity if v==root else None,room=None,quantity=1)
+                    capacity=declared.capacity if v==root else None,room=None,quantity=1,direct_name_capacity=False)
             attrs[v[1]] = tag
             g.system_names[v] = name
             g.unit_memberships[v] = {"handle":g.r.nodes[v[1]].handle,"kind":g.kind[v],"name":name,
@@ -844,6 +846,16 @@ def _signature(marks):
             return None
         counts[mark.capacity] += mark.quantity
     return tuple(sorted(counts.items()))
+
+
+def _source_inventory(marks):
+    counts, unknown = Counter(), 0
+    for mark in marks:
+        if mark.capacity is None or not math.isfinite(mark.capacity) or mark.capacity <= 0:
+            unknown += mark.quantity
+        else:
+            counts[mark.capacity] += mark.quantity
+    return tuple(sorted(counts.items())), unknown
 
 
 def _diagram_networks(g, labels, model_kinds, powers, borders, attribute_marks):
@@ -1136,6 +1148,10 @@ def _riser_row(g, a, b, delta, reason, handles):
     return {"from": points[0], "to": points[1], "floors": delta, "candidate": key}
 
 
+def automatic_link_key(points):
+    return "AUTO-" + sha256(repr(points).encode()).hexdigest()[:16]
+
+
 def _manual_end(g, vertex, aliases=True):
     points = (g.at[vertex], *g.end_aliases.get(vertex, ())) if aliases else (g.at[vertex],)
     vertices = g.component(vertex)[0] if g.manual_link_targets else set()
@@ -1342,18 +1358,21 @@ def _ehp_assemblies(g, frames, plan_tags, diagram, attrs):
             g.edges[edge] = (root if a == joint else a,root if b == joint else b,what)
 
 
-def _named_ports(g, frames):
+def _named_ports(g, frames, ambiguous=None):
     ports = defaultdict(list)
     for insert in g.r.doc.modelspace().query("INSERT"):
         if insert.mcount != 1 or g.r.role_of(insert) == "DEMOLITION":
             continue
         numbers = [(a.dxf.text.strip().upper()[1:], a.dxf.handle) for a in insert.attribs
                    if not a.is_invisible and re.fullmatch(r"P\d+", a.dxf.text.strip().upper())]
-        if len(numbers) != 1:
+        if not numbers or (len(numbers) != 1 and ambiguous is None):
             continue
         p = insert.ocs().to_wcs(insert.dxf.insert)
         if contains(frames, p.x, p.y):
-            ports[numbers[0][0]].append(((p.x,p.y), insert.dxf.handle, numbers[0][1]))
+            if len(numbers) == 1:
+                ports[numbers[0][0]].append(((p.x,p.y), insert.dxf.handle, numbers[0][1]))
+            elif ambiguous is not None:
+                ambiguous.append((p.x, p.y))
     return ports
 
 
@@ -1362,6 +1381,26 @@ def _component_port(g, verts, ports):
     matches = [(number, handles) for v in terminals for number, items in ports.items()
                for p,*handles in items if math.dist(g.at[v], p) <= g.port_tol]
     return matches[0] if len(matches) == 1 else None
+
+
+def _source_port(g, endpoint, ports, ambiguous):
+    matches = [(number, handles) for number, items in ports.items() for p, *handles in items
+               if math.dist(g.at[endpoint], p) <= g.port_tol]
+    conflict = len(matches) > 1 or any(math.dist(g.at[endpoint], p) <= g.port_tol for p in ambiguous)
+    return (matches[0] if len(matches) == 1 and not conflict else None), conflict
+
+
+def _source_blocked(g, edges):
+    recorded = g.r.pipe_ends.keys() | g.r.pipe_owners.keys()
+    if (g.directed_risers | g.auto_risers).intersection(edges):
+        return True
+    for edge in edges:
+        kind, index = g.edges[edge][2]
+        if kind == "pipe":
+            pipe = g.r.pipes[index]
+            if recorded.intersection((pipe.handle, *pipe.duplicates)):
+                return True
+    return False
 
 
 def _read_zones(g,labels,frames):
@@ -1457,7 +1496,7 @@ def _assign_zone_inventory(g,labels,frames,diagram,attrs,plan_tags):
             capacity,room,evidence = uniform[v]
             attrs[v[1]] = Mark(name,"INDOOR",capacity,1,g.at[v],0,tuple(dict.fromkeys((*handles,*evidence))),room)
         elif original and original.name == name and math.dist(original.at,g.at[v]) <= 2*original.height:
-            attrs[v[1]] = replace(original,handles=tuple(dict.fromkeys((*original.handles,*handles))))
+            attrs[v[1]] = replace(original,handles=tuple(dict.fromkeys((*original.handles,*handles))),direct_name_capacity=False)
         else:
             attrs[v[1]] = Mark(name,"INDOOR",None,1,g.at[v],0,handles)
         g.system_names[v] = name
@@ -1467,16 +1506,33 @@ def _assign_zone_inventory(g,labels,frames,diagram,attrs,plan_tags):
     return set(expected)
 
 
+def _record_connection_fact(g, frames, name, endpoint, units, handles, floor, level, source_type, **inventory):
+    handles = sorted(set(handles))
+    if not handles:
+        return
+    row = {"name": name, "scope": sha256(repr(sorted(frames)).encode()).hexdigest(),
+           "point": [x / g.port_tol for x in g.at[endpoint]], "floor": floor, "level": level,
+           "kind": "OUTDOOR" if any(g.kind[v] == "OUTDOOR" for v in units) else "INDOOR",
+           "members": sorted(g.r.nodes[v[1]].handle for v in units), "handles": handles,
+           "sourceType": source_type, **inventory}
+    if row not in g.source_connection_facts[endpoint]:
+        g.source_connection_facts[endpoint].append(row)
+
+
 def _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allow_auto):
     """계통도가 없는 별도 묶음에서 구역 용량과 실제 입상 기호를 대조한다."""
-    ports = _named_ports(g, frames)
+    ambiguous_ports = []
+    ports = _named_ports(g, frames, ambiguous_ports)
     if not ports:
         return
     zones = _read_zones(g,labels,frames)
     if not zones:
         return
+    levels = _floor_levels(g, frames)
     ends = defaultdict(list)
     for verts, edges in _components(g):
+        if getattr(g.r, "deadline_check", None):
+            g.r.deadline_check()
         if not edges or len(edges) != len(verts)-1:
             continue
         units = [v for v in verts if v[0] == "n" and g.kind[v] in ("INDOOR", "OUTDOOR", "UNIT", "PENDING_UNIT")]
@@ -1494,6 +1550,31 @@ def _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allo
         number, handles = matches[0]
         box = boxes[0]
         ends[number].append((verts, edges, units, end, box, handles))
+        floor = frames[box]
+        if floor not in levels or end in g.note_terminal_kinds:
+            continue
+        _, port_conflict = _source_port(g, end, ports, ambiguous_ports)
+        blocked = _source_blocked(g, edges)
+        if len(units) == 1 and g.kind[units[0]] == "OUTDOOR":
+            marks = [m for m in plan_tags[box] if m.kind == "OUTDOOR" and m.name == number and m.capacity and not m.existing]
+            if len(marks) == 1 and (units[0][1] not in attrs or attrs[units[0][1]].name == number):
+                _record_connection_fact(g, frames, number, end, units, (*handles, *marks[0].handles), floor, levels[floor],
+                                        "ZONE_PORT", capacity=marks[0].capacity, port=number, portConflict=port_conflict,
+                                        recordedConnection=blocked)
+        elif all(g.kind[v] == "INDOOR" for v in units):
+            areas = [(path, name, hp, hs) for path, name, hp, hs in zones
+                     if all(geo.outline_distance(g.at[v], [path], True) <= g.tie for v in units)]
+            if len(areas) == 1:
+                path, name, hp, hs = areas[0]
+                marks = [m for m in plan_tags[box] if m.kind == "INDOOR" and m.name in (name, number)
+                         and not m.existing and geo.outline_distance(m.at, [path], True) <= g.tie]
+                physical = {("n", i) for i, node in enumerate(g.r.nodes) if g.kind.get(("n", i), node.kind) == "INDOOR"
+                            and (node.physical or node.bounds) and geo.outline_distance(node.at, [path], True) <= g.tie}
+                if marks and physical == set(units):
+                    _record_connection_fact(g, frames, number, end, units, (*handles, *hs, *(h for m in marks for h in m.handles)),
+                                            floor, levels[floor], "ZONE_PORT", hp=hp, port=number, portConflict=port_conflict,
+                                            recordedConnection=blocked,
+                                            planQuantity=sum(m.quantity for m in marks))
     pairs = []
     for number, items in ends.items():
         roots = [item for item in items if len(item[2]) == 1 and g.kind[item[2][0]] == "OUTDOOR"]
@@ -1531,7 +1612,6 @@ def _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allo
     ratios = {round(mark.capacity/hp, 8) for _,_,_,mark,_,hp,_,_ in pairs}
     if len(pairs) < 2 or len(ratios) != 1:
         return
-    levels = _floor_levels(g,frames)
     excluded = set(hints.get("excludedAutoLinks") or ())
     for number, upper, lower, mark, zone, hp, zone_handles, marks in pairs:
         root = upper[2][0]
@@ -1571,7 +1651,7 @@ def _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allo
             hold("담당자가 지정한 배관 끝을 확인해야 합니다.")
             continue
         points = [list(x/g.port_tol for x in g.at[v]) for v in (a,b)]
-        key = "AUTO-" + sha256(repr(points).encode()).hexdigest()[:16]
+        key = automatic_link_key(points)
         delta = levels[floor]-levels[roof]
         if key in excluded:
             g.excluded_name_links[root] = {"id":key,"from":points[0],"to":points[1],"floors":delta,
@@ -1794,10 +1874,18 @@ def connect(g, labels, marks, hints, rows=(), allow_auto=True, before_links=None
 def _prepare_plans(g, labels, attrs, model_kinds, powers, frames, borders, attribute_marks):
     from . import cad_graph as cg
 
+    scope = sha256(repr(sorted(frames)).encode()).hexdigest()
     diagram = _diagram_marks(g.r, labels, model_kinds, powers, borders, attribute_marks)
-    plan_tags = {box: _plan_names(_sheet_marks(g.r, labels, box, model_kinds, powers, attribute_marks), diagram)
-                 for box in frames}
+    if getattr(g.r, "deadline_check", None):
+        g.r.deadline_check()
+    plan_tags = {}
+    for box in frames:
+        if getattr(g.r, "deadline_check", None):
+            g.r.deadline_check()
+        plan_tags[box] = _plan_names(_sheet_marks(g.r, labels, box, model_kinds, powers, attribute_marks), diagram)
     for box, tags in plan_tags.items():
+        if getattr(g.r, "deadline_check", None):
+            g.r.deadline_check()
         _exclude_existing(g, labels, tags, box, attrs)
         _bind_plan_marks(g, tags, box, attrs)
     _ehp_assemblies(g, frames, plan_tags, diagram, attrs)
@@ -1862,10 +1950,16 @@ def _prepare_plans(g, labels, attrs, model_kinds, powers, frames, borders, attri
                 g.unit_memberships[v] = {"handle": node.handle, "kind": "OUTDOOR", "name": mark.name,
                                          "floor": floor, "capacityValue": mark.capacity, "room": mark.room,
                                          "handles": list(mark.handles)}
+                direct = attrs.get(v[1])
+                if (direct and direct.direct_name_capacity and mark.direct_name_capacity and direct.name == mark.name
+                        and direct.capacity == mark.capacity and set(direct.handles).intersection(mark.handles)
+                        and contains([box], *direct.at)):
+                    g.unit_memberships[v]["sourceScope"] = scope
                 group_members = diagram[mark.name]
                 g.diagram_members[v] = [{"name": m.name, "kind": m.kind, "quantity": m.quantity,
                                          "capacityValue": m.capacity, "room": m.room,
-                                         "x": m.at[0], "y": m.at[1], "handles": list(m.handles)}
+                                         "x": m.at[0], "y": m.at[1], "handles": list(m.handles),
+                                         **({"sourceScope": scope} if m.direct_name_capacity and not m.existing else {})}
                                         for m in group_members]
                 outside.setdefault(mark.name, []).append((v, mark, floor))
     return diagram, plan_tags, number_reasons, zone_inventory, explicit_names, outside
@@ -1878,9 +1972,11 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
     if prepared is None:
         prepared = _prepare_plans(g, labels, attrs, model_kinds, powers, frames, borders, attribute_marks)
     diagram, plan_tags, number_reasons, zone_inventory, explicit_names, outside = prepared
+    scope = sha256(repr(sorted(frames)).encode()).hexdigest()
     owner = lambda v: cg._owner(g.r.nodes[v[1]])
     components = list(_components(g))
-    ports = _named_ports(g, frames)
+    ambiguous_ports = []
+    ports = _named_ports(g, frames, ambiguous_ports)
     for verts, _ in components:
         owners = {owner(v) for v in verts if v[0] == "n"} - {None}
         if len(owners) > 1:
@@ -1905,6 +2001,8 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
 
     inside = defaultdict(list)
     for box, floor in frames.items():
+        if getattr(g.r, "deadline_check", None):
+            g.r.deadline_check()
         tags = plan_tags[box]
         for verts, name, members in _floor_members(g, components, [m for m in tags if m.kind == "INDOOR"],
                                                   box, diagram, attrs, networks, ports, ratios):
@@ -1931,12 +2029,61 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
                                          "room": mark.room if mark else None,
                                          "handles": list(mark.handles) if mark else list(dict.fromkeys(
                                              h for m in members for h in m.handles))}
+                if (mark and mark.direct_name_capacity and mark.name == name and mark.kind == "INDOOR"
+                        and mark.quantity == 1 and contains([box], *mark.at)):
+                    g.unit_memberships[v]["sourceScope"] = scope
     levels = _floor_levels(g,frames)
+    for name, roots in outside.items():
+        if getattr(g.r, "deadline_check", None):
+            g.r.deadline_check()
+        declared = [m for m in diagram[name] if m.kind == "INDOOR"]
+        signature, unknown = _source_inventory(declared)
+        for root, mark, floor in roots:
+            vertices, edges = g.component(root)
+            if floor not in levels or mark.existing or owner(root) is not None or any(
+                    g.kind[v] in ("INDOOR", "UNIT", "PENDING_UNIT") for v in vertices) or len(edges) != len(vertices) - 1:
+                continue
+            end, _ = _single_end(g, vertices) if edges else (root, None)
+            if end is None or end in g.note_terminal_kinds:
+                continue
+            port, port_conflict = _source_port(g, end, ports, ambiguous_ports)
+            _record_connection_fact(g, frames, name, end, [root], (*mark.handles, *(port[1] if port else ()), *(h for m in diagram[name] for h in m.handles)),
+                                    floor, levels[floor], "DIAGRAM_INVENTORY", capacity=mark.capacity,
+                                    diagramQuantity=sum(m.quantity for m in declared), diagramSignature=signature, diagramUnknownQuantity=unknown,
+                                    diagramCapacities=sorted({m.capacity for m in diagram[name] if m.kind == "OUTDOOR" and m.capacity}),
+                                    port=port[0] if port else None, requirePort=name in zone_inventory, directEnd=bool(edges),
+                                    portConflict=port_conflict, recordedConnection=_source_blocked(g, edges))
+    for name, parts in inside.items():
+        for vertices, marks, floor in parts:
+            units = [v for v in vertices if g.kind[v] == "INDOOR"]
+            _, edges = g.component(next(iter(vertices)))
+            if (not units or floor not in levels or any(m.existing for m in marks) or len(edges) != len(vertices) - 1
+                    or any(g.kind[v] in ("OUTDOOR", "UNIT", "PENDING_UNIT") for v in vertices)
+                    or any(owner(v) is not None for v in units)):
+                continue
+            end, _ = _single_end(g, vertices)
+            if end is None or end in g.note_terminal_kinds:
+                continue
+            port, port_conflict = _source_port(g, end, ports, ambiguous_ports)
+            floor_marks = [m for box, tags in plan_tags.items() if frames[box] == floor for m in tags
+                           if m.kind == "INDOOR" and m.name == name and not m.existing]
+            if (sum(m.quantity for m in floor_marks) == len(units)
+                    and sum(other_floor == floor for _, _, other_floor in parts) == 1
+                    and _signature(marks) and _signature(floor_marks)
+                    and not Counter(dict(_signature(marks))) - Counter(dict(_signature(floor_marks)))):
+                marks = floor_marks
+            signature, unknown = _source_inventory(marks)
+            _record_connection_fact(g, frames, name, end, units, (*(port[1] if port else ()), *(h for m in marks for h in m.handles)),
+                                    floor, levels[floor], "DIAGRAM_INVENTORY", planQuantity=sum(m.quantity for m in marks),
+                                    planSignature=signature, planUnknownQuantity=unknown, port=port[0] if port else None,
+                                    requirePort=name in zone_inventory, portConflict=port_conflict, recordedConnection=_source_blocked(g, edges))
     inventory_corrections = _inventory_corrections(g, diagram, plan_tags, inside, getattr(g.r,"schedule_rows",()))
     auxiliary = [m for box,kind in g.r.sheet_kinds.items() if kind == "auxiliaryPlan" and box in borders
                  for m in _sheet_marks(g.r, labels, box, model_kinds, powers, attribute_marks) if m.kind == "OUTDOOR"]
     excluded = set(hints.get("excludedAutoLinks") or ())
     for name, roots in outside.items():
+        if getattr(g.r, "deadline_check", None):
+            g.r.deadline_check()
         parts = inside.get(name, [])
         root_owners = {owner(v) for v, _, _ in roots} - {None}
         valid_parts = []
@@ -2110,7 +2257,7 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
             continue
         delta = levels[floor]-levels[roof]
         points = [list(x/g.port_tol for x in g.at[v]) for v in (a, b)]
-        key = "AUTO-" + sha256(repr(points).encode()).hexdigest()[:16]
+        key = automatic_link_key(points)
         evidence = list(dict.fromkeys((*mark.handles,*port_handles,*(h for m in members for h in m.handles),
                                        *(h for m in diagram[name] for h in m.handles))))
         candidate_reason = f"배관 계통도와 이름표 {name}의 소속이 같습니다."
