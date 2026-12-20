@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
-import type { Point, TopologyFragment, TopologyHints, TopologyLink, TopologySuggestion } from '../../api/contracts';
+import type { Point, TopologyFragment, TopologyHints, TopologyLink, TopologyPipeNote, TopologySuggestion } from '../../api/contracts';
 import { Empty, ErrorBox, Info, Modal, Skeleton } from '../../components/ui';
 import { BusyLabel, LoadingPanel, STAGE_LABEL } from '../../components/Loading';
 import { Icon } from '../../components/Sprite';
@@ -10,7 +10,7 @@ import { qk, useTopology } from '../../hooks/queries';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { go } from '../../lib/router';
 import { reanalysisBody } from '../../lib/reanalysis';
-import { canAddLinks, fragmentName, groupSelected, holdAction, holdLabel, linkScope, linkSummary, plainLink, pointOwner, ptKey, sameLink } from '../../lib/topology';
+import { canAddLinks, fragmentName, groupSelected, holdAction, holdLabel, linkScope, linkSummary, pipeNoteLabel, plainLink, pointOwner, ptKey, sameLink } from '../../lib/topology';
 import { useUi } from '../../store/uiStore';
 import { TopologyViewer, type PickRef } from './TopologyViewer';
 import { confirmedCount } from '../../lib/names';
@@ -21,7 +21,7 @@ const EMPTY: TopologyHints = { links: [], units: [], excludedAutoLinks: [] };
 /**
  * 배관 잇기: 자동으로 못 이은 배관 묶음의 열린 끝을 담당자가 실외기나 다른 열린 끝과 잇는다.
  * 지정은 모아 두었다가 [적용]으로 한 번에 보낸다(A03 topologyHints, 지금까지 지정한 것 전부).
- * 역할이 이미 확정된 분석이라 AI는 다시 부르지 않는다.
+ * 확정된 레이어 역할을 사용하고 필요한 문구 판독만 다시 한다.
  */
 export function PipeLinkPage() {
   const { projectId, project, analysis } = useCurrent();
@@ -35,7 +35,7 @@ export function PipeLinkPage() {
   const [pick, setPick] = useState<PickRef | null>(null);
   /** 종류를 모르는 장비를 여러 대 골라 한 번에 정한다. 장비를 누를 때마다 넣고 빼며, 끝을 고르면 비운다 */
   const [unitPicks, setUnitPicks] = useState<PickRef[]>([]);
-  const [focus, setFocus] = useState<{ f: number; points?: Point[] } | null>(null);
+  const [focus, setFocus] = useState<{ f: number; points?: Point[]; noteId?: string } | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [history, setHistory] = useState<TopologyHints[]>([]);
   const [scopeKey, setScopeKey] = useState('');
@@ -123,6 +123,8 @@ export function PipeLinkPage() {
 
   const { topology: t, groups, primary, related, unknown, readOnly, options } = scope;
   const frags = t.fragments;
+  const notes = t.pipeNotes ?? [];
+  const focusedNote = notes.find(n => n.id === focus?.noteId);
   const updateHints = (next: TopologyHints) => {
     setHistory((prior) => [...prior, hints]);
     setHints(next);
@@ -140,6 +142,11 @@ export function PipeLinkPage() {
     setFocus(null);
     setPreview(null);
     setZeroOpen(!!value);
+  };
+  const showNote = (note: TopologyPipeNote) => {
+    changeScope('');
+    setFocus({ f: -1, noteId: note.id, points: note.terminal ? [note.point, note.terminal] : [note.point] });
+    setMtab('draw');
   };
   const cancelGroup = (key: string) => updateHints({ ...hints, links: hints.links.filter((l) => l.candidate !== key) });
   const list = frags.map((fr, f) => ({ fr, f })).filter(({ f }) => !scopeKey || primary.has(f) || related.has(f));
@@ -178,6 +185,8 @@ export function PipeLinkPage() {
     if (unit?.kind === 'OUTDOOR') {
       if (pick?.kind !== 'terminal') return false;
       if (used.has(ptKey(unit.x, unit.y))) return false;
+      if (fr.terminals.some(t => t.kind === 'EXISTING_PIPE' || t.kind === 'FUTURE_END') &&
+          !fr.terminals.some(t => t.kind === 'OPEN')) return false;
       if (scopeKey === 'unknown' || unknown.has(pick.f)) return true;
     }
     if (!scopeKey) return true;
@@ -190,6 +199,7 @@ export function PipeLinkPage() {
   };
   const onPick = (p: PickRef) => {
     if (!canPick(p)) return;
+    if (focus?.noteId) setFocus(null);
     const fr = frags[p.f];
     if (!fr) return;
     setPreview(null);
@@ -363,7 +373,7 @@ export function PipeLinkPage() {
       <div className="vh">
         <div>
           <h1>배관 잇기</h1>
-          <p>추천을 선택하거나 배관 끝을 직접 이어 주세요. [적용]하면 AI 호출 없이 계통을 다시 분석합니다.</p>
+          <p>추천을 선택하거나 배관 끝을 직접 이어 주세요. [적용]하면 확정한 레이어 역할로 계통을 다시 분석합니다.</p>
         </div>
         <span className="sp" />
         <button className="btn b-ghost sm" onClick={() => go('review', projectId)}>계통 · 도면으로</button>
@@ -399,6 +409,17 @@ export function PipeLinkPage() {
       {pending > 0 && <Info kind="warn">
         장비 접속이 의심되는 {pending}곳은 도면에 ×로 표시했습니다. 이 위치는 이을 수 없습니다. 레이어 역할에서 장비가 그려진 레이어를 확인해 주세요.
       </Info>}
+      {notes.length > 0 && <details className="lk-note-box card">
+        <summary>도면 글씨 {notes.length}개 (접속 확인 {notes.filter(n => n.status === 'ATTACHED').length}곳, 확인 필요 {notes.filter(n => n.status === 'HELD').length}개)</summary>
+        <div className="lk-notes" aria-label="도면 글씨 원문 목록">
+          {[...notes].sort((a, b) => ['ATTACHED', 'HELD', 'CLASSIFIED', 'IGNORED'].indexOf(a.status) - ['ATTACHED', 'HELD', 'CLASSIFIED', 'IGNORED'].indexOf(b.status)).map(note =>
+            <button className="lk-item" type="button" key={note.id} aria-label={`${note.text} 원문 위치 보기`}
+              onClick={e => { showNote(note); e.currentTarget.closest('details')?.removeAttribute('open'); }}>
+              <NoteText note={note} />
+              <span className="lk-why">원문 위치 보기</span>
+            </button>)}
+        </div>
+      </details>}
       <div className="mtabs lk-tabs">
         {(['list', 'recommend', 'draw', 'hints'] as const).map((m) => (
           <button key={m} className="chip" aria-pressed={mtab === m} onClick={() => setMtab(m)}>{{ list: `배관 ${open.length}`, recommend: `추천 ${recommendations.length}`, draw: '도면', hints: `지정 ${total}` }[m]}</button>
@@ -427,7 +448,10 @@ export function PipeLinkPage() {
 
         <div className="lk-draw" ref={drawing}>
           <div className="lk-step" role="status">
-            {selectedRecommendation?.length ? <>
+            {focusedNote ? <>
+              <span><NoteText note={focusedNote} /></span>
+              <button type="button" className="btn b-ghost sm" onClick={() => setFocus(null)}>닫기</button>
+            </> : selectedRecommendation?.length ? <>
               <span><b>{titleOf(selectedRecommendation[0])}</b><br />{selectedRecommendation[0].reason ?? '배관 접속 위치를 확인해 주세요.'}</span>
               <button className="btn b-sec sm" onClick={() => showLinks(selectedRecommendation)}>연결 위치 보기</button>
               <button className="btn b-pri sm" disabled={!canRecommend(selectedRecommendation)} onClick={() => applyRecommendations([preview!])}>잇기</button>
@@ -538,7 +562,7 @@ export function PipeLinkPage() {
       <Modal open={confirm} onClose={() => !busy && setConfirm(false)} label="배관 잇기 적용">
         <h2>배관 잇기를 적용할까요?</h2>
         <p><b>이은 곳 {hints.links.length}개, 실외기 및 장비 지정 {hints.units.length}개, 자동 연결 해제 {visibleExcluded.length}개</b>를 모두 보내 새 분석을 시작합니다.</p>
-        <p className="mut13">DWG 변환부터 다시 하므로 시간이 걸립니다. 이전 분석은 그대로 남고, 레이어 역할이 확정된 분석이라 AI는 다시 부르지 않습니다.</p>
+        <p className="mut13">DWG 변환부터 다시 하므로 시간이 걸립니다. 이전 분석은 남고 확정한 레이어 역할은 유지됩니다. 필요한 도면 문구는 다시 판독합니다.</p>
         {confirmedCount(a) > 0 && <p className="info warn" role="note">지금까지 확정한 값은 새 분석으로 이어지지 않습니다. 다시 확정해야 합니다.</p>}
         <div className="mact">
           <button className="btn b-ghost sm" onClick={() => setConfirm(false)} disabled={busy}>취소</button>
@@ -552,16 +576,32 @@ export function PipeLinkPage() {
 function FragmentItem({ fr, on, used, onClick }: { fr: TopologyFragment; on: boolean; used: Set<string>; onClick: () => void }) {
   const ends = fr.terminals.filter((x) => x.kind === 'OPEN');
   const linked = ends.filter((x) => used.has(ptKey(x.x, x.y))).length;
+  const existing = fr.terminals.filter(x => x.kind === 'EXISTING_PIPE').length;
+  const future = fr.terminals.filter(x => x.kind === 'FUTURE_END').length;
   const name = fragmentName(fr, false);
   return (
     <li>
       <button type="button" className={`lk-item ${on ? 'on' : ''}`} onClick={onClick} aria-label={`${fr.systemKey} 묶음 보기`}>
         <span className="lk-name"><b>{name}</b>{name !== fr.systemKey && <span className="mut12">{fr.systemKey}</span>}</span>
-        <span className="lk-why">{holdLabel(fr.holdReason)}{ends.length > 0 && <> · 열린 끝 {ends.length}{linked ? ` (이음 ${linked})` : ''}</>}</span>
+        <span className="lk-why">{fr.holdReason === 'DISCONNECTED' && !ends.length && (existing || future) ? '배관 구간 확인 필요' : holdLabel(fr.holdReason)}{ends.length > 0 && <> · 열린 끝 {ends.length}{linked ? ` (이음 ${linked})` : ''}</>}</span>
+        {existing > 0 && <span className="lk-why">기존 배관에 접속 {existing}곳 (길이 확인 필요)</span>}
+        {future > 0 && <span className="lk-why">추후 공사를 위한 배관 끝 {future}곳</span>}
         {fr.connectionReasons?.map((reason) => <span className="lk-why" key={reason}>{reason}</span>)}
       </button>
     </li>
   );
+}
+
+function NoteText({ note }: { note: TopologyPipeNote }) {
+  const medium = ({ REFRIGERANT: '냉매', DRAIN: '드레인', OTHER: '냉매 외', MIXED: '혼합', UNKNOWN: '배관 종류 확인 필요' } as Record<string, string>)[note.medium];
+  const meaning = pipeNoteLabel(note.kind);
+  return <>
+    <b>{note.medium === 'DRAIN' ? `드레인 / ${meaning}` : meaning}{note.globalCondition && ' (공사 조건)'}</b>
+    <span className="lk-note-original">{note.text}</span>
+    <span className="mut12">{[medium, note.floor, note.sheet, `원문 (${note.point.map(n => Number(n.toFixed(3))).join(', ')} mm)`].filter(Boolean).join(' / ')}</span>
+    {note.terminal && <span className="mut12">접속 ({note.terminal.map(n => Number(n.toFixed(3))).join(', ')} mm)</span>}
+    {note.reason && <span className="lk-why">{note.reason}</span>}
+  </>;
 }
 
 function FloorsDialog({ ask, knownFloors, onCancel, onDone }: { ask: { fromLevel?: number | null; toLevel?: number | null; toOutdoor: boolean; label: string } | null; knownFloors: { floor?: string | null; level?: number | null }[]; onCancel: () => void; onDone: (n: number) => void }) {

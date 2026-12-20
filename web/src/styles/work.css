@@ -396,6 +396,11 @@
 .lk-item { width: 100%; display: grid; gap: 2px; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--t1); cursor: pointer; }
 .lk-item:hover { border-color: var(--brand); }
 .lk-item.on { border-color: var(--brand); background: var(--tint); }
+.lk-note-box { margin: 0 0 12px; padding: 10px 12px; }
+.lk-note-box summary { cursor: pointer; font-weight: 600; }
+.lk-notes { display: grid; gap: 6px; max-height: 240px; overflow: auto; margin-top: 8px; }
+.lk-note-original { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
+.lk-step .lk-note-original, .lk-step .lk-why, .lk-step .mut12 { display: block; }
 .lk-zero { display: grid; gap: 8px; }
 .lk-zero > summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--t2); min-height: 44px; padding-top: 12px; }
 .lk-zero > div { display: grid; gap: 6px; margin-top: 8px; }
@@ -455,6 +460,8 @@
 .tv-open.live { cursor: pointer; }
 .tv-open.live:hover circle:not(.tv-hit), .tv-open.live:focus-visible circle:not(.tv-hit) { stroke: var(--t1); stroke-width: 3px; }
 .tv-open.taken circle { fill: var(--t2); opacity: .7; }
+.tv-note-end circle { fill: var(--cad-bg); stroke: var(--cad-sel); stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
+.tv-note-end text { fill: var(--t1); stroke: var(--cad-bg); stroke-width: 3px; vector-effect: non-scaling-stroke; paint-order: stroke; font-weight: 600; }
 .tv-svg g:focus { outline: none; }
 .tv-link { stroke: var(--brand); stroke-width: 2.5px; stroke-dasharray: 8 6; vector-effect: non-scaling-stroke; }
 .tv-hint { fill: none; stroke: var(--brand); stroke-width: 2.5px; vector-effect: non-scaling-stroke; }

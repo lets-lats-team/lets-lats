@@ -92,7 +92,7 @@ def common_edge(g, v):
 
 def assemble(g, root, opened=()):
     """각 접속부에서 따라간 두 배관이 Y자 가지 쪽에 닿으면 공통 쪽으로 계속한다."""
-    if len(g.adj[root])+len(opened) < 2:
+    if len(g.adj[root])+len(opened) < 2 or any(v in g.note_terminal_kinds for v in opened):
         return False
     pending = [(v, e) for v in (root, *opened) for e in g.adj[v]]
     waiting, seen, contacts, feeds = set(), set(), [], []
@@ -213,7 +213,8 @@ def connect(g):
     if not g.r.shafts:
         return
     for source, target, through, hp, levels, number, floor in _numbers(g.r):
-        if (any(g.adj.get(v) for v in through) or any(g.kind.get(v) != "PASS" or len(g.adj[v]) != 1
+        if (source in g.note_terminal_kinds or target in g.note_terminal_kinds or
+                any(g.adj.get(v) for v in through) or any(g.kind.get(v) != "PASS" or len(g.adj[v]) != 1
                                                       for v in (source, target))):
             continue
         verts, edges = g.component(source)

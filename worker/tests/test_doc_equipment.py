@@ -207,7 +207,7 @@ def test_pdf_worker_never_requests_spreadsheet_roles(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(jobs, "ai_plan", lambda enabled, role: calls.append(role))
     assert jobs.run_once(db, storage)
-    assert calls == ["L4"] and db.documents["optionalDocFailed"]
+    assert calls == ["L4", "L1_NOTE"] and db.documents["optionalDocFailed"]
     assert db.documents["items"][0]["targetKey"] == "doc-hold:pdf-boq"
 
 

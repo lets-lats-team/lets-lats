@@ -16,6 +16,7 @@ from . import cad_mark_roles
 from . import cad_connections
 from . import cad_equipment
 from . import cad_floor_view
+from . import cad_pipe_notes
 from . import cad_plan_links
 from . import cad_sheets
 from . import cad_system_marks
@@ -681,6 +682,7 @@ class _Graph:
         self.blocked_riser_candidates = set()
         self.riser_pending_parts = []
         self.manual_link_targets = {}
+        self.note_terminal_kinds = {}
         self.floor_levels = {}
         self.riser_waypoints = {}
         self.display_regions = []
@@ -1103,7 +1105,7 @@ def _hold_reason(g: _Graph, verts: set, edges: set) -> str | None:
     deg = {v: len(g.adj[v]) for v in verts}
     if any(g.kind[v] == "BRANCH" and deg[v] > 3 for v in verts):
         return "NOT_BINARY"
-    if kinds["OPEN"] or kinds["PENDING_UNIT"] or any((g.kind[v] in ("PASS", "JOIN") and deg[v] == 1) or (g.kind[v] == "OUTDOOR" and deg[v] == 0)
+    if kinds["OPEN"] or kinds["PENDING_UNIT"] or any(kinds[k] for k in cad_pipe_notes.END_KINDS) or any((g.kind[v] in ("PASS", "JOIN") and deg[v] == 1) or (g.kind[v] == "OUTDOOR" and deg[v] == 0)
                             for v in verts):
         return "DISCONNECTED"
     want = {"OUTDOOR": 1, "INDOOR": 1, "BRANCH": 3, "PASS": 2, "JOIN": 2}
@@ -1132,7 +1134,7 @@ def _hint_target(g, p, grid):
     for d, v in grid.near(_xy(p)):
         distances[v] = min(d, distances.get(v, math.inf))
     target = geo.nearest([(d, v) for v, d in distances.items()], tie=g.tie)
-    return None if g.kind.get(target) == "PENDING_UNIT" else target
+    return None if g.kind.get(target) == "PENDING_UNIT" or target in g.note_terminal_kinds else target
 
 
 def _raw_xdata_key(entity):
@@ -1210,7 +1212,7 @@ def _unit_hints(g, rows, radius, mm_per_unit=1.0, copies=()):
                 v = exact[0] if len(exact) == 1 else None
             else:
                 v = _hint_target(g, point, targets)
-            if v is None or kind not in ("OUTDOOR", "INDOOR") or (model is not None and not isinstance(model, str)):
+            if v is None or v in g.note_terminal_kinds or kind not in ("OUTDOOR", "INDOOR") or (model is not None and not isinstance(model, str)):
                 raise ValueError
             groups[v].append((kind, model))
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
@@ -1274,7 +1276,7 @@ def _link_hint_index(g, radius):
     ends = _Grid(radius)
     outdoor_points = defaultdict(list)
     for v in g.kind:
-        if (g.kind[v] in ("OPEN", "PASS", "PENDING_UNIT") and (len(g.adj[v]) == 1 or g.auto_risers.intersection(g.adj[v])) or
+        if (g.kind[v] in ("OPEN", "PASS", "PENDING_UNIT", *cad_pipe_notes.END_KINDS) and (len(g.adj[v]) == 1 or g.auto_risers.intersection(g.adj[v])) or
                 g.kind[v] == "OUTDOOR"):
             target = _outdoor_end(g, v) if g.kind[v] == "OUTDOOR" else v
             points = [g.at[v]]
@@ -1400,6 +1402,8 @@ def _outdoor_end(g, root):
         v, e = root, g.adj[root][0]
         while g.edges[e][2][0] == "pipe":
             v = g.other(e, v)
+            if v in g.note_terminal_kinds:
+                return v
             if g.kind[v] not in ("OPEN", "JOIN", "PASS"):
                 break
             if len(g.adj[v]) == 1 or (g.kind[v] == "PASS" and g.auto_risers.intersection(g.adj[v])):
@@ -1579,6 +1583,25 @@ def _pipe_layers(g, edges) -> set:
     return {n.casefold() for name in names for n in (name, geo.display_name(name))}
 
 
+def _terminal_record(g, v, *, competing=False):
+    if len(g.adj[v]) != 1:
+        return None
+    a, _, what = g.edges[g.adj[v][0]]
+    if what[0] != "pipe":
+        return None
+    p = g.r.pipes[what[1]]
+    x, y, _ = p.points[0 if v == a else -1]
+    if g.kind[v] in ("OUTDOOR", "INDOOR", "UNIT", "PENDING_UNIT", *cad_pipe_notes.END_KINDS):
+        kind = g.kind[v]
+    elif g.kind[v] in ("OPEN", "PASS"):
+        kind = "OPEN"
+    elif competing and g.kind[v] == "JOIN":
+        kind = "PENDING_UNIT"
+    else:
+        return None
+    return {"x": x, "y": y, "handle": p.handle, "kind": kind, **_point_floor(g, (x, y))}
+
+
 def _geometry(g, verts, edges):
     pipes = [g.r.pipes[i] for i in sorted(_pipe_indexes(g, edges))]
     candidates = []
@@ -1587,21 +1610,7 @@ def _geometry(g, verts, edges):
             n = g.r.nodes[v[1]]
             candidates.append({"handle": n.handle, "kind": g.kind[v], **({"kindInferred": True} if v in g.inferred else {}),
                                "x": n.at[0], "y": n.at[1], "layer": n.layer, **_point_floor(g, n.at)})
-    ends = []
-    for v in sorted(verts):
-        if len(g.adj[v]) != 1:
-            continue
-        a, _, what = g.edges[g.adj[v][0]]
-        if what[0] == "pipe":
-            p = g.r.pipes[what[1]]
-            x, y, _ = p.points[0 if v == a else -1]
-            if g.kind[v] in ("OUTDOOR", "INDOOR", "UNIT", "PENDING_UNIT"):
-                kind = g.kind[v]
-            elif g.kind[v] in ("OPEN", "PASS"):
-                kind = "OPEN"
-            else:
-                continue
-            ends.append({"x": x, "y": y, "handle": p.handle, "kind": kind, **_point_floor(g, (x, y))})
+    ends = [end for v in sorted(verts) if (end := _terminal_record(g, v)) is not None]
     suggestions = [row for v in sorted(verts) for row in g.suggestions.get(v, ())]
     name_links = [g.name_links[e] for e in sorted(edges) if e in g.name_links]
     excluded_links = [g.excluded_name_links[v] for v in sorted(verts) if v in g.excluded_name_links]
@@ -1622,7 +1631,8 @@ def _geometry(g, verts, edges):
             "terminals": ends, "candidates": candidates}
 
 
-def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None, select_unconfirmed_plans=False) -> dict:
+def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None, select_unconfirmed_plans=False,
+          collect_pipe_notes=False) -> dict:
     """배관 성분마다 연결된 계통이나 담당자가 이어 볼 보류 계통을 돌려준다."""
     insunits = INPUT_UNIT.get(str(inp.get("unit") or "")) or str(doc.header.get("$INSUNITS", 0))
     if not insunits.isascii() or not insunits.isdigit() or len(insunits) > 4:
@@ -1670,7 +1680,9 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             frames = ()
     else:
         try:
-            cad_sheets.classify_sheets(doc, inp.get("topologyHints"), scale * 1000, display_sheets)
+            selection = cad_sheets.classify_sheets(doc, inp.get("topologyHints"), scale * 1000, display_sheets)
+            if selection and collect_pipe_notes:
+                sheet_kinds = selection[2]
         except Exception:
             log.warning("표시할 층 평면을 확인하지 못함", exc_info=True)
     if not frames:
@@ -1691,6 +1703,22 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             schedule[row.model.casefold()].add(row.kind.removesuffix("_UNIT"))
     mm_per_unit = scale * 1000
     g = _Graph(reader, mm_per_unit)
+    notes = None
+    if collect_pipe_notes:
+        try:
+            if not display_sheets and isinstance(frames, dict):
+                display_sheets = {box: (floor, "INSTALLATION") for box, floor in frames.items()}
+            g.display_regions = cad_floor_view.regions(reader, display_sheets, g.floor_levels)
+            ends = {v: end for v in g.kind if (end := _terminal_record(g, v, competing=True)) is not None}
+            edges = {e for v in g.kind for e in g.adj[v]}
+            geometry = _geometry(g, set(g.kind), edges)
+            geometry["terminals"] = list(ends.values())
+            geometry["pipes"] = [{"points": reader.pipes[i].points} for i in _pipe_indexes(g, edges)]
+            notes = cad_pipe_notes.collect(doc, roles, cad_text.note_labels(doc, roles),
+                                           [{"key": None, "graph": geometry}], g.display_regions, sheet_kinds, mm_per_unit)
+            g.note_terminal_kinds = {v: end["kind"] for v, end in ends.items() if end["kind"] in cad_pipe_notes.END_KINDS}
+        except Exception:
+            log.exception("배관 글씨를 확인하지 못해 계통을 저장함")
     isolated_copies = _isolated_unit_copies(g)
     hints = inp.get("topologyHints")
     hints = hints if isinstance(hints, dict) else {}
@@ -1713,6 +1741,9 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     if frames:
         cad_plan_links.connect(g)
     g.outdoor_assemblies(PORT_MM / mm_per_unit)
+    g.note_terminal_kinds = {v: kind for v, kind in g.note_terminal_kinds.items()
+                             if g.kind.get(v) in ("OPEN", "PASS") and len(g.adj[v]) == 1}
+    g.kind.update(g.note_terminal_kinds)
     unmatched_links, manual = 0, set()
 
     def apply_links(confirm_risers=None):
@@ -1917,6 +1948,11 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
             cad_equipment.assign(reader, systems, rows, result)
         except Exception:
             log.warning("장비 기호와 일람표를 대조하지 못해 계통만 저장함", exc_info=True)
+    if notes is not None:
+        protected = [end for v in g.note_terminal_kinds if (end := _terminal_record(g, v)) is not None
+                     and end["kind"] in cad_pipe_notes.END_KINDS]
+        cad_pipe_notes.finalize(notes, result["systems"], protected, mm_per_unit)
+        result["pipeNotes"] = notes
     return result
 
 

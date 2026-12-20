@@ -144,6 +144,33 @@ test.describe('같은 층 연결 후보', () => {
     return posted;
   }
 
+  test('기존 배관 접속 문구와 드레인 원문을 확인하고 기존 접속점은 이을 끝에서 제외한다', async ({ page }) => {
+    const topology: Topology = {
+      bounds: { minX: 0, minY: 0, maxX: 1000, maxY: 1000 }, unmatchedLinkHints: 0, unmatchedUnitHints: 0,
+      fragments: [{ systemKey: 'PIPE-1', holdReason: 'DISCONNECTED', indoorUnitCount: 1,
+        pipes: [{ points: [[100,100],[800,800]] }], units: [{ x: 800, y: 800, kind: 'INDOOR' }],
+        terminals: [{ x: 100, y: 100, kind: 'EXISTING_PIPE' }, { x: 800, y: 800, kind: 'OPEN' }] }],
+      pipeNotes: [{ id: 'note-1', handle: 'A1', text: '기존 냉매배관에서 분기', point: [130, 210], layer: 'NOTE',
+        kind: 'EXISTING_CONNECTION', medium: 'REFRIGERANT', status: 'ATTACHED', terminal: [100, 100], systemKey: 'PIPE-1',
+        globalCondition: false, reason: '기존 배관 구간 길이 확인 필요', source: 'CODE' },
+      { id: 'note-2', handle: 'A2', text: '기존 드레인에 연결', point: [250, 300], layer: 'NOTE',
+        kind: 'EXISTING_CONNECTION', medium: 'DRAIN', status: 'IGNORED', globalCondition: false,
+        reason: '냉매 배관 접속에 반영하지 않는 문구입니다.', source: 'CODE' }],
+    };
+    await show(page, topology);
+    await expect(page.getByRole('img', { name: '기존 배관에 접속', exact: true })).toBeVisible();
+    await expect(page.locator('.tv-open.live')).toHaveCount(1);
+    await page.locator('.lk-note-box summary').click();
+    await expect(page.getByRole('button', { name: '기존 드레인에 연결 원문 위치 보기' })).toContainText('드레인 / 기존 배관에 접속');
+    await expect(page.getByRole('button', { name: '기존 드레인에 연결 원문 위치 보기' })).toContainText('냉매 배관 접속에 반영하지 않는 문구입니다.');
+    await page.getByRole('button', { name: '기존 냉매배관에서 분기 원문 위치 보기' }).click();
+    await expect(page.locator('.lk-step')).toContainText('기존 냉매배관에서 분기');
+    await expect(page.locator('.lk-step')).toContainText('원문 (130, 210 mm)');
+    await expect(page.locator('.lk-step')).toContainText('접속 (100, 100 mm)');
+    await expect(page.getByRole('img', { name: '도면 원문 위치' })).toBeVisible();
+    await expect(page.locator('.lk-step')).toContainText('기존 배관 구간 길이 확인 필요');
+  });
+
   test('배관 잇기는 설치와 철거 평면을 구분하고 선택한 층의 배관만 강조한다', async ({ page }) => {
     const topology: Topology = {
       bounds: { minX: 0, minY: 0, maxX: 3000, maxY: 1000 },
@@ -632,7 +659,7 @@ test.describe('배관 잇기 화면', () => {
     await page.getByRole('button', { name: '적용 · 새 분석 (5)' }).click();
     const dialog = page.getByRole('dialog', { name: '배관 잇기 적용' });
     await expect(dialog).toContainText('이은 곳 3개, 실외기 및 장비 지정 2개, 자동 연결 해제 0개');
-    await expect(dialog).toContainText('AI는 다시 부르지 않습니다');
+    await expect(dialog).toContainText('확정한 레이어 역할은 유지됩니다');
     await dialog.getByRole('button', { name: '적용' }).click();
     await expect(page.getByText('완성된 계통 5개, 아직 못 이은 배관 4묶음')).toBeVisible();
     // 지금까지 지정한 것은 그대로 남아 이어서 고칠 수 있다(완성된 묶음은 계통 이름으로 바뀐다)

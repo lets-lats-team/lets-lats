@@ -341,8 +341,11 @@ class OpenApiContractTest {
                 Set.of("drawingId", "documentIds", "scope", "pipingMode"),
                 Set.of("unit", "scale", "floorCount", "floorHeightM", "branchHeightM", "indoorHeightM", "layerRoles", "topologyHints", "comparisonSystemKeys"));
         assertShape("TopologyView",
-                Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments", "floorRegions"),
+                Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments", "floorRegions", "pipeNotes"),
                 Set.of());
+        assertShape("TopologyPipeNote",
+                Set.of("id", "handle", "text", "point", "layer", "kind", "medium", "status", "globalCondition", "source"),
+                Set.of("floor", "sheet", "terminal", "systemKey", "reason", "leaderHandle", "holdCode"));
         assertShape("TopologyFragment",
                 Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units", "suggestions",
                         "automaticLinks", "excludedAutomaticLinks", "systemNames", "rooms", "connectionReasons"),

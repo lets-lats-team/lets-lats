@@ -349,7 +349,7 @@ export interface FloorRegion {
 export interface FloorStep { point: Point; floorId?: string | null; floor?: string | null }
 export interface FloorTransition { from: FloorStep; to: FloorStep; through: FloorStep[] }
 /** OPEN만 이을 수 있다. PENDING_UNIT은 장비 접속이 의심되는 위치다. */
-export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | 'PENDING_UNIT' | (string & {});
+export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | 'PENDING_UNIT' | 'EXISTING_PIPE' | 'FUTURE_END' | (string & {});
 export type UnitKind = 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
 export interface TopologyTerminal { x: number; y: number; kind: TerminalKind; floor?: string | null; level?: number | null }
 export interface TopologyUnit { x: number; y: number; kind: UnitKind; floor?: string | null; level?: number | null }
@@ -376,6 +376,26 @@ export interface Topology {
   unmatchedUnitHints: number;
   fragments: TopologyFragment[];
   floorRegions?: FloorRegion[];
+  pipeNotes?: TopologyPipeNote[];
+}
+export interface TopologyPipeNote {
+  id: string;
+  handle: string;
+  text: string;
+  point: Point;
+  layer: string;
+  floor?: string | null;
+  sheet?: string | null;
+  kind: string;
+  medium: string;
+  status: string;
+  terminal?: Point | null;
+  systemKey?: string | null;
+  globalCondition: boolean;
+  reason?: string | null;
+  source: string;
+  leaderHandle?: string | null;
+  holdCode?: string | null;
 }
 /** from · to는 받은 terminals(실외기면 units) 좌표 그대로. floors: 실외기가 위면 양수, 같은 층 0, 아래면 음수 */
 export interface TopologyLink { from: Point; to: Point; floors: number; candidate?: string | null; fromLabel?: string | null; toLabel?: string | null }

@@ -2464,6 +2464,56 @@ export interface components {
              */
             points: number[][];
         };
+        /** @description 원본 배관 문구와 도면 위치. point 및 terminal은 mm 좌표이며 접속을 찾지 못한 terminal은 null이다. */
+        TopologyPipeNote: {
+            /** @example 1층 */
+            floor?: string | null;
+            /** @example false */
+            globalCondition: boolean;
+            /** @example A1 */
+            handle: string;
+            /** @example AI_NO_RESPONSE */
+            holdCode?: string | null;
+            /** @example note-1 */
+            id: string;
+            /**
+             * @description 기존 접속, 재사용, 층 이동, 실외기 연결, 추후 공사 끝, 철거, 무관 또는 미확정
+             * @example EXISTING_CONNECTION
+             */
+            kind: string;
+            /** @example NOTE */
+            layer: string;
+            /** @example A2 */
+            leaderHandle?: string | null;
+            /** @example REFRIGERANT */
+            medium: string;
+            /**
+             * @example [
+             *       1000.01,
+             *       2000
+             *     ]
+             */
+            point: number[];
+            /** @example 기존 배관 구간 길이 확인 필요 */
+            reason?: string | null;
+            /** @example 1층 냉난방배관 평면도 */
+            sheet?: string | null;
+            /** @example CODE */
+            source: string;
+            /** @example ATTACHED */
+            status: string;
+            /** @example PIPE-1 */
+            systemKey?: string | null;
+            /**
+             * @example [
+             *       1200,
+             *       2200
+             *     ]
+             */
+            terminal?: number[] | null;
+            /** @example 기존 냉매배관에 연결 */
+            text: string;
+        };
         /** @description 근거를 확인한 배관 연결 후보 */
         TopologySuggestion: {
             /** @example RISER-1234567890abcdef */
@@ -2520,7 +2570,7 @@ export interface components {
             /** @example 2층 실내기 5대 */
             toLabel?: string | null;
         };
-        /** @description 배관 끝점(mm). OPEN만 이을 수 있으며 INDOOR, OUTDOOR, UNIT과 PENDING_UNIT(장비 접속 의심)은 제외한다. */
+        /** @description 배관 끝점(mm). OPEN만 이을 수 있다. EXISTING_PIPE는 기존 배관 접속이고 FUTURE_END는 추후 공사를 위한 끝이다. */
         TopologyTerminal: {
             /** @example 2층 */
             floor?: string | null;
@@ -2585,6 +2635,7 @@ export interface components {
             bounds: components["schemas"]["Bounds"];
             floorRegions: components["schemas"]["FloorRegion"][];
             fragments: components["schemas"]["TopologyFragment"][];
+            pipeNotes: components["schemas"]["TopologyPipeNote"][];
             /**
              * Format: int32
              * @description 자리를 찾지 못한 배관 잇기 지정 수

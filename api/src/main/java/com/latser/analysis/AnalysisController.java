@@ -333,7 +333,7 @@ class AnalysisController {
         List<TopologyBuilder.GraphEntry> entries = snapshot.graphs().stream()
                 .map(g -> new TopologyBuilder.GraphEntry(g.systemKey(), json.readTree(g.graphJson())))
                 .toList();
-        return TopologyBuilder.build(entries, unmatchedLinks, unmatchedUnits);
+        return TopologyBuilder.build(entries, unmatchedLinks, unmatchedUnits, meta == null ? null : meta.path("pipeNotes"));
     }
 
     /** 워커가 배경 파일을 올린 뒤에만 topology_meta_json.background에 그 파일의 키(문자열)가 들어간다. 이 분석 아래의 키만 쓴다 */

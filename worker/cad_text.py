@@ -348,8 +348,12 @@ def _classify(text: str, role: str | None, schedule_models: set[str]) -> tuple[s
 class _TextCollector:
     """모델 공간과 블록 안의 글자를 세계 좌표로 편다. 철거 레이어와 글자 없는 배경 블록은 건너뛴다."""
 
-    def __init__(self, doc, roles: dict | None):
+    def __init__(self, doc, roles: dict | None, *, include_demolition=False, visible_only=False):
         self.doc = doc
+        self.include_demolition = include_demolition
+        self.hidden_layers = {layer.dxf.name.casefold() for layer in doc.layers
+                              if visible_only and (layer.is_off() or layer.is_frozen())}
+        self.visible_only = visible_only
         self.role_map = {
             name.casefold(): role
             for name, role in (roles or {}).items()
@@ -388,7 +392,7 @@ class _TextCollector:
                 except Exception:  # noqa: BLE001
                     continue
                 role = self._role(lay)
-                if role == "DEMOLITION":
+                if role == "DEMOLITION" and not self.include_demolition:
                     continue
                 if kind in ("TEXT", "MTEXT", "ACAD_TABLE"):
                     has_any = True
@@ -415,9 +419,11 @@ class _TextCollector:
                 kind = e.dxftype()
                 layer = self._effective_layer(e.dxf.layer, inherited_layer)
                 role = self._role(layer)
+                if self.visible_only and (layer.casefold() in self.hidden_layers or e.dxf.get("invisible", 0)):
+                    continue
             except Exception:  # noqa: BLE001
                 continue
-            if role == "DEMOLITION":
+            if role == "DEMOLITION" and not self.include_demolition:
                 continue
             if kind == "TEXT":
                 try:
@@ -438,7 +444,9 @@ class _TextCollector:
                             continue
                         alayer = self._effective_layer(attrib.dxf.layer, layer)
                         arole = self._role(alayer)
-                        if arole == "DEMOLITION":
+                        if self.visible_only and alayer.casefold() in self.hidden_layers:
+                            continue
+                        if arole == "DEMOLITION" and not self.include_demolition:
                             continue
                         if attrib.has_embedded_mtext_entity:
                             mt = attrib.virtual_mtext_entity()
@@ -496,6 +504,12 @@ def labels(doc, roles: dict) -> list[Label]:
         kind, model, liq, gas, cap = _classify(text, role, schedule_models)
         result.append(Label(handle, group, layer, role, x, y, height, text, kind, model, liq, gas, cap))
     return result
+
+
+def note_labels(doc, roles: dict) -> list[Label]:
+    collector = _TextCollector(doc, roles, include_demolition=True, visible_only=True)
+    return [Label(handle, group, layer, role, x, y, height, text, "OTHER")
+            for handle, group, layer, role, x, y, height, text in collector.raw]
 
 
 # 장비일람표 판독

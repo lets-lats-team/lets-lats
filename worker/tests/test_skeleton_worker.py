@@ -574,10 +574,11 @@ def test_ai_disabled_makes_no_model_call(dxf, monkeypatch):
     assert [c[0] for c in db.calls] == ["record_source", "finish_analysis"]
 
 
-def test_roles_reanalysis_makes_no_model_call(dxf, fake_model):
+def test_roles_reanalysis_makes_no_model_call(dxf, fake_model, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "시험값")
     db = FakeDb(analysis={**AI_JOB, "input_json": {"layerRoles": {"DVM_PIPE": "REFRIGERANT_PIPE"}}})
     jobs.run_once(db, FakeStorage(dxf))
-    assert (set(db.ai_config), db.candidates, fake_model.requests) == ({"aiEnabled", "L4"}, None, [])   # 물을 형식 글자가 없다
+    assert (set(db.ai_config), db.candidates, fake_model.requests) == ({"aiEnabled", "L4", "L1_NOTE"}, None, [])
     assert [c[0] for c in db.calls] == ["record_source", "extend_lease", "finish_analysis"]
     _, _, _, graph, roles = db.calls[-1]
     assert roles == {"DVM_PIPE": "REFRIGERANT_PIPE"}
