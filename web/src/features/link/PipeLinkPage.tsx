@@ -14,6 +14,7 @@ import { canAddLinks, fragmentName, groupSelected, holdAction, holdLabel, linkSc
 import { useUi } from '../../store/uiStore';
 import { TopologyViewer, type PickRef } from './TopologyViewer';
 import { confirmedCount } from '../../lib/names';
+import { regionAt, UNKNOWN_FLOOR } from '../../lib/floors';
 
 const EMPTY: TopologyHints = { links: [], units: [], excludedAutoLinks: [] };
 
@@ -161,7 +162,8 @@ export function PipeLinkPage() {
   const total = hints.links.length + hints.units.length + visibleExcluded.length;
 
   const nameOf = (p: Point, kind: 'end' | 'outdoor', fr = pointOwner(frags, p)) => {
-    return `${(fr ? fragmentName(fr) : kind === 'outdoor' ? '실외기' : '배관 끝').slice(0, 450)} (${p.map(Math.round).join(', ')})`;
+    const floor = t.floorRegions?.length ? `${regionAt(t.floorRegions, p)?.floor ?? UNKNOWN_FLOOR} ` : '';
+    return `${floor}${(fr ? fragmentName(fr) : kind === 'outdoor' ? '실외기' : '배관 끝').slice(0, 450)} (${p.map(Math.round).join(', ')})`;
   };
   const isOutdoorAt = (p: Point) => frags.some((fr) => fr.units.some((x) => x.kind === 'OUTDOOR' && ptKey(x.x, x.y) === ptKey(...p)));
 

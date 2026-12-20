@@ -288,7 +288,7 @@ class AnalysisController {
         count(root, counts);
         return new SystemSummary(s.systemKey(), s.outdoorTag(), comparisonKey(drawingId, s.equipment(), counts[0]),
                 root.isNull() ? s.candidateIndoor() : counts[0], counts[1], lengths, null, s.pending(), s.held(),
-                s.unconfirmed());
+                s.unconfirmed(), json.readTree(s.floorNames()).valueStream().filter(JsonNode::isString).map(JsonNode::asString).toList());
     }
 
     private @Nullable String comparisonKey(UUID drawingId, String equipment, int indoorCount) {

@@ -15,6 +15,7 @@ from . import cad_geometry as geo
 from . import cad_mark_roles
 from . import cad_connections
 from . import cad_equipment
+from . import cad_floor_view
 from . import cad_plan_links
 from . import cad_sheets
 from . import cad_system_marks
@@ -254,6 +255,7 @@ class _Reader:
         self.pipe_ends = {}
         self.riser_floors: dict[str, tuple[int, int]] = {}      # 입상 구멍 핸들 → (위층, 아래층)
         self.floor_bounds: list[tuple[int, list]] = []          # LATS 층 경계 (층 번호, 닫힌 외곽 좌표)
+        self.floor_names = defaultdict(set)
         self.pipe_orig: dict[int, tuple] = {}                   # 배관 순번(source) → 분할 전 (시작, 끝) 좌표
         self.floor_unusable = False                             # 믿을 수 없는 층 경계가 하나라도 있으면 층 판정 전체를 보류
         self._bound_seen: set[str] = set()
@@ -371,6 +373,8 @@ class _Reader:
                     ok = area > 1e-9 * span ** 2
                 if ok:
                     self.floor_bounds.append((ints[1], [p[:2] for p in points]))
+                    self.floor_names[ints[1]].update(v.strip() for code, v in e.get_xdata("LATS_BOUNDARY")
+                                                     if code == 1000 and v.strip())
                 else:
                     self.floor_unusable = True
         if kind == "INSERT":
@@ -678,6 +682,8 @@ class _Graph:
         self.riser_pending_parts = []
         self.manual_link_targets = {}
         self.floor_levels = {}
+        self.riser_waypoints = {}
+        self.display_regions = []
         self.diagram_frames = []
         self.unmeasured = set()
         self.name_links = {}
@@ -1068,7 +1074,8 @@ class _Graph:
             piped = [i for i in members if ("n", i) in self.kind]
             if len(piped) == 2:
                 floors = len({nodes[i].group for i in members}) - 1
-                self._edge(("n", piped[0]), ("n", piped[1]), ("riser", floors or None))
+                edge = self._edge(("n", piped[0]), ("n", piped[1]), ("riser", floors or None))
+                self.riser_waypoints[edge] = [nodes[i].at for i in members if i not in piped]
 
     def other(self, e: int, v):
         a, b, _ = self.edges[e]
@@ -1630,13 +1637,14 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
     reuse = inp.get("pipingMode") == "REUSE_PIPE"
     frames = ()
     sheet_kinds = {}
+    display_sheets = {}
     labels, rows = _read_text(doc, roles)
     mode = inp.get("pipingMode")
     protect = mode == "NEW_ROUTE" and inp.get("layerRoles") is not None
     if ((inp.get("layerRoles") is not None or select_unconfirmed_plans)
             and (mode in ("NEW_ROUTE", "REPLACE_AFTER_DEMO") or (select_unconfirmed_plans and not mode))):
         try:
-            if selection := cad_sheets.select_plans(doc, inp.get("topologyHints"), scale * 1000, True):
+            if selection := cad_sheets.select_plans(doc, inp.get("topologyHints"), scale * 1000, True, display_sheets):
                 frames, borders = selection[:2]
                 sheet_kinds = selection[2] if len(selection) > 2 else {}
                 reader = _Reader(doc, roles, frames, borders, protect_units=True, bounds_cache=bounds_cache)
@@ -1660,6 +1668,11 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         except Exception:
             log.warning("평면도 범위를 확정하지 못해 전체 도면을 읽음", exc_info=True)
             frames = ()
+    else:
+        try:
+            cad_sheets.classify_sheets(doc, inp.get("topologyHints"), scale * 1000, display_sheets)
+        except Exception:
+            log.warning("표시할 층 평면을 확인하지 못함", exc_info=True)
     if not frames:
         reader = _Reader(doc, roles, protect_units=protect)
     raw_count = len(reader.pipes)
@@ -1729,6 +1742,9 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         return allow_auto
 
     cad_system_marks.connect(g, all_labels, marks, hints, rows, before_links=apply_links)
+    if not display_sheets and isinstance(frames, dict):
+        display_sheets = {box: (floor, "INSTALLATION") for box, floor in frames.items()}
+    g.display_regions = cad_floor_view.regions(reader, display_sheets, g.floor_levels)
     unmatched_links += sum(str(row.get("candidate", "")).startswith("RISER-") for row in g.confirmations)
     for root, record, parts in g.riser_pending_parts:
         vertices, _ = g.component(root)
@@ -1844,6 +1860,7 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         systems.append({"key": key, "graph": graph, "reason": "NO_OUTDOOR",
                         "indoor": sum(g.kind[v] == "INDOOR" for v in verts)})
     items = [_legend_item(s, mm, desc) for s, (mm, desc) in legend.items()]
+    cad_floor_view.decorate_systems(systems, g.display_regions)
     for s in systems:
         s["graph"]["mmPerUnit"] = scale * 1000      # 미리보기가 도면 좌표를 mm로 바꾼다
         _finish_items(s, insunits)
@@ -1865,6 +1882,8 @@ def build(doc, roles: dict, inp: dict, *, collect_units=False, bounds_cache=None
         result["membershipHeld"] = [{"handle":reader.nodes[v[1]].handle,"reason":g.name_reasons[v]} for v in held]
     if frames:
         result["planFrames"] = tuple(frames)
+        if demolition := [box for box, (_, purpose) in display_sheets.items() if purpose == "DEMOLITION"]:
+            result["backgroundFrames"] = [*frames, *demolition]
         if evidence_points := [tuple(value*g.port_tol for value in p) for rows in g.suggestions.values()
                                for row in rows for p in row.get("evidence", ())]:
             result["diagramFrames"] = [box for box in g.diagram_frames
@@ -2384,7 +2403,8 @@ def _tree(g: _Graph, reader: _Reader, odu, legend, marks, scale, floor_h, elev=N
         if height is not None and not math.isfinite(height):
             height = None
         segments.append({"targetKey": seg_key, "from": parent["targetKey"] if parent else "odu",
-                         "points": _path_points(g, reader, v, path), **m})
+                         "points": _path_points(g, reader, v, path), **m,
+                         **cad_floor_view.segment_metadata(g, start, path)})
         node = {"type": "INDOOR" if g.kind[v] == "INDOOR" else "BRANCH", "segmentKey": seg_key,
                 "pipe": {"real_m": m["lengthM"], "elbows": m["elbowCount"], "liquid_mm": m["liquidMm"], "gas_mm": m["gasMm"]},
                 "height_diff_m": height, "drawing": drawing}

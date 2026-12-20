@@ -282,8 +282,8 @@ def hint_points(hints, mm_per_unit):
             yield x/mm_per_unit, y/mm_per_unit
 
 
-def select_plans(doc, hints, mm_per_unit, details=False):
-    selection = classify_sheets(doc, hints, mm_per_unit)
+def select_plans(doc, hints, mm_per_unit, details=False, floor_names=None):
+    selection = classify_sheets(doc, hints, mm_per_unit, floor_names)
     return (selection if details else selection[:2]) if selection else ()
 
 
@@ -306,7 +306,7 @@ def _placed_contracts(doc):
     return lats, dvm, attributes
 
 
-def classify_sheets(doc, hints, mm_per_unit):
+def classify_sheets(doc, hints, mm_per_unit, floor_names=None):
     """신설과 철거의 층 목록, 도면 제목과 표제란이 모두 맞을 때만 분리한다."""
     inserts = defaultdict(list)
     texts = []
@@ -424,6 +424,9 @@ def classify_sheets(doc, hints, mm_per_unit):
         if len(boxes) > 1 and any(not any(other != box and abs(box[1]-other[1])*mm_per_unit <= .01
                                          and abs(box[3]-other[3])*mm_per_unit <= .01 for other in frames) for box in boxes):
             return ()
+    if floor_names is not None:
+        floor_names.update((box, (floor, "INSTALLATION")) for box, floor in frames.items())
+        floor_names.update((box, (floor, "DEMOLITION")) for floor, box in old.items())
     lats, dvm, attributes = _placed_contracts(doc)
     if lats or dvm and not (attributes and "diagram" in kinds.values()):
         return ()

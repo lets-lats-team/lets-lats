@@ -86,6 +86,7 @@ test('실내기 기호는 화면 크기가 고정이라 345 m 떨어진 계통�
   await page.goto('/#review?p=pr-1');
   const rects = page.locator('#cad .unit rect.o');
   await expect(rects).toHaveCount(3);
+  await expect(page.getByRole('group', { name: '도면 층 선택' })).toHaveCount(0);
   await closeGuide(page);
 
   const boxes = async () => Promise.all((await rects.all()).map((r) => r.boundingBox()));
@@ -249,6 +250,64 @@ test('층 이동 구간: 양 끝 표식을 누르면 구간이 선택되고 반�
   await expect(page.locator('#cad .riser-link'), '고르면 흐린 연결선').toHaveCount(1);
   await expect.poll(async () => inside((await page.locator('#cad .ou rect').boundingBox())!, await svgBox(page)),
     { message: '반대쪽 끝(실외기)이 화면 안으로 와야 함', timeout: 5000 }).toBe(true);
+});
+
+test('확인한 층을 고르고 실제 입상 위치에서 반대쪽 층으로 이동한다', async ({ page, isMobile }) => {
+  const box = (id: string, floor: string, y: number, purpose = 'INSTALLATION', label = floor) => ({
+    id, floor, label, purpose, outline: [[-10000,y-9000],[10000,y-9000],[10000,y+9000],[-10000,y+9000]],
+  });
+  const floorRegions = [box('floor-1','1층',0), box('floor-2','2층',170000),
+    box('floor-3','3층',345000,'INSTALLATION','3층 (설치)'), box('floor-old','3층',385000,'DEMOLITION','3층 (철거)')];
+  const path = ['1층','2층','3층'];
+  const floorTransitions = [{ from: { floor: '1층', floorId: 'floor-1', point: [0,1000] },
+    through: [{ floor: '2층', floorId: 'floor-2', point: [0,170000] }],
+    to: { floor: '3층', floorId: 'floor-3', point: [0,344000] } }];
+  const elements = [...view.preview.elements.map(e => e.elementId === 'seg-1' ? { ...e, floorPath: path, floorTransitions } : e),
+    el('seg-1-run-1','PIPE_SEGMENT',[[0,100000],[1000,100000]])];
+  await intercept(page, { analysis: () => ({ ...view, systems: view.systems.map(s => ({ ...s, floorNames: path })),
+    preview: { ...view.preview, floorRegions, elements } }) });
+  await page.goto('/#review?p=pr-1');
+  if (isMobile) await page.getByRole('button', { name: '도면', exact: true }).click();
+  await closeGuide(page);
+  const picker = page.getByRole('group', { name: '도면 층 선택' });
+  await expect(picker.getByRole('button')).toHaveText(['전체','1층','2층','3층 (설치)','3층 (철거)','층 확인 필요']);
+  await picker.getByRole('button', { name: '층 확인 필요', exact: true }).click();
+  await expect(page.locator('#cad .seg.plain')).toHaveCSS('opacity','1');
+  await picker.getByRole('button', { name: '1층', exact: true }).click();
+  await expect(page.locator('#cad .ou')).toHaveAttribute('opacity','1');
+  await expect(page.locator('#cad .unit').first()).toHaveAttribute('opacity','0.18');
+  const mark = page.locator('#cad .riser-end[data-end="0"]');
+  await expect(mark).toContainText('1층 → 2층 → 3층');
+  await mark.locator('rect').click();
+  await expect(picker.getByRole('button', { name: '3층 (설치)', exact: true })).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#cad .unit').first()).toHaveAttribute('opacity','1');
+  await page.locator('#cad .riser-end[data-end="1"] rect').click();
+  await expect(picker.getByRole('button', { name: '1층', exact: true })).toHaveAttribute('aria-pressed','true');
+  if (isMobile) await page.getByRole('button', { name: '목록', exact: true }).click();
+  await expect(page.locator('.tree .ti').filter({ hasText: '구간 1' })).toContainText('1층 → 2층 → 3층');
+});
+
+test('한 구간에 입상이 두 개면 누른 표식의 상대 층으로 이동한다', async ({ page, isMobile }) => {
+  const regions = [0,170000,345000].map((y,i)=>({
+    id: 'floor-'+(i+1), floor: (i+1)+'층', label: (i+1)+'층', purpose:'INSTALLATION',
+    outline:[[-10000,y-9000],[10000,y-9000],[10000,y+9000],[-10000,y+9000]],
+  }));
+  const step = (i:number,y:number) => ({floor:regions[i].floor,floorId:regions[i].id,point:[0,y]});
+  const floorTransitions = [
+    {from:step(0,1000),to:step(1,169000),through:[]},
+    {from:step(1,171000),to:step(2,344000),through:[]},
+  ];
+  await intercept(page, { analysis: () => ({...view, preview:{...view.preview,floorRegions:regions,
+    elements:view.preview.elements.map(e=>e.elementId==='seg-1'?{...e,floorPath:['1층','2층','3층'],floorTransitions}:e)}}) });
+  await page.goto('/#review?p=pr-1');
+  if (isMobile) await page.getByRole('button', { name: '도면', exact: true }).click();
+  await closeGuide(page);
+  const picker=page.getByRole('group',{name:'도면 층 선택'});
+  await picker.getByRole('button',{name:'2층',exact:true}).click();
+  const second=page.locator('#cad .riser-end[data-transition="1"][data-end="0"]');
+  await expect(second).toContainText('2층 → 3층');
+  await second.locator('rect').click();
+  await expect(picker.getByRole('button',{name:'3층',exact:true})).toHaveAttribute('aria-pressed','true');
 });
 
 test('관경이 비었고 SHD 필수가 아니면 LATS가 가져올 때 자동 선정이라고 알린다', async ({ page, isMobile }) => {

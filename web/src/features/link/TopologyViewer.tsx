@@ -4,6 +4,8 @@ import { Icon } from '../../components/Sprite';
 import { useBackground } from '../../hooks/queries';
 import { ptKey } from '../../lib/topology';
 import { Arch } from '../review/Arch';
+import { FloorPicker } from '../../components/FloorPicker';
+import { floorMatches, pointBounds, regionAt, UNKNOWN_FLOOR } from '../../lib/floors';
 
 /**
  * 배관 잇기 도면. 실제 도면 좌표(mm, y 위쪽, -518560 같은 큰 값)를 bounds 기준으로 옮겨 그린다:
@@ -35,9 +37,13 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   onPick: (p: PickRef) => void;
   onSelectFragment: (f: number) => void;
 }) {
-  const { minX, maxY } = topology.bounds;
-  const bw = Math.max(1, topology.bounds.maxX - minX);
-  const bh = Math.max(1, maxY - topology.bounds.minY);
+  const regions = topology.floorRegions ?? [];
+  const [floor, setFloor] = useState('all');
+  const [minX, minY, maxX, maxY] = pointBounds([
+    [topology.bounds.minX, topology.bounds.minY], [topology.bounds.maxX, topology.bounds.maxY], ...regions.flatMap(r => r.outline),
+  ]);
+  const bw = Math.max(1, maxX - minX);
+  const bh = Math.max(1, maxY - minY);
   const L = useCallback((x: number, y: number): Point => [x - minX, maxY - y], [minX, maxY]);
   const span = Math.max(bw, bh);
   const minW = span / 400;
@@ -60,7 +66,17 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     const h = w * aspect;
     setVb({ x: (x0 + x1) / 2 - w / 2, y: (y0 + y1) / 2 - h / 2, w, h });
   }, [aspect, minW, maxW]);
-  const fitAll = useCallback(() => fitTo(0, 0, bw, bh), [fitTo, bw, bh]);
+  const fitAll = useCallback(() => { setFloor('all'); fitTo(0, 0, bw, bh); }, [fitTo, bw, bh]);
+  const unknownPoints = useMemo(() => regions.length ? topology.fragments.flatMap(fr => [
+    ...fr.pipes.flatMap(p => p.points), ...[...fr.units, ...fr.terminals].map(p => [p.x,p.y] as Point),
+  ]).filter(p => !regionAt(regions, p)) : [], [topology, regions]);
+  const opacity = (pts: Point[]) => floorMatches(regions, floor, pts) ? 1 : 0.18;
+  const selectFloor = (id: string) => {
+    if (id === 'all') return fitAll();
+    const points = id === 'unknown' ? unknownPoints : regions.find(r => r.id === id)?.outline ?? [];
+    if (points.length) fitTo(...pointBounds(points.map(p => L(...p))), 0.12);
+    setFloor(id);
+  };
 
   useLayoutEffect(() => {
     const el = svg.current;
@@ -96,6 +112,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
       fr.units.forEach((p) => include(p.x, p.y));
     });
     if (x0 === Infinity) return fitAll();
+    if (floor !== 'all' && !floorMatches(regions, floor, [[x0,y0],[x1,y1]])) setFloor('all');
     const evidenceFocus = focus?.points?.some((p) => preview?.some((l) => l.evidence?.some((q) => ptKey(...q) === ptKey(...p))));
     fitTo(...L(x0, y1), ...L(x1, y0), evidenceFocus ? 0.45 : 0.25);
   }, [focus, scope, measured, topology]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -103,9 +120,26 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     : !scope ? '' : scope.primary.has(f) ? 'primary' : scope.related.has(f) ? 'related' : 'muted';
   const zoomPreviewEnd = (side: 'from' | 'to') => {
     if (!preview?.length) return;
+    if (regions.length) {
+      const ids = new Set(preview.map(link => regionAt(regions, link[side])?.id ?? 'unknown'));
+      setFloor(ids.size === 1 ? [...ids][0] : 'all');
+    }
     const points = preview.map((link) => L(...link[side]));
     fitTo(Math.min(...points.map(p => p[0])), Math.min(...points.map(p => p[1])),
       Math.max(...points.map(p => p[0])), Math.max(...points.map(p => p[1])), 0.3);
+  };
+  const previewRisers = regions.length ? (preview ?? []).filter(l => l.floors !== 0) : [];
+  const jumpRiser = (index: number, end: number) => {
+    const link = previewRisers[index];
+    if (!link) return;
+    const point = end === 0 ? link.to : link.from;
+    const region = regionAt(regions, point);
+    if (region) selectFloor(region.id);
+    else {
+      setFloor('unknown');
+      const [x,y] = L(...point);
+      fitTo(x,y,x,y,0.3);
+    }
   };
 
   const zoomAt = useCallback((f: number, cx?: number, cy?: number) => {
@@ -171,6 +205,14 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   const onUp = (e: RPointerEvent) => {
     pointers.current.delete(e.pointerId);
     if (drag.current && !drag.current.moved && svg.current) {
+      const target = document.elementFromPoint(e.clientX, e.clientY);
+      const marker = target?.closest<SVGElement>('[data-riser-jump]');
+      if (marker?.dataset.riserJump) {
+        const [i,end] = marker.dataset.riserJump.split(':').map(Number);
+        jumpRiser(i,end);
+        drag.current = null;
+        return;
+      }
       // 누른 자리에서 22px(누르는 범위 44px) 안의 가장 가까운 점을 고른다. 점이 가까이 붙어 있어도 서로 가리지 않는다
       const r = svg.current.getBoundingClientRect();
       const lx = vb.x + ((e.clientX - r.left) / r.width) * vb.w;
@@ -234,7 +276,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
         const size = R.unit;
         const live = canPick({ kind: 'unit', f, i });
         return (
-          <g key={'u' + i} className={`tv-unit k-${un.kind} ${fr.holdReason === null ? 'done' : ''} ${pick?.kind === 'terminal' && !live ? 'unavailable' : ''}`}
+          <g key={'u' + i} style={floor === 'all' ? undefined : { opacity: opacity([[un.x,un.y]]) }} className={`tv-unit k-${un.kind} ${fr.holdReason === null ? 'done' : ''} ${pick?.kind === 'terminal' && !live ? 'unavailable' : ''}`}
             {...(live ? { 'data-pick': `unit:${f}:${i}`, tabIndex: 0, role: 'button', 'aria-label': label, onKeyDown: onKey({ kind: 'unit', f, i }) } : { 'aria-hidden': true })}>
             <circle cx={x} cy={y} r={R.hit} className="tv-hit" />
             {un.kind === 'UNIT'
@@ -256,7 +298,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           if (t.kind === 'PENDING_UNIT') {
             const label = `${fr.systemKey} 장비 접속 의심`;
             const r = R.unit;
-            return <path key={'t' + i} className="tv-pending" role="img" aria-label={label}
+            return <path key={'t' + i} opacity={opacity([[t.x,t.y]])} className="tv-pending" role="img" aria-label={label}
               stroke="var(--cad-sel)" strokeWidth={2.5} vectorEffect="non-scaling-stroke"
               d={`M${x-r} ${y-r}l${2*r} ${2*r}m0 ${-2*r}l${-2*r} ${2*r}`}><title>{label}</title></path>;
           }
@@ -266,7 +308,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           const no = opens.length > 1 ? ` ${opens.indexOf(t) + 1}` : '';
           const label = `${fr.systemKey} 열린 끝${no}${taken ? ' · 이음' : ''}`;
           return (
-            <g key={'t' + i} className={`tv-open ${taken ? 'taken' : ''} ${live ? 'live' : ''} ${fr.holdReason === null ? 'done' : ''} ${pick?.kind === 'terminal' && !live ? 'unavailable' : ''}`}
+            <g key={'t' + i} style={floor === 'all' ? undefined : { opacity: opacity([[t.x,t.y]]) }} className={`tv-open ${taken ? 'taken' : ''} ${live ? 'live' : ''} ${fr.holdReason === null ? 'done' : ''} ${pick?.kind === 'terminal' && !live ? 'unavailable' : ''}`}
               {...(live ? { 'data-pick': `terminal:${f}:${i}`, tabIndex: 0, role: 'button', 'aria-label': label, onKeyDown: onKey({ kind: 'terminal', f, i }) } : { 'aria-hidden': true })}>
               {live && <circle cx={x} cy={y} r={R.hit} className="tv-hit" />}
               <circle cx={x} cy={y} r={R.open} />
@@ -281,7 +323,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   const targetsOnTop = pick?.kind === 'terminal';
 
   return (
-    <div className="tv">
+    <div className={`tv ${regions.length ? 'has-floors' : ''} ${floor !== 'all' ? 'floor-active' : ''}`}>
       <svg ref={svg} className="tv-svg" viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} role="group" aria-label="배관 잇기 도면 · 배관과 열린 끝"
         // 터치는 pointerup에서 처리한다. 뒤따르는 클릭이 새 확인 창을 닫지 않게 막는다.
         onTouchEnd={(e) => e.preventDefault()}
@@ -291,22 +333,22 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
         {/* 묶음마다 나눠 그린다: 완성된 계통은 흐리게 */}
         {topology.fragments.map((fr, f) => (
           <g key={fr.systemKey + f} className={`tv-frag ${fr.holdReason === null ? 'done' : ''} ${focusOn(focus, f) ? 'on' : ''} ${emphasis(f)}`} data-frag={f}>
-            {fr.pipes.map((p, i) => <polyline key={i} points={p.points.map(([x, y]) => L(x, y).join(',')).join(' ')} className="tv-pipe" />)}
+            {fr.pipes.map((p, i) => <polyline key={i} opacity={opacity(p.points)} points={p.points.map(([x, y]) => L(x, y).join(',')).join(' ')} className="tv-pipe" />)}
             {fr.pipes.map((p, i) => <polyline key={'h' + i} points={p.points.map(([x, y]) => L(x, y).join(',')).join(' ')} className="tv-pipe-hit" />)}
             {(fr.automaticLinks ?? []).filter((link) => !hints.excludedAutoLinks?.includes(link.id)).map((link) => {
               const [x1, y1] = L(...link.from);
               const [x2, y2] = L(...link.to);
-              return <line key={link.id} x1={x1} y1={y1} x2={x2} y2={y2} className="tv-link"><title>{link.reason}</title></line>;
+              return <line key={link.id} opacity={opacity([link.from,link.to])} x1={x1} y1={y1} x2={x2} y2={y2} className="tv-link"><title>{link.reason}{regions.length > 0 && ` (${regionAt(regions, link.from)?.floor ?? UNKNOWN_FLOOR} → ${regionAt(regions, link.to)?.floor ?? UNKNOWN_FLOOR})`}</title></line>;
             })}
             {fr.units.filter((un) => un.kind === 'INDOOR').map((un, i) => {
               const [x, y] = L(un.x, un.y);
               const size = R.small * 1.6;
-              return <rect key={'u' + i} x={x - size} y={y - size} width={size * 2} height={size * 2} rx={size * 0.25} className="tv-unit-in" />;
+              return <rect key={'u' + i} opacity={opacity([[un.x,un.y]])} x={x - size} y={y - size} width={size * 2} height={size * 2} rx={size * 0.25} className="tv-unit-in" />;
             })}
             {fr.terminals.map((t, i) => {
               if (t.kind !== 'INDOOR') return null;
               const [x, y] = L(t.x, t.y);
-              return <circle key={'t' + i} cx={x} cy={y} r={R.small} className="tv-end" />;
+              return <circle key={'t' + i} opacity={opacity([[t.x,t.y]])} cx={x} cy={y} r={R.small} className="tv-end" />;
             })}
           </g>
         ))}
@@ -319,6 +361,18 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           return <g key={i} className="tv-preview"><line x1={x1} y1={y1} x2={x2} y2={y2} className="tv-link" />
             <circle cx={x1} cy={y1} r={R.ring} className="tv-ring" /><circle cx={x2} cy={y2} r={R.ring} className="tv-ring" /></g>;
         })}
+        {previewRisers.flatMap((link, i) => [link.from,link.to].map((point,end) => {
+          const [x,y] = L(...point);
+          const label = `${regionAt(regions, link.from)?.floor ?? UNKNOWN_FLOOR} → ${regionAt(regions, link.to)?.floor ?? UNKNOWN_FLOOR}`;
+          const width = Math.max(90, label.length*10+12);
+          return <g key={`riser-${i}-${end}`} transform={`translate(${x} ${y}) scale(${u})`}
+            className="tv-riser" opacity={opacity([point])} data-riser-jump={`${i}:${end}`} role="button" tabIndex={0}
+            aria-label={`${label} 반대쪽 층으로 이동`}
+            onKeyDown={e => { if (['Enter',' '].includes(e['key'])) { e.preventDefault(); jumpRiser(i,end); } }}>
+            <rect x="18" y="0" width={width} height="22" rx="5" />
+            <text x={18+width/2} y="15" textAnchor="middle">{label}</text>
+          </g>;
+        }))}
         {Array.from(evidenceLabels, ([label, { point, count }]) => {
           const [x, y] = L(...point);
           return <text key={label} x={x} y={y-12*u} fontSize={12*u} className="tv-evidence">{label}{count > 1 && ` × ${count}`}</text>;
@@ -348,6 +402,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           return <circle key={`m${p.f}:${p.i}`} cx={x} cy={y} r={R.ring} className="tv-ring" />;
         })}
       </svg>
+      <FloorPicker regions={regions} selected={floor} unknown={!!unknownPoints.length} onChange={selectFloor} />
       {!!preview?.length && <div className="tv-ends-nav" aria-label="추천 접속점 확대">
         <button type="button" className="btn b-sec sm" onClick={() => zoomPreviewEnd('from')}>출발 끝 확대</button>
         <button type="button" className="btn b-sec sm" onClick={() => zoomPreviewEnd('to')}>도착 끝 확대</button>

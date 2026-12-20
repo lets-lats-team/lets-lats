@@ -12,7 +12,8 @@ public record TopologyView(
         Preview.Bounds bounds,
         @Schema(description = "자리를 찾지 못한 배관 잇기 지정 수", example = "0") int unmatchedLinkHints,
         @Schema(description = "자리를 찾지 못한 장비 종류 지정 수", example = "0") int unmatchedUnitHints,
-        List<Fragment> fragments) {
+        List<Fragment> fragments,
+        List<FloorRegion> floorRegions) {
 
     @Schema(name = "TopologyFragment", description = "계통 또는 아직 실외기에 이어지지 않은 배관 묶음")
     public record Fragment(

@@ -11,6 +11,8 @@ export function elementName(elementId: string | null | undefined, fallback?: str
   const el = elementId ?? '';
   const feed = /^seg-(\d+)-feed-(\d+)$/.exec(el);
   if (feed) return `구간 ${feed[1]} 연결관 ${feed[2]}`;
+  const run = /^seg-(\d+)-run-(\d+)$/.exec(el);
+  if (run) return `구간 ${run[1]} 배관 ${run[2]}`;
   const seg = /^seg-(\d+)$/.exec(el);
   if (seg) return `구간 ${seg[1]}`;
   const br = /^branch-(\d+)$/.exec(el);

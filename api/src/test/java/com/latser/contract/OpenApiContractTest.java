@@ -341,7 +341,7 @@ class OpenApiContractTest {
                 Set.of("drawingId", "documentIds", "scope", "pipingMode"),
                 Set.of("unit", "scale", "floorCount", "floorHeightM", "branchHeightM", "indoorHeightM", "layerRoles", "topologyHints", "comparisonSystemKeys"));
         assertShape("TopologyView",
-                Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments"),
+                Set.of("bounds", "unmatchedLinkHints", "unmatchedUnitHints", "fragments", "floorRegions"),
                 Set.of());
         assertShape("TopologyFragment",
                 Set.of("systemKey", "indoorUnitCount", "pipes", "terminals", "units", "suggestions",
@@ -361,7 +361,7 @@ class OpenApiContractTest {
                 .doesNotContain("NOT_IMPLEMENTED");
         assertShape("SystemSummary",
                 Set.of("systemKey", "indoorUnitCount", "segmentCount", "lengthSummaries", "pendingCount", "heldCount",
-                        "shdRequiredUnconfirmedCount"),
+                        "shdRequiredUnconfirmedCount", "floorNames"),
                 Set.of("outdoorUnitTag", "maxActualLengthM", "comparisonKey"));
         assertShape("ExportSummary",
                 Set.of("exportId", "format", "state", "systemKey", "reviewVersion", "createdAt"),
@@ -372,7 +372,11 @@ class OpenApiContractTest {
         assertShape("LatsChecks", Set.of("extra"), Set.of("shdImport", "valueMatch", "hvcReopen", "systemCheck"));
         assertShape("CheckStep", Set.of("result"), Set.of("note"));
         assertShape("PreviewElement", Set.of("elementId", "elementKind", "points"),
-                Set.of("tag", "fromNodeId", "toNodeId", "riserElbowsEstimated", "estimated"));
+                Set.of("tag", "fromNodeId", "toNodeId", "riserElbowsEstimated", "estimated", "floorPath", "floorTransitions", "riserFloors"));
+        assertShape("Preview", Set.of("systemKey", "bounds", "elements", "hasBackground", "floorRegions"), Set.of());
+        assertShape("FloorRegion", Set.of("id", "floor", "label", "purpose", "outline"),
+                Set.of("level", "indoorCount", "outdoorCount"));
+        assertShape("FloorStep", Set.of("point"), Set.of("floorId", "floor"));
         assertShape("Problem",
                 Set.of("type", "title", "status", "detail", "instance", "code"),
                 Set.of("errors", "currentReviewVersion", "currentState", "allowedExtensions", "items", "expectedVersion"));

@@ -143,6 +143,7 @@ export interface SystemSummary {
   segmentCount: number;
   indoorCount: number;
   comparisonKey?: string | null;
+  floorNames?: string[];
   /** 확정하지 않은 SHD 필수 항목 수(A04). 0이어야 SHD를 요청할 수 있다. 모르면 undefined */
   shdRequiredUnconfirmedCount?: number;
 }
@@ -236,6 +237,8 @@ export interface ReviewItem {
   estimated?: string[];
   /** 층을 건너는 구간(원본 길이 종류가 현장 입력값). 도면에서 점선과 "층 이동"으로 그린다 */
   crossesFloors?: boolean;
+  floorPath?: string[];
+  floorTransitions?: FloorTransition[];
   history: ReviewHistory[];
   updatedBy?: string;
   updatedAt?: string;
@@ -288,6 +291,7 @@ export interface Analysis {
    * 누를 수 없는 선으로 그리기만 한다. 좌표는 nodes와 같은 뷰어 좌표
    */
   pipes?: PlainPipe[];
+  floorRegions?: FloorRegion[];
   /** A04 preview.hasBackground. true일 때만 건축 배경(A04A)을 부른다 */
   hasBackground?: boolean;
   /** nodes · reviewItems · pipes를 뷰어 좌표로 옮긴 값. 건축 배경도 같은 값으로 옮긴다. 없으면 배경을 그리지 않는다 */
@@ -332,6 +336,18 @@ export interface AnalysisScope { building?: string | null; floors?: string[] | n
 /* ---------- 배관 잇기 (A04B GET /api/analyses/{id}/topology, A03 topologyHints) ----------
    좌표는 mm, y가 위쪽(A04 preview와 같다) */
 export type Point = [number, number];
+export interface FloorRegion {
+  id: string;
+  floor: string;
+  label: string;
+  level?: number | null;
+  purpose: string;
+  outline: Point[];
+  indoorCount?: number | null;
+  outdoorCount?: number | null;
+}
+export interface FloorStep { point: Point; floorId?: string | null; floor?: string | null }
+export interface FloorTransition { from: FloorStep; to: FloorStep; through: FloorStep[] }
 /** OPEN만 이을 수 있다. PENDING_UNIT은 장비 접속이 의심되는 위치다. */
 export type TerminalKind = 'OPEN' | 'INDOOR' | 'OUTDOOR' | 'UNIT' | 'PENDING_UNIT' | (string & {});
 export type UnitKind = 'INDOOR' | 'OUTDOOR' | 'UNIT' | (string & {});
@@ -359,6 +375,7 @@ export interface Topology {
   unmatchedLinkHints: number;
   unmatchedUnitHints: number;
   fragments: TopologyFragment[];
+  floorRegions?: FloorRegion[];
 }
 /** from · to는 받은 terminals(실외기면 units) 좌표 그대로. floors: 실외기가 위면 양수, 같은 층 0, 아래면 음수 */
 export interface TopologyLink { from: Point; to: Point; floors: number; candidate?: string | null; fromLabel?: string | null; toLabel?: string | null }

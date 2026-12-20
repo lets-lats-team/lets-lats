@@ -38,7 +38,7 @@ final class PreviewBuilder {
         List<Double> x = b.elements.stream().flatMap(e -> e.points().stream()).map(List::getFirst).toList();
         List<Double> y = b.elements.stream().flatMap(e -> e.points().stream()).map(List::getLast).toList();
         return new Preview(systemKey, new Preview.Bounds(Collections.min(x), Collections.min(y), Collections.max(x),
-                Collections.max(y)), b.elements, hasBackground);
+                Collections.max(y)), b.elements, FloorRegion.read(graph, b.mmPerUnit), hasBackground);
     }
 
     /** 실외기부터 실내기까지 이은 계통 */
@@ -66,7 +66,17 @@ final class PreviewBuilder {
                 estimated.add("installationHeightUnverified");
             }
             elements.add(new Preview.PreviewElement(key, ElementKind.PIPE_SEGMENT, line, null, from, to,
-                    riserElbowsEstimated ? true : null, estimated.isEmpty() ? null : estimated));
+                    riserElbowsEstimated ? true : null, estimated.isEmpty() ? null : estimated,
+                    FloorRegion.integer(s, "riserFloors"),
+                    s.path("floorPath").isArray() ? s.path("floorPath").valueStream().filter(JsonNode::isString).map(JsonNode::asString).toList() : null,
+                    s.path("floorTransitions").isArray() ? transitions(s.path("floorTransitions")) : null));
+            int run = 0;
+            for (JsonNode points : s.path("floorLines")) {
+                if (points.size() >= 2) {
+                    elements.add(new Preview.PreviewElement(key + "-run-" + (++run), ElementKind.PIPE_SEGMENT,
+                            line(points), null, null, null, null, null, null, null, null));
+                }
+            }
             // 모듈형 실외기에서 합류부까지의 배관은 구간의 선에 없다
             int i = 0;
             for (JsonNode feed : s.path("outdoorAssembly").path("feeds")) {
@@ -83,7 +93,7 @@ final class PreviewBuilder {
                 }
                 if (points.size() >= 2) {
                     elements.add(new Preview.PreviewElement(key + "-feed-" + i, ElementKind.PIPE_SEGMENT,
-                            line(points), null, null, null, null, null));
+                            line(points), null, null, null, null, null, null, null, null));
                 }
             }
         }
@@ -97,7 +107,7 @@ final class PreviewBuilder {
         for (JsonNode p : graph.path("pipes")) {
             List<List<Double>> line = line(p.path("points"));
             if (line.size() >= 2) {
-                elements.add(new Preview.PreviewElement("pipe-" + (elements.size() + 1), ElementKind.PIPE_SEGMENT, line, null, null, null, null, null));
+                elements.add(new Preview.PreviewElement("pipe-" + (elements.size() + 1), ElementKind.PIPE_SEGMENT, line, null, null, null, null, null, null, null, null));
             }
         }
         JsonNode odu = null;
@@ -119,8 +129,30 @@ final class PreviewBuilder {
     private void unit(String id, JsonNode node) {
         ElementKind kind = KINDS.get(node.path("kind").asString());
         if (kind != null) {
-            elements.add(new Preview.PreviewElement(id, kind, List.of(point(node.path("x"), node.path("y"))), tags.get(id), null, null, null, null));
+            elements.add(new Preview.PreviewElement(id, kind, List.of(point(node.path("x"), node.path("y"))), tags.get(id), null, null, null, null, null, null, null));
         }
+    }
+
+    private List<Preview.FloorTransition> transitions(JsonNode rows) {
+        List<Preview.FloorTransition> result = new ArrayList<>();
+        for (JsonNode row : rows) {
+            Preview.FloorStep from = step(row.path("from"));
+            Preview.FloorStep to = step(row.path("to"));
+            if (from == null || to == null) continue;
+            List<Preview.FloorStep> through = new ArrayList<>();
+            for (JsonNode p : row.path("through")) {
+                Preview.FloorStep middle = step(p);
+                if (middle != null) through.add(middle);
+            }
+            result.add(new Preview.FloorTransition(from, to, through));
+        }
+        return result;
+    }
+
+    private Preview.FloorStep step(JsonNode row) {
+        List<Double> point = FloorRegion.point(row.path("point"), mmPerUnit);
+        return point.isEmpty() ? null : new Preview.FloorStep(point,
+                row.path("floorId").asString(null), row.path("floor").asString(null));
     }
 
     private List<List<Double>> line(JsonNode points) {
