@@ -63,6 +63,52 @@ const roleDialog = async (page: Page) => {
   return page.getByRole('dialog');
 };
 
+test('숫자와 긴 레이어 이름을 실제 개체로 설명하고 화면 폭 안에서 역할을 확정한다', async ({ page, isMobile }) => {
+  const longName = 'A_�깨진이름_' + 'ARCHITECTURE'.repeat(20);
+  const candidate = { role: 'ARCH_BACKGROUND', status: 'SURE', reason: '건축 평면의 선과 글자', evidenceSamples: ['4350'] };
+  const layers = [
+    { name: '4', entityCounts: { LINE: 3581, MTEXT: 8, INSERT: 2 }, textSamples: ['(여)화장실', '4350'], role: null, aiCandidate: candidate },
+    { name: '01', entityCounts: { DIMENSION: 124 }, textSamples: [], role: null },
+    { name: '1', entityCounts: { CIRCLE: 3 }, textSamples: [], role: null },
+    { name: longName, entityCounts: { INSERT: 5, TEXT: 1 }, textSamples: ['�' + '글'.repeat(150)], role: null },
+  ];
+  const posted = await intercept(page, { ...analysis({ pipingMode: 'NEW_ROUTE' }, null), layers });
+  await page.goto('/#layers?p=pr-1');
+  await closeGuide(page);
+  const notice = page.getByText('0은 CAD 기본 레이어입니다. 다른 숫자는 도면 작성자가 붙인 이름이며 도면마다 의미가 다릅니다.', { exact: true });
+  await expect(notice).toHaveCount(1);
+  const rest = page.locator('details.lr-fold', { hasText: '계통에 쓰지 않는 레이어' });
+  await rest.locator(':scope > summary').click();
+  const rowFor = (name: string) => page.locator(isMobile ? '.mcard' : 'tbody tr').filter({ has: page.getByRole('combobox', { name: `${name} 역할`, exact: true }) }).filter({ visible: true });
+  const numeric = rowFor('4');
+  await expect(numeric).toContainText('선 3,581개, 글자 8개, 블록 삽입 2개');
+  await expect(numeric).toContainText('“(여)화장실”, “4350”');
+  await expect(numeric.getByText('AI 후보: 건축 배경', { exact: true })).toBeVisible();
+  await expect(rowFor('01')).toContainText('치수 124개');
+  const long = rowFor(longName);
+  await expect(long.getByText(longName, { exact: true })).toBeVisible();
+  await expect(long).toContainText('블록 삽입 5개, 글자 1개');
+  await expect.poll(() => long.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await numeric.getByText('이유', { exact: true }).click();
+  await expect(numeric.locator('details.lr-reason[open]')).toContainText('건축 평면의 선과 글자');
+  await page.getByRole('button', { name: '선택', exact: true }).click();
+  await long.getByRole('checkbox').check();
+  await page.getByRole('button', { name: '선택한 레이어 삭제' }).click();
+  await page.getByRole('button', { name: /지운 레이어 1개 보기/ }).click();
+  const restore = page.getByRole('button', { name: `${longName} 되돌리기`, exact: true });
+  await expect(restore).toBeVisible();
+  if (isMobile) await expect.poll(() => restore.evaluate(el => el.getBoundingClientRect().right - window.innerWidth)).toBeLessThanOrEqual(1);
+  await restore.click();
+  await numeric.getByRole('combobox').selectOption('REFRIGERANT_PIPE');
+  await expect(numeric.getByText('AI 후보: 건축 배경', { exact: true })).toHaveCount(0);
+  await rowFor('1').getByRole('combobox').selectOption('ANNOTATION');
+  await long.getByRole('combobox').selectOption('UNIT_LABEL');
+  await roleDialog(page);
+  await page.getByRole('button', { name: '새 분석 생성' }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0].layerRoles).toEqual({ '4': 'REFRIGERANT_PIPE', '01': 'UNKNOWN', '1': 'ANNOTATION', [longName]: 'UNIT_LABEL' });
+});
+
 test('층별 높이의 출처, 빈 층 채움, 확정 및 다시 분석 입력이 이어진다', async ({ page }) => {
   const floorHeights = [{ level: 1, floor: '1층', heightM: 3.5, source: 'LATS', evidenceText: 'LATS 장비의 층 기준 높이 차' },
     { level: 2, floor: '2층' }, { level: 3, floor: '3층' }];

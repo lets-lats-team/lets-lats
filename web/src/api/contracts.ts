@@ -116,7 +116,9 @@ export const SYSTEM_ROLES: readonly LayerRole[] = ['REFRIGERANT_PIPE', 'DRAIN_PI
 export interface Layer {
   name: string;
   entityCount: number;
+  entityCounts?: Record<string, number>;
   textSample: string;
+  textSamples?: string[];
   /** 담당자가 정한 역할. 첫 분석처럼 아직 정하지 않았으면 null(선택 칸 기본값은 UNKNOWN) */
   role: LayerRole | null;
   previewColor: string;

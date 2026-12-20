@@ -53,3 +53,35 @@ export function groupOf(l: Layer, aiOn: boolean): LayerGroup {
 export function candidateLabel(c: Pick<LayerAiCandidate, 'role'>): string {
   return c.role === 'UNKNOWN' ? `${LAYER_ROLE_LABEL.UNKNOWN} · AI 후보` : `AI 후보: ${LAYER_ROLE_LABEL[c.role] ?? c.role}`;
 }
+
+const ENTITY_LABEL: Record<string, string> = {
+  LINE: '선', LWPOLYLINE: '폴리선', POLYLINE: '폴리선', TEXT: '글자', MTEXT: '글자',
+  INSERT: '블록 삽입', ATTRIB: '속성 글자', ATTDEF: '속성 정의', CIRCLE: '원', ARC: '호',
+  DIMENSION: '치수', LEADER: '지시선', MLEADER: '지시선', HATCH: '해치', POINT: '점',
+  ELLIPSE: '타원', SPLINE: '곡선', SOLID: '채움', ACAD_TABLE: '표',
+};
+
+/** 이름의 뜻을 추정하지 않고 개체의 수와 실제 글자 예시를 설명한다. */
+export function describeLayerContent(layer: Layer): string {
+  const grouped = new Map<string, number>();
+  for (const [kind, count] of Object.entries(layer.entityCounts ?? {})) {
+    if (!Number.isFinite(count) || count <= 0) continue;
+    const label = Object.prototype.hasOwnProperty.call(ENTITY_LABEL, kind) ? ENTITY_LABEL[kind] : kind;
+    grouped.set(label, (grouped.get(label) ?? 0) + count);
+  }
+  const sorted = [...grouped].sort((a, b) => b[1] - a[1]);
+  const shown = sorted.filter(([label], index) => index < 3 || label === '블록 삽입');
+  const other = sorted.filter(([label]) => !shown.some(([selected]) => selected === label));
+  const parts = shown.map(([label, count]) => `${label} ${count.toLocaleString('ko-KR')}개`);
+  if (other.length) parts.push(`그 외 ${other.length}종 ${other.reduce((sum, [, count]) => sum + count, 0).toLocaleString('ko-KR')}개`);
+  const counts = parts.length ? parts.join(', ') : `개체 ${layer.entityCount.toLocaleString('ko-KR')}개`;
+  const samples = (layer.textSamples ?? [layer.textSample]).map(s => s.replace(/\s+/g, ' ').trim()).filter(s => s && s !== '—');
+  if (!samples.length) return counts;
+  const examples = samples.slice(0, 2).map(sample => {
+    const chars = Array.from(sample);
+    return chars.length > 48
+      ? `“${chars.slice(0, 48).join('')}…” (${(chars.length - 48).toLocaleString('ko-KR')}자 생략)`
+      : `“${sample}”`;
+  });
+  return `${counts} / 글자 예시 ${examples.join(', ')}${samples.length > 2 ? ` 외 ${samples.length - 2}개` : ''}`;
+}

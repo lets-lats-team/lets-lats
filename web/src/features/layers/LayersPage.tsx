@@ -12,7 +12,7 @@ import { initialPipingMode, isPipingMode, reanalysisBody } from '../../lib/reana
 import { useHiddenLayers, useTrash } from '../../store/trashStore';
 import { failureMessage, retryNote } from '../../lib/analysisFailure';
 import { parseFloorCount, parseFloorHeight, parseInstallationHeight } from '../../lib/floorInputs';
-import { candidateLabel, candidateOf, disagreedOf, groupOf, holdText, initialRoleOf, needsCheck, type LayerGroup } from '../../lib/layerRoles';
+import { candidateLabel, candidateOf, describeLayerContent, disagreedOf, groupOf, holdText, initialRoleOf, needsCheck, type LayerGroup } from '../../lib/layerRoles';
 import { useUi } from '../../store/uiStore';
 import { confirmedCount } from '../../lib/names';
 
@@ -250,7 +250,7 @@ export function LayersPage() {
     if (names.length >= hidden.size) setShowHidden(false);
   };
   const hiddenLayers = a.layers.filter((l) => hidden.has(l.name));
-  const rows = (layers: Layer[]) => <LayerRows layers={layers} roles={roles} onChoose={choose} note={(l) => <LayerNote layer={l} kept={aiKept(l)} aiOn={aiOn} role={roles[l.name]} onChoose={(v) => choose(l.name, v)} />}
+  const rows = (layers: Layer[]) => <LayerRows layers={layers} roles={roles} onChoose={choose} kept={aiKept} note={(l) => <LayerNote layer={l} kept={aiKept(l)} aiOn={aiOn} role={roles[l.name]} onChoose={(v) => choose(l.name, v)} />}
     pick={selecting ? { picked, toggle: togglePick } : undefined} />;
 
   /** 확인 창 요약: AI 후보 그대로 n개, 담당자가 바꾼 n개, 계통 역할별 개수, 층 수, 층고 */
@@ -457,6 +457,7 @@ export function LayersPage() {
         </div>
       )}
 
+      {a.layers.some(l => /^\d+$/.test(l.name)) && <p className="mut13 lr-number-note">0은 CAD 기본 레이어입니다. 다른 숫자는 도면 작성자가 붙인 이름이며 도면마다 의미가 다릅니다.</p>}
       <div className="lr-group">
         {groups.grouped && <div className="lr-h"><h2>확인할 레이어 <span className="num">{groups.check.length}</span>개</h2>
           <span className="mut12">계통에 쓰는 역할(냉매 배관 · 드레인 · 철거 · 기호표 · 장비 · 분기 · 배관 태그)과 확인이 필요한 레이어</span></div>}
@@ -516,8 +517,9 @@ export function LayersPage() {
 }
 
 /** 넓은 화면은 표, 좁은 화면은 카드로 같은 레이어들을 보인다 */
-function LayerRows({ layers, roles, onChoose, note, pick }: {
+function LayerRows({ layers, roles, onChoose, kept, note, pick }: {
   layers: Layer[]; roles: Record<string, LayerRole>; onChoose: (name: string, v: LayerRole) => void; note: (l: Layer) => ReactNode;
+  kept: (l: Layer) => boolean;
   /** [선택] 중일 때만 있다. 줄마다 체크 칸을 보인다 */
   pick?: { picked: Set<string>; toggle: (name: string) => void };
 }) {
@@ -534,15 +536,15 @@ function LayerRows({ layers, roles, onChoose, note, pick }: {
   );
   return <>
     <div className="card hide-m" style={{ overflow: 'auto' }}>
-      <table className="t">
-        <thead><tr>{pick && <th style={{ width: 44 }}><span className="sr-only">선택</span></th>}<th>레이어</th><th className="r">개체 수</th><th>글자 예시</th><th>미리보기</th><th style={{ width: 280 }}>역할</th></tr></thead>
+      <table className="t lr-table">
+        <thead><tr>{pick && <th style={{ width: 44 }}><span className="sr-only">선택</span></th>}<th>레이어</th><th className="r">개체 수</th><th>내용</th><th>표시색</th><th style={{ width: 280 }}>역할</th></tr></thead>
         <tbody>
           {layers.map((l) => (
             <tr key={l.name} className={pick ? `pickable ${pick.picked.has(l.name) ? 'picked' : ''}` : undefined} onClick={rowClick(l)}>
               {pick && <td>{box(l)}</td>}
-              <td><b className="num">{l.name}</b></td>
+              <td className="lr-name"><b className="num">{l.name}</b></td>
               <td className="r num">{l.entityCount.toLocaleString()}</td>
-              <td className="mut13">{l.textSample ? `“${l.textSample}”` : '—'}</td>
+              <td className="mut13 lr-description"><LayerDescription layer={l} kept={kept(l)} /></td>
               <td><svg width="64" height="18"><line x1="2" y1="9" x2="62" y2="9" stroke={l.previewColor} strokeWidth="3" strokeDasharray={roles[l.name] === 'UNKNOWN' ? '4 3' : undefined} /></svg></td>
               <td><RoleSelect name={l.name} value={roles[l.name]} onChange={(v) => onChoose(l.name, v)} />{note(l)}</td>
             </tr>
@@ -552,15 +554,20 @@ function LayerRows({ layers, roles, onChoose, note, pick }: {
     </div>
     <div className="mcards show-m">
       {layers.map((l) => (
-        <div key={l.name} className={`mcard ${pick ? 'pickable' : ''} ${pick?.picked.has(l.name) ? 'picked' : ''}`} onClick={rowClick(l)}>
-          <span className="mcard-h">{box(l)}<b className="num">{l.name}</b><span className="mut12 num">{l.entityCount.toLocaleString()}개</span></span>
-          <span className="mut12">{l.textSample ? `“${l.textSample}”` : '—'}</span>
+        <div key={l.name} className={`mcard lr-card ${pick ? 'pickable' : ''} ${pick?.picked.has(l.name) ? 'picked' : ''}`} onClick={rowClick(l)}>
+          <span className="mcard-h">{box(l)}<b className="num lr-name">{l.name}</b><span className="mut12 num">{l.entityCount.toLocaleString()}개</span></span>
+          <span className="mut12 lr-description"><LayerDescription layer={l} kept={kept(l)} /></span>
           <RoleSelect name={l.name} value={roles[l.name]} onChange={(v) => onChoose(l.name, v)} />
           {note(l)}
         </div>
       ))}
     </div>
   </>;
+}
+
+function LayerDescription({ layer, kept }: { layer: Layer; kept: boolean }) {
+  const candidate = candidateOf(layer);
+  return <>{describeLayerContent(layer)}{kept && candidate?.status === 'SURE' && <> / <span className="ai-tag">{candidateLabel(candidate)}</span></>}</>;
 }
 
 /**
@@ -605,10 +612,10 @@ function LayerNote({ layer, kept, aiOn, role, onChoose }: { layer: Layer; kept: 
       </div>
     );
   }
+  if (!c.evidenceSamples.length && !c.reason) return null;
   return (
     <div className="mut12 lr-note" title={c.reason ?? undefined}>
-      <span className="ai-tag">{candidateLabel(c)}</span>
-      {c.evidenceSamples.length > 0 && <> · 근거 {c.evidenceSamples.map((t) => `“${t}”`).join(', ')}</>}
+      {c.evidenceSamples.length > 0 && <>근거 {c.evidenceSamples.map((t) => `“${t}”`).join(', ')}</>}
       {c.reason && <details className="lr-reason"><summary>이유</summary>{c.reason}</details>}
     </div>
   );
