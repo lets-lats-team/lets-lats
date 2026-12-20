@@ -5,7 +5,7 @@ import re
 
 from ezdxf.math import Vec2, is_point_in_polygon_2d
 
-from . import cad, cad_geometry, cad_graph, cad_sheets, sheet_evidence
+from . import cad, cad_geometry, cad_graph, cad_sheets, cad_system_marks, cad_text, sheet_evidence
 
 
 # 제조사 CAD의 구조를 알려 주는 확장 데이터 이름만 전달한다. 값과 핸들은 보내지 않는다.
@@ -37,17 +37,140 @@ def _non_plan(entity):
     return bool(_NON_PLAN.search(entity.dxf.name.strip()))
 
 
-def _block_contexts(doc):
+def _block_contexts(doc, excluded_entity=_non_plan):
     """공유 블록이 평면과 계통도 양쪽에 쓰일 때도 그 소속을 보존한다."""
-    pending = [(name, _non_plan(e)) for e in doc.modelspace() if (name := cad._block_name(e))]
+    pending = [(name, excluded_entity(e)) for e in doc.modelspace() if (name := cad._block_name(e))]
     contexts = defaultdict(set)
     for name, excluded in pending:
         block = doc.blocks.get(name)
         if block is None or excluded in contexts[block.block_record_handle]:
             continue
         contexts[block.block_record_handle].add(excluded)
-        pending.extend((inner, excluded or _non_plan(e)) for e in block if (inner := cad._block_name(e)))
+        pending.extend((inner, excluded or excluded_entity(e)) for e in block if (inner := cad._block_name(e)))
     return contexts
+
+
+def control_detail_layers(doc, layers):
+    """제어 블록에서만 사용하는 레이어를 찾는다. 다른 곳에 쓰이는 공유 정의는 제외한다."""
+    possible = {row["name"]: sum(row["entityCounts"].values()) for row in layers
+                if row["name"] != "0" and row.get("cadEvidence", {}).get("modelspaceCounts") == {}
+                and any(row["entityCounts"].get(kind) for kind in _PATH_TYPES)}
+    if not possible:
+        return set()
+    contexts = _block_contexts(doc, lambda e: e.dxftype() == "INSERT" and bool(
+        sheet_evidence._CONTROL_TEXT.search(e.dxf.name + " " + e.dxf.layer)))
+    counts = Counter(cad._clean(e.dxf.layer).casefold() for e in cad._block_entities(doc)
+                     if contexts.get(e.dxf.owner) == {True})
+    return {name for name, count in possible.items() if counts[name.casefold()] == count}
+
+
+def auxiliary_reason(row):
+    """층 경계 표기와 설치 받침 도형을 실제 설비 역할과 구분한다."""
+    hints = row.get("cadEvidence", {})
+    counts = row["entityCounts"]
+    if (set(counts) <= {"TEXT", "MTEXT"} and counts == hints.get("modelspaceCounts")
+            and hints.get("xdata", {}).get("LATS_BORDER") == sum(counts.values())):
+        return "SURE", "제조사 도면에 기록된 층 경계 보조 표기입니다"
+    if (row["textSamples"] and all(cad_geometry.equipment_support(text) or re.search(
+            r"(?:실외기|OUTDOOR|ODU).*(?:패드|PAD)", text, re.I) for text in row["textSamples"])
+            and any(counts.get(kind) for kind in _PATH_TYPES)
+            and not any(hints.get(key) for key in ("blocks", "sheetUnits", "paths", "dvmTypes"))):
+        return "UNSURE", "실외기 설치용 받침을 설명하는 도형입니다"
+    return None
+
+
+def equipment_tag_layers(doc, layers):
+    """실제 장비 이름표와 그 이름표에 붙은 속성의 소속을 확인한다."""
+    if not any(set(row.get("cadEvidence", {}).get("dvmFields", {})) & {"INDOOR_HANDLE", "OUTDOOR_HANDLE", "OBJECT_ID"}
+               for row in layers):
+        return set()
+    diagram_only = {row["name"].casefold() for row in layers
+                    if (hints := row.get("cadEvidence", {})).get("sheetInserts")
+                    and not hints["sheetInserts"].get("newPlan")
+                    and hints["sheetInserts"].get("diagram", 0) == row["entityCounts"].get("INSERT")}
+    marker_inserts = []
+    definitions = set()
+    for entities in (doc.modelspace(), cad._block_entities(doc)):
+        for e in entities:
+            if (e.dxftype() != "INSERT" or not e.attribs or cad._clean(e.dxf.layer).casefold() in diagram_only
+                    or _NON_PLAN.search(e.dxf.layer)):
+                continue
+            attrs = {a.dxf.tag.upper(): a.dxf.text.strip() for a in e.attribs}
+            if (not attrs.get(cad_graph.MARK_MODEL) or not attrs.get(cad_graph.MARK_NO)
+                    or cad_system_marks._capacity(attrs.get(cad_graph.MARK_CAP, "")) is None):
+                continue
+            definition = e.dxf.name.casefold()
+            marker_inserts.append((definition, e))
+            if e.has_xdata("DVM") and any(k in cad_graph._xdata(e) for k in ("INDOOR_HANDLE", "OUTDOOR_HANDLE", "OBJECT_ID")):
+                definitions.add(definition)
+    markers, attributes = Counter(), Counter()
+    for definition, e in marker_inserts:
+        if definition in definitions:
+            markers[cad._clean(e.dxf.layer).casefold()] += 1
+            attributes.update(cad._clean(a.dxf.layer).casefold() for a in e.attribs)
+    result = set()
+    for row in layers:
+        name, counts = row["name"], row["entityCounts"]
+        key = name.casefold()
+        if name == "0" or _NON_PLAN.search(name):
+            continue
+        if ((counts.get("INSERT") and markers[key] == counts["INSERT"])
+                or (counts.get("ATTRIB") and attributes[key] == counts["ATTRIB"]
+                    and row.get("cadEvidence", {}).get("modelspaceCounts") == {})):
+            result.add(name)
+    return result
+
+
+def mixed_title_schedule_layers(doc, layers):
+    """표제란과 같은 레이어의 실제 장비일람표 행을 읽어 혼합 용도를 확인한다."""
+    possible = {row["name"] for row in layers if (hints := row.get("cadEvidence", {})).get("titleKinds", {}).get("table")
+                and hints.get("sheetTexts", {}).get("newPlan") and hints["sheetTexts"].get("table")}
+    if not possible:
+        return set()
+    labels = defaultdict(list)
+    for label in cad_text.labels(doc, {}):
+        labels[label.layer.casefold()].append(label)
+    return {name for name in possible if any(r.kind in ("INDOOR_UNIT", "OUTDOOR_UNIT") and r.quantity
+                                             for r in cad_text.equipment_schedule(labels[name.casefold()]))}
+
+
+def outside_unit_layers(layers):
+    """기록된 배관 접속 장비가 층 범위 안에 있고 다른 장비가 모두 바깥에 있는 경우다."""
+    if not any(row.get("cadEvidence", {}).get("blocks", {}).get("verifiedUnits")
+               and row["cadEvidence"].get("anchors", {}).get("inside") for row in layers):
+        return set()
+    return {row["name"] for row in layers if (hints := row.get("cadEvidence", {})).get("blocks", {}).get("typedUnits")
+            and (count := hints.get("modelspaceCounts", {}).get("INSERT"))
+            and row["entityCounts"] == {"INSERT": count} and hints["blocks"]["typedUnits"] == count
+            and hints.get("anchors") == {"outside": count} and not hints.get("sheetInserts", {}).get("newPlan")
+            and not hints.get("references", {}).get("planObjects")}
+
+
+def unrelated_demolition(row):
+    """다른 설비의 철거 문구만 확인된 레이어는 공사 범위를 확인해야 한다."""
+    hints = row.get("cadEvidence", {})
+    texts = [text for text in row["textSamples"] if "철거" in text]
+    return (bool(texts) and all(re.search(r"소화전|소화펌프|스프링클러|소방|위생|급수", text) for text in texts)
+            and not hints.get("sheetPaths", {}).get("demolitionPlan") and not hints.get("paths") and not hints.get("blocks"))
+
+
+def pipe_specification_layer(row):
+    hints = row.get("cadEvidence", {})
+    return (bool(row["textSamples"]) and all(cad_text._parse_diameter(text)[0] for text in row["textSamples"])
+            and not hints.get("paths") and not hints.get("sheetPaths", {}).get("newPlan"))
+
+
+def drain_path_role(row):
+    """드레인 용어와 신설 평면에 직접 놓인 배관 선 또는 제조사 기록을 함께 확인한다."""
+    hints = row.get("cadEvidence", {})
+    recorded = hints.get("paths", {})
+    if (recorded.get("dvmDrain") and not recorded.get("dvmRefrigerant") and not _mixed(row)
+            and (not hints.get("sheetPaths") or hints["sheetPaths"].get("newPlan"))):
+        return True
+    paths, direct = hints.get("sheetPaths", {}), hints.get("modelspaceCounts", {})
+    return (bool(re.search(r"드레인|배수|(?<![A-Z])DRAIN(?![A-Z])", row["name"].upper())) and paths.get("newPlan")
+            and paths.get("diagram") and direct == row["entityCounts"] and set(direct) <= _PATH_TYPES
+            and sum(paths.values()) == sum(direct.values()))
 
 
 def _positive_id(value, base=16):

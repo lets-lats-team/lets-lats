@@ -45,6 +45,149 @@ def test_missing_independent_system():
     assert (layers, inp, graph) == saved
 
 
+def test_diagram_pipe_context_requires_shared_curves_and_verified_diagram(monkeypatch):
+    doc = ezdxf.new()
+    space = doc.modelspace()
+    for y in (10, 30):
+        space.add_lwpolyline([(10,y,.4), (20,y,-.4), (30,y,0)], format="xyb", dxfattribs={"layer":"REFRIGERANT"})
+        space.add_lwpolyline([(1010,y,-.4), (1015,y,.4), (1020,y,0)], format="xyb", dxfattribs={"layer":"REFRIGERANT"})
+    plan, diagram = (0,0,100,100), (1000,0,1100,100)
+    row = {"name": "REFRIGERANT", "textSamples": [], "entityCounts":{"LWPOLYLINE":4},
+           "cadEvidence": {"sheetPaths": {"newPlan": 2, "diagram": 2}, "modelspaceCounts":{"LWPOLYLINE":4}}}
+    tree = {"systemNames": ["1"], "unitMemberships": [{"name": "1"}], "diagramMembers": [
+        {"name": "1", "kind": "OUTDOOR", "x": 1040, "y": 0}, {"name": "1", "kind": "INDOOR", "x": 1040, "y": 20}]}
+    graph = {"systems": [{"graph": tree}], "mmPerUnit": 1, "planFrames": (plan,)}
+    monkeypatch.setattr(role_check.cad_sheets, "select_plans", lambda *args: ({plan:"1층"}, (plan, diagram), {plan:"newPlan", diagram:"diagram"}))
+    assert "같은 곡선 형상" in role_check.pipe_diagram_context(doc, row, graph)
+    tree["diagramMembers"][0]["name"] = "2"
+    tree["diagramMembers"][1]["name"] = "2"
+    assert role_check.pipe_diagram_context(doc, row, graph) is None
+    row["cadEvidence"]["sheetPaths"].pop("newPlan")
+    assert role_check.pipe_diagram_context(doc, row, graph) is None
+
+
+@pytest.mark.parametrize("diagram", [True, False])
+def test_recover_together_requires_source_and_complete_tree(monkeypatch, diagram):
+    frames = ((0, 0, 100, 100),)
+    candidates = {name: {"role": "UNKNOWN", "status": "UNSURE"} for name in ("A", "B", "C")}
+    layers = [{"name": name, "cadEvidence": {"sheetInserts" if name == "A" else "sheetPaths": {"newPlan": 1}}} for name in candidates]
+    graph = {"planFrames": frames, "systems": []}
+    tree = {"root": {"type": "BRANCH"}, "systemNames": ["1"], "unitMemberships": [{"name": "1"}],
+            "diagramMembers": [{"name": "1"}] if diagram else [],
+            "nodes": [{"layer": "A", "kind": "OUTDOOR"}, {"layer": "B", "kind": "BRANCH"}],
+            "segments": [], "pipes": []}
+    monkeypatch.setattr(role_check, "_choices", lambda *args: [(0, "A", "UNKNOWN", "UNIT_LABEL"),
+                         (1, "B", "UNKNOWN", "BRANCH_FITTING"), (1, "C", "UNKNOWN", "BRANCH_FITTING")])
+    trials = []
+
+    def build(doc, roles, inp):
+        assert roles == inp["layerRoles"]
+        trials.append(roles)
+        return {"planFrames": frames, "systems": [{"graph": tree}]}
+
+    monkeypatch.setattr(cad_graph, "build", build)
+    result = role_check.recover_candidates(None, layers, {"pipingMode": "NEW_ROUTE"}, graph, candidates)
+    if diagram:
+        assert set(result[1]) == {"A", "B"}
+        assert trials[-1]["C"] == "UNKNOWN"
+        assert result[1]["A"]["status"] == "UNSURE"
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize("role", ["UNIT_LABEL", "REFRIGERANT_PIPE"])
+def test_source_geometry_trial_can_recover_named_members_before_tree_completion(monkeypatch, role):
+    frames = ((0, 0, 100, 100),)
+    candidates = {"A": {"role": "UNKNOWN", "status": "SURE"}}
+    row = {"name":"A", "entityCounts":{"LINE":4}, "textSamples":[],
+           "cadEvidence":{"sheetPaths":{"newPlan":3,"diagram":1}, "modelspaceCounts":{"LINE":4}}}
+    if role == "UNIT_LABEL":
+        row["textSamples"] = ["실내기 2대", "MODEL123"]
+        row["cadEvidence"]["sheetTexts"] = {"newPlan":2}
+    graph = {"planFrames":frames,"systems":[],"indoorPipeLayers":[]}
+    tree = {"candidates":[{"layer":"A","handle":str(i),"kind":"INDOOR"} for i in (1,2)],
+            "unitMemberships":[{"name":"1","handle":str(i)} for i in (1,2)],
+            "diagramMembers":[{"name":"1"}],"pipes":[{"layer":"A"}]}
+    monkeypatch.setattr(role_check, "_choices", lambda *args: [])
+    monkeypatch.setattr(cad_graph, "build", lambda doc, roles, inp: {**graph,"systems":[{"graph":tree}]})
+    trial = role_check.recover_partial_candidates(None, [row], {"pipingMode":"NEW_ROUTE"}, graph, candidates)
+    assert trial[1]["A"]["role"] == role and trial[1]["A"]["status"] == "UNSURE"
+    tree["diagramMembers"].clear()
+    assert role_check.recover_partial_candidates(None, [row], {"pipingMode":"NEW_ROUTE"}, graph, candidates) is None
+
+
+@pytest.mark.parametrize("case", ["connected", "gap", "no_membership", "support", "block_only"])
+def test_drawn_outdoor_and_pipe_roles_can_be_tested_together(monkeypatch, case):
+    frames = ((0, 0, 100, 100),)
+    name = "OUTDOOR_BASE" if case == "support" else "OUTDOOR"
+    candidates = {key: {"role": "UNKNOWN", "status": "UNSURE"} for key in (name, "P")}
+    layers = [
+        {"name": name, "entityCounts": {"LINE": 8, "TEXT": 1}, "textSamples": ["EHP"],
+         "cadEvidence": {"sheetPaths": {} if case == "block_only" else {"newPlan": 8},
+                         "sheetTexts": {"newPlan": 1}}},
+        {"name": "P", "entityCounts": {"LINE": 6}, "textSamples": [],
+         "cadEvidence": {"sheetPaths": {"newPlan": 4, "diagram": 2}, "modelspaceCounts": {"LINE": 6}}},
+    ]
+    baseline = {"planFrames": frames, "systems": [], "indoorPipeLayers": []}
+    tree = {"unitMemberships": [{"name": "1", "handle": h} for h in ("1", "2")],
+            "diagramMembers": [] if case == "no_membership" else [{"name": "1"}],
+            "candidates": [{"layer": name, "handle": h, "kind": "OUTDOOR"} for h in ("1", "2")],
+            "pipes": [{"layer": "P"}]}
+
+    def build(doc, roles, inp):
+        assert inp["layerRoles"] == roles
+        if case == "gap" or roles[name] != "UNIT_LABEL" or roles["P"] != "REFRIGERANT_PIPE":
+            return baseline
+        return {**baseline, "systems": [{"graph": tree}]}
+
+    monkeypatch.setattr(cad_graph, "build", build)
+    result = role_check.recover_partial_candidates(None, layers, {"pipingMode": "NEW_ROUTE"}, baseline, candidates)
+    if case == "connected":
+        assert {key: value["role"] for key, value in result[1].items()} == {name: "UNIT_LABEL", "P": "REFRIGERANT_PIPE"}
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_contextual_pipe_recovery_uses_neutral_role_and_majority(monkeypatch, count):
+    doc = ezdxf.new()
+    lines = [doc.modelspace().add_line((i, 0), (i + 1, 0), dxfattribs={"layer": "A"}) for i in range(3)]
+    frames = ((0, 0, 100, 100),)
+    graph = {"planFrames": frames, "indoorPipeLayers": [], "stats": {"indoorUnits": 2, "outdoorUnits": 0, "trees": 0}}
+    candidates = {"A": {"role": "ARCH_BACKGROUND", "status": "SURE"}}
+    layers = [{"name": "A", "textSamples": [], "cadEvidence": {"sheetPaths": {"newPlan": 3}}}]
+    layers.append({"name": "EMPTY", "textSamples": [], "cadEvidence": {"sheetPaths": {"newPlan": 1}}})
+    calls = []
+
+    def build(doc, roles, inp):
+        calls.append(roles["A"])
+        assert roles == inp["layerRoles"]
+        if roles["A"] == "UNKNOWN":
+            return {**graph, "contextualRoles": {e.dxf.handle: "REFRIGERANT_PIPE" for e in lines[:count]}}
+        return {**graph, "indoorPipeLayers": ["a"]}
+
+    monkeypatch.setattr(cad_graph, "build", build)
+    result = role_check.recover_contextual_pipes(doc, layers, {"pipingMode": "NEW_ROUTE"}, graph, candidates)
+    if count == 2:
+        assert calls == ["UNKNOWN", "REFRIGERANT_PIPE"]
+        assert result[1]["A"]["role"] == "REFRIGERANT_PIPE"
+    else:
+        assert calls == ["UNKNOWN"] and result is None
+
+
+def test_visible_unit_recovery_requires_all_placed_units_to_have_membership(monkeypatch):
+    stats = {"indoorUnits": 1, "outdoorUnits": 1}
+    graph = {"planFrames": ((0, 0, 100, 100),), "stats": stats, "systems": [{"graph": {
+        "candidates": [{"kind": "OUTDOOR", "handle": "1", "layer": "A"}], "unitMemberships": [{"handle": "1"}]}}]}
+    candidates = {"A": {"role": "UNKNOWN", "status": "SURE"}}
+    row = {"name": "A", "entityCounts": {"INSERT": 1}, "cadEvidence": {
+        "modelspaceCounts": {"INSERT": 1}, "sheetInserts": {"newPlan": 1}}}
+    monkeypatch.setattr(cad_graph, "build", lambda *args: graph)
+    assert role_check.recover_visible_units(None, [row], {}, graph, candidates)[1]["A"]["role"] == "UNIT_LABEL"
+    graph["systems"][0]["graph"]["unitMemberships"].clear()
+    assert role_check.recover_visible_units(None, [row], {}, graph, candidates) is None
+
+
 @pytest.mark.parametrize("case", ["moved", "rerouted", "frames", "failed", "unchanged", "manual", "reuse", "first"])
 def test_unsafe_trial(monkeypatch, case):
     doc, layers, inp, graph = example()

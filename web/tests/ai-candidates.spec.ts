@@ -96,7 +96,7 @@ test('레이어 역할: 층 수를 미리 채우고, 확인 창은 요약만 보
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('AI 후보 그대로 12개, 담당자가 바꾼 1개, 냉매 배관 1개, 드레인 배관 1개, 장비 라벨 1개, 분기 이음 1개, 층 수 3, 층고 3.6 m');
   await expect(dialog).toContainText('해당 없음 6개는 계통 구성에 쓰지 않습니다.');
-  await expect(dialog).toContainText('확인하지 않은 레이어가 4개 있습니다. 이대로 확정하면 이 레이어는 계통 구성에 쓰지 않습니다.');
+  await expect(dialog).toContainText('확인하지 않은 레이어가 4개 있습니다. 이대로 확정하면 화면에 선택된 역할로 분석합니다.');
   await expect(dialog).not.toContainText('판독에서 제외');
   await page.getByRole('button', { name: '새 분석 생성' }).click();
   await expect(page).toHaveURL(/#review/);

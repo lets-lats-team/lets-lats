@@ -63,6 +63,31 @@ const roleDialog = async (page: Page) => {
   return page.getByRole('dialog');
 };
 
+test('확신이 낮은 계통 후보는 이유와 확인 필요를 보이고 선택된 역할로 제출한다', async ({ page }) => {
+  const posted = await intercept(page, {
+    ...analysis({ pipingMode: 'NEW_ROUTE' }, null),
+    layers: [
+      { name: 'PIPE', entityCounts: { LINE: 5 }, textSamples: [], role: null,
+        aiCandidate: { role: 'REFRIGERANT_PIPE', status: 'UNSURE', evidenceSamples: [], reason: '평면과 계통도의 배관 표기를 확인했습니다', holdCode: null } },
+      { name: 'CONTROL', entityCounts: { LINE: 2 }, textSamples: [], role: null,
+        aiCandidate: { role: 'UNKNOWN', status: 'HELD', evidenceSamples: [], reason: '제어 상세의 선입니다', holdCode: null } },
+    ],
+  });
+  await page.goto('/#layers?p=pr-1');
+  await closeGuide(page);
+  const pipe = page.getByRole('combobox', { name: 'PIPE 역할' });
+  const row = page.locator('tr:visible, .mcard:visible').filter({ has: pipe });
+  await expect(pipe).toHaveValue('REFRIGERANT_PIPE');
+  await expect(row.getByText('확인 필요 · AI 후보: 냉매 배관')).toBeVisible();
+  await expect(row.getByText('평면과 계통도의 배관 표기를 확인했습니다')).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'CONTROL 역할' })).toHaveValue('UNKNOWN');
+  const modal = await roleDialog(page);
+  await expect(modal).toContainText('확인하지 않은 레이어가 2개 있습니다. 이대로 확정하면 화면에 선택된 역할로 분석합니다.');
+  await modal.getByRole('button', { name: '새 분석 생성' }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0].layerRoles).toEqual({ PIPE: 'REFRIGERANT_PIPE', CONTROL: 'UNKNOWN' });
+});
+
 test('다른 배관이 남아도 빠진 확정 역할을 알리고 제출은 직접 선택한다', async ({ page }) => {
   const layerRoles = { MAIN: 'REFRIGERANT_PIPE', AUX: 'REFRIGERANT_PIPE', EQ: 'UNIT_LABEL', OLD: 'UNKNOWN' };
   const topologyHints = { units: [], links: [{ from: [0, 0], to: [4, 0], floors: 0 }] };
