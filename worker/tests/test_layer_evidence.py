@@ -4,8 +4,9 @@ from uuid import uuid4
 import ezdxf
 
 from worker.cad import layer_summary
-from worker import cad_text, jobs
-from worker.layer_evidence import (auxiliary_reason, connected_fitting_hint, control_detail_layers, drain_path_role, enrich_layers, equipment_tag_layers,
+from worker import cad_text, jobs, role_check
+from worker.layer_evidence import (auxiliary_area_layer, auxiliary_reason, connected_fitting_hint, control_detail_layers, drain_path_role, enrich_layers, equipment_tag_layers,
+                                   equipment_text_layers,
                                    mixed_title_schedule_layers, outside_unit_layers, pipe_specification_layer, unrelated_demolition,
                                    recorded_dvm_pipe_role, recorded_riser_hole_role, typed_unit_role,
                                    verified_refrigerant_role, verified_unit_role)
@@ -55,6 +56,59 @@ def test_manufacturer_border_text_and_equipment_pad_are_auxiliary():
     assert auxiliary_reason(border)[0] == "SURE"
     assert auxiliary_reason(pad)[0] == "UNSURE"
     assert auxiliary_reason({**pad, "cadEvidence": {"blocks": {"outdoor": 1}}}) is None
+
+
+def test_auxiliary_area_requires_all_source_text_and_sheet_evidence():
+    doc = ezdxf.new()
+    space = doc.modelspace()
+    layer = "A"
+    space.add_lwpolyline([(0, 0), (10, 0), (10, 10), (0, 10)], dxfattribs={"layer": layer})
+    text = space.add_text("㎡: 3.84", dxfattribs={"layer": layer})
+    row = {"name": layer, "entityCounts": {"LWPOLYLINE": 1, "TEXT": 1}, "textSamples": ["㎡: 3.84"],
+           "cadEvidence": {"modelspaceCounts": {"LWPOLYLINE": 1, "TEXT": 1},
+                           "sheetPaths": {"auxiliaryPlan": 1}, "sheetTexts": {"auxiliaryPlan": 1}}}
+    assert auxiliary_area_layer(doc, row)
+    assert not auxiliary_area_layer(doc, {**row, "cadEvidence": {**row["cadEvidence"], "dvmTypes": {"PIPE": 1}}})
+    assert not auxiliary_area_layer(doc, {**row, "cadEvidence": {**row["cadEvidence"], "xdata": {"LATS_PIPEINDEX": 1}}})
+    text.dxf.text = "냉매배관 철거"
+    assert not auxiliary_area_layer(doc, row)
+    text.dxf.text = "3.84 ㎡"
+    assert not auxiliary_area_layer(doc, {**row, "cadEvidence": {**row["cadEvidence"], "sheetPaths": {"newPlan": 1}}})
+    text.plain_text = lambda: 1 / 0
+    assert not auxiliary_area_layer(doc, row)
+
+
+def test_mixed_text_role_requires_two_distinct_nearby_devices():
+    doc = ezdxf.new()
+    space = doc.modelspace()
+    layer = "INDOOR_TEXT"
+    for x in (0, 100):
+        for text, y in (("EHP", 12), ("7.2", 0), ("설치 주기", -10)):
+            space.add_text(text, dxfattribs={"layer": layer, "height": 8, "insert": (x, y)})
+    rows = [{"name": layer, "entityCounts": {"TEXT": 6}, "cadEvidence": {"modelspaceCounts": {"TEXT": 6}}}]
+    candidates = {layer: {"role": "UNKNOWN", "status": "UNSURE"}}
+    units = [{"handle": str(x), "kind": "INDOOR", "x": x, "y": 0} for x in (0, 100)]
+    graph = {"systems": [{"graph": {"candidates": units}}],
+             "physicalUnitCandidates": [(c["handle"],c["x"],c["y"],c["kind"]) for c in units]}
+    assert equipment_text_layers(doc, rows, graph, candidates) == {layer}
+    for text in space.query("TEXT"):
+        if text.dxf.text == "EHP":
+            text.dxf.text = "GHPS"
+    assert equipment_text_layers(doc, rows, graph, candidates) == set()
+    for text in space.query("TEXT"):
+        if text.dxf.text == "GHPS":
+            text.dxf.text = "EHP"
+    graph["physicalUnitCandidates"].pop()
+    assert equipment_text_layers(doc, rows, graph, candidates) == set()
+
+
+def test_equipment_text_failure_keeps_existing_unreached_pipe_check(monkeypatch):
+    rows = [{"name": name, "entityCounts": {"LINE": 1}, "textSamples": []} for name in ("P1", "P2")]
+    candidates = {name: {"role": "REFRIGERANT_PIPE", "status": "SURE"} for name in ("P1", "P2")}
+    monkeypatch.setattr(role_check.layer_evidence, "equipment_text_layers", lambda *args: 1 / 0)
+    monkeypatch.setattr(jobs.cad_graph, "build", lambda *args, **kwargs: {"indoorPipeLayers": ["p1"], "outdoorPipeLayers": []})
+    jobs.drop_unreached_pipe_layers("test", None, candidates, {}, rows)
+    assert candidates["P2"]["status"] == "HELD"
 
 
 def test_mixed_title_requires_actual_equipment_schedule(monkeypatch):

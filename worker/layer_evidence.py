@@ -1,5 +1,6 @@
 """레이어 역할 판정에 쓰는 도면 내부 근거를 요약한다."""
 from collections import Counter, defaultdict
+import logging
 import math
 import re
 
@@ -7,6 +8,7 @@ from ezdxf.math import Vec2, is_point_in_polygon_2d
 
 from . import cad, cad_geometry, cad_graph, cad_sheets, cad_system_marks, cad_text, sheet_evidence
 
+log = logging.getLogger(__name__)
 
 # 제조사 CAD의 구조를 알려 주는 확장 데이터 이름만 전달한다. 값과 핸들은 보내지 않는다.
 _APPS = frozenset({
@@ -77,6 +79,77 @@ def auxiliary_reason(row):
             and not any(hints.get(key) for key in ("blocks", "sheetUnits", "paths", "dvmTypes"))):
         return "UNSURE", "실외기 설치용 받침을 설명하는 도형입니다"
     return None
+
+
+def auxiliary_area_layer(doc, row):
+    """부대공사 평면에만 배치된 면적 문자와 범위 도형을 확인한다."""
+    hints, counts = row.get("cadEvidence", {}), row["entityCounts"]
+    paths = sum(counts.get(kind, 0) for kind in ("LWPOLYLINE", "POLYLINE"))
+    texts = sum(counts.get(kind, 0) for kind in ("TEXT", "MTEXT"))
+    if (not paths or not texts or paths + texts != sum(counts.values()) or counts != hints.get("modelspaceCounts")
+            or hints.get("sheetPaths") != {"auxiliaryPlan": paths}
+            or hints.get("sheetTexts") != {"auxiliaryPlan": texts}
+            or any(hints.get(key) for key in ("paths", "blocks", "dvmTypes", "dvmFields", "xdata"))):
+        return False
+    try:
+        values = [cad._clean(e.plain_text()) for e in doc.modelspace() if e.dxftype() in ("TEXT", "MTEXT")
+                  and cad._clean(e.dxf.layer).casefold() == row["name"].casefold()]
+    except Exception:
+        log.warning("부대공사 면적 문자를 확인하지 못함", exc_info=True)
+        return False
+    area = r"(?:㎡|M²|M2)"
+    number = r"\d+(?:\.\d+)?"
+    return len(values) == texts and all(re.fullmatch(
+        rf"(?:{area}\s*[:=]?\s*{number}|{number}\s*{area})", value, re.I) for value in values)
+
+
+def equipment_text_layers(doc, layers, graph, candidates):
+    """실제 장비 옆에서 반복되는 종류와 용량 문자 묶음을 확인한다."""
+    possible = {}
+    for row in layers:
+        name, hints = row["name"], row.get("cadEvidence", {})
+        c = candidates.get(name)
+        kinds = cad_geometry.unit_kinds(name)
+        if (c and c["role"] in ("UNKNOWN", "ANNOTATION") and c["status"] != "HELD"
+                and "DEMOLITION" not in (c.get("disagreedRoles") or ()) and len(kinds) == 1 and not _NON_PLAN.search(name)
+                and row["entityCounts"] == hints.get("modelspaceCounts")
+                and set(row["entityCounts"]) <= {"TEXT", "MTEXT"}
+                and set(hints.get("sheetTexts", {})) <= {"newPlan"}):
+            possible[name] = next(iter(kinds))
+    if not possible:
+        return set()
+    physical = set(map(tuple, graph.get("physicalUnitCandidates", ())))
+    units = {(c["x"], c["y"], c["kind"]) for s in graph.get("systems", ()) for c in s["graph"].get("candidates", ())
+             if (c.get("handle"), c["x"], c["y"], c["kind"]) in physical}
+    if not units:
+        return set()
+    labels = defaultdict(list)
+    names = {name.casefold(): name for name in possible}
+    for label in cad_text.labels(doc, {}):
+        if not label.group and label.height > 0 and label.layer.casefold() in names:
+            labels[names[label.layer.casefold()]].append(label)
+    result = set()
+    for name, kind in possible.items():
+        matches = []
+        local = labels[name]
+        capacities = [label for label in local if cad_system_marks._capacity("".join(label.text.upper().split())) is not None]
+        for anchor in local:
+            text = "".join(anchor.text.upper().split())
+            if not (re.fullmatch(r"(?:EHP|EHPS|GHP)", text) or cad_system_marks._kind(text) == kind):
+                continue
+            h = anchor.height
+            near = [label for label in capacities if abs(label.x-anchor.x) <= h
+                    and .4*h < abs(label.y-anchor.y) <= 3*h and .8*h <= label.height <= 1.2*h]
+            if len(near) != 1:
+                continue
+            mid = ((anchor.x+near[0].x)/2, (anchor.y+near[0].y)/2)
+            nearby = sorted((math.dist(mid, unit[:2]), unit) for unit in units if math.dist(mid, unit[:2]) <= 6*h)
+            if nearby and nearby[0][1][2] == kind and (len(nearby) == 1 or nearby[0][0] < nearby[1][0]):
+                matches.append((near[0].handle, nearby[0][1]))
+        usage = Counter(handle for handle, _ in matches)
+        if len({unit for handle, unit in matches if usage[handle] == 1}) >= 2:
+            result.add(name)
+    return result
 
 
 def equipment_tag_layers(doc, layers):

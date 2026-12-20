@@ -636,6 +636,95 @@ def test_3_no_outdoor_preserves_component_for_review():
     assert (out["stats"]["unknownUnits"], out["stats"]["isolatedIndoor"]) == (1, 1)
 
 
+def test_isolated_manufacturer_units_remain_visible_without_resolving_duplicate_owner():
+    doc = blank()
+    space = doc.modelspace()
+    for i in range(2):
+        unit(space, (1000 * i, 0), "OUTDOOR", OBJECT_ID=10)
+    expected = {unit(space, (1000*i, 5000), OBJECT_ID=20, OWNER_ID=10, MARK_HANDLE="FFFF").dxf.handle
+                for i in range(52)}
+    unit(space, (0, 5000), OBJECT_ID=20, OWNER_ID=10, MARK_HANDLE="FFFF")
+    empty = space.add_blockref("MK", (0, 10000), dxfattribs={"layer": "ID"})
+    xdata(empty, OBJECT_TYPE="INDOOR", OBJECT_ID=20, OWNER_ID=10)
+    for i in range(3):
+        line(space, (1000*i, -5000), (1000*(i+1), -5000))
+    out = cg.build(doc, ROLES, {})
+    held = [s["graph"] for s in out["systems"] if s["graph"]["holdReason"] == "NO_OUTDOOR"]
+    assert len(held) == len(expected) + 1
+    assert held[0]["pipes"] and not held[0]["candidates"]
+    assert {c["handle"] for graph in held[1:] for c in graph["candidates"]} == expected
+    assert all(len(graph["candidates"]) == 1 and not graph["pipes"] and not graph["segments"]
+               and not graph.get("automaticLinks") for graph in held[1:])
+    assert all("root" not in graph for graph in held)
+
+
+def test_isolated_equipment_keeps_existing_short_pipe_recovery():
+    doc, roles, inp = middle_gap()
+    space = doc.modelspace()
+    for i in range(48):
+        unit(space, (0, 5000+i*1200))
+        line(space, (0, 5000+i*1200), (1000, 5000+i*1200))
+    before = cg.build(doc, roles, inp)
+    assert 1600 in open_ends(before)
+    unit(space, (1000, -5000), OBJECT_ID=20, OWNER_ID=99)
+    after = cg.build(doc, roles, inp)
+    assert after["systems"][:-1] == before["systems"]
+    assert 1600 in open_ends(after)
+    assert after["systems"][-1]["graph"]["holdReason"] == "NO_OUTDOOR"
+
+
+def test_isolated_duplicate_parent_copy_preserves_distinct_floor_and_location():
+    doc = blank()
+    doc.appids.add("LATS_IDUEXDATA")
+    space = doc.modelspace()
+    floor = doc.blocks.new("FL")
+    floor.add_attdef("FLOOR", (0, 0))
+    child = floor.add_blockref("UNITB", (200, 200), dxfattribs={"layer": "ID"})
+    xdata(child, OBJECT_ID=20)
+    child.set_xdata("LATS_IDUEXDATA", [(1070, 1)])
+    for at, level in (((0, 0), "1F"), ((0, 0), "1F"), ((0, 0), "2F"), ((2000, 0), "1F")):
+        space.add_blockref("FL", at).add_auto_attribs({"FLOOR": level})
+    for _ in range(2):
+        ref = space.add_blockref("UNITB", (4000, 0), dxfattribs={"layer": "ID"})
+        xdata(ref, OBJECT_ID=20)
+        ref.set_xdata("LATS_IDUEXDATA", [(1070, 1)])
+    result = cg.build(doc, ROLES, {}, collect_units=True)
+    assert result["stats"]["indoorUnits"] == result["stats"]["isolatedIndoor"] == 6
+    assert len(result["comparisonUnits"]) == 6
+    assert len(result["systems"]) == 4
+    assert all(s["graph"]["holdReason"] == "NO_OUTDOOR" for s in result["systems"])
+    assert sum("복사본" in " ".join(s["graph"].get("connectionReasons", ())) for s in result["systems"]) == 2
+    hinted = cg.build(doc, ROLES, {"topologyHints": {"units": [{"x": 4000, "y": 0, "kind": "INDOOR"}]}})
+    assert hinted["stats"]["unmatchedUnitHints"] == 0 and len(hinted["systems"]) == 4
+
+
+def test_isolated_copy_does_not_choose_between_ambiguous_pipe_contacts():
+    doc = blank()
+    space = doc.modelspace()
+    unit(space, (0, 0), "OUTDOOR")
+    unit(space, (1000, 0))
+    unit(space, (1000, 0))
+    line(space, (0, 0), (1000, 0))
+    result = cg.build(doc, ROLES, {})
+    assert not result["stats"]["trees"]
+    assert result["stats"]["indoorUnits"] == 2
+    assert sum(c["kind"] == "INDOOR" for s in result["systems"] for c in s["graph"]["candidates"]) == 1
+
+
+def test_copied_floor_with_pipe_groups_keeps_both_systems_and_isolated_units():
+    doc = blank()
+    floor = doc.blocks.new("FL")
+    unit(floor, (0, 0), "OUTDOOR", OBJECT_ID=10)
+    unit(floor, (1000, 0), OBJECT_ID=20, OWNER_ID=10)
+    unit(floor, (2000, 2000), OBJECT_ID=30, OWNER_ID=10)
+    line(floor, (0, 0), (1000, 0))
+    for _ in range(2):
+        doc.modelspace().add_blockref("FL", (0, 0))
+    result = cg.build(doc, ROLES, {})
+    assert result["stats"]["trees"] == 2
+    assert sum(s["graph"].get("holdReason") == "NO_OUTDOOR" for s in result["systems"]) == 2
+
+
 def test_4_chained_loose_ends_are_open_in_any_order():
     import itertools
     pipes = [[(0, 0), (5000, 0)], [(5000.75, 0), (5000.75, 3000)], [(5001.5, 0), (5001.5, -3000)]]
@@ -928,7 +1017,11 @@ def test_model_space_pipe_joins_floor_block_only_when_unique(copies, reason):
         doc.modelspace().add_blockref("FL", (0, 0))
     line(doc.modelspace(), (0, 0), (1000, 0))
     out = cg.build(doc, ROLES, {})
-    assert {s["graph"].get("holdReason") for s in out["systems"]} == {reason}
+    outdoor = [s["graph"] for s in out["systems"] if any(c["kind"] == "OUTDOOR" for c in s["graph"]["candidates"])]
+    assert len(outdoor) == copies and {g.get("holdReason") for g in outdoor} == {reason}
+    isolated = [s["graph"] for s in out["systems"] if s["graph"].get("holdReason") == "NO_OUTDOOR"]
+    assert len(isolated) == copies - 1
+    assert all(not g["pipes"] and not g["segments"] and len(g["candidates"]) == 1 for g in isolated)
 
 
 def test_unused_last_bulge_is_not_unreadable():

@@ -32,7 +32,7 @@ from .roles.contract import LAYER_ROLES, DocumentRef, normalize_text
 
 log = logging.getLogger("worker")
 
-PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-17 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
+PARSER_VERSION = f"s1-dwg2 s2-attrib1 floor1 s3s4-18 s9-4 doc3 ezdxf {ezdxf.__version__}"   # 파서 버전이 바뀌면 결과 재사용 키도 바뀐다.
 MODULE_VERSION = "shd-s8 4"
 MAX_ATTEMPTS = 3                # API의 AnalysisController.MAX_ATTEMPTS와 같다
 LEASE = "10 minutes"            # 가장 긴 단계(변환 300초)보다 넉넉하다
@@ -294,6 +294,11 @@ def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict, la
                 candidate.update(role="DRAIN_PIPE", status="UNSURE", holdCode=None, evidenceSamples=[],
                                  reason="드레인 표기와 신설 평면의 배관 선 또는 제조사 드레인 기록을 확인했습니다")
                 candidate.pop("disagreedRoles", None)
+            if (candidate and candidate["role"] == "DEMOLITION" and candidate["status"] != "HELD"
+                    and layer_evidence.auxiliary_area_layer(doc, row)):
+                candidate.update(role="UNKNOWN", status="SURE", holdCode=None, evidenceSamples=[],
+                                 reason="부대공사 평면에 있는 면적 문자와 공사 범위 도형입니다")
+                candidate.pop("disagreedRoles", None)
             if not candidate or candidate["status"] != "SURE":
                 continue
             if candidate["role"] == "DEMOLITION" and layer_evidence.unrelated_demolition(row):
@@ -304,7 +309,8 @@ def drop_unreached_pipe_layers(job_id: str, doc, candidates: dict, inp: dict, la
         strict = build(True)
         full = build(False) if any(c["status"] == "HELD" and c["role"] != "UNKNOWN" for c in candidates.values()) else strict
         for check in (role_check.recover_candidates, role_check.recover_contextual_pipes,
-                      role_check.recover_partial_candidates, role_check.recover_visible_units):
+                      role_check.recover_partial_candidates, role_check.recover_visible_units,
+                      role_check.recover_equipment_text):
             if not layers or strict.get("planFrames") != full.get("planFrames"):
                 break
             recovery = check(doc, layers, inp, strict, candidates)

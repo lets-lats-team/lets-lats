@@ -6,7 +6,7 @@ from collections import Counter
 
 from ezdxf.math import Matrix44
 
-from . import cad_geometry, cad_graph, cad_plan_links, cad_sheets, cad_terminals
+from . import cad_geometry, cad_graph, cad_plan_links, cad_sheets, cad_terminals, layer_evidence
 from .roles.contract import normalize_text
 from .roles.l1_layer.checks import LINE_TYPES
 from .roles.l1_layer.module import diagram_copies
@@ -336,6 +336,27 @@ def recover_visible_units(doc, layers, inp, graph, candidates):
                                                 for key in ("indoorUnits", "outdoorUnits"))):
         return None
     return trial, changes
+
+
+def recover_equipment_text(doc, layers, inp, graph, candidates):
+    try:
+        names = layer_evidence.equipment_text_layers(doc, layers, graph, candidates)
+        if not names:
+            return None
+        roles = {**selected_roles(layers, candidates), **dict.fromkeys(names, "UNIT_LABEL")}
+        trial = cad_graph.build(doc, roles, {**inp, "layerRoles": roles}, select_unconfirmed_plans=True)
+    except Exception:
+        log.warning("장비 문자 근거를 추가로 확인하지 못함", exc_info=True)
+        return None
+    fields = ("candidates", "automaticLinks", "pipes", "segments")
+    before = [[s["graph"].get(field, []) for field in fields] for s in graph["systems"]]
+    after = [[s["graph"].get(field, []) for field in fields] for s in trial["systems"]]
+    if (_added_trees(graph, trial) != [] or any(trial["stats"][key] != graph["stats"][key]
+                                               for key in ("indoorUnits", "outdoorUnits", "unknownUnits")) or before != after):
+        return None
+    return trial, {name: {"role": "UNIT_LABEL", "status": "UNSURE", "holdCode": None, "evidenceSamples": [],
+                           "reason": "실제 장비 옆에서 반복되는 장비 형식과 용량 문자를 확인했습니다. 다른 주기가 섞여 있는지 확인해 주세요"}
+                   for name in names}
 
 
 def recover_contextual_pipes(doc, layers, inp, graph, candidates):
