@@ -1035,6 +1035,135 @@ def test_pit_self_missing_and_duplicate_parent_are_not_risers(change):
     assert system(run(drawing(**change)))["graph"]["holdReason"] == "DISCONNECTED"
 
 
+@pytest.mark.parametrize("change", [
+    None, "recorded_height", "manual", "different_system", "different_pipe", "wrong_pipe_record", "duplicate_root",
+    "third_connected", "missing_port", "parent_conflict", "different_root_pipe", "wrong_unit_owner",
+    "invalid_pipe_id", "invalid_port", "missing_system_root",
+    "conflicting_system_id", "zero_padded_root", "zero_padded_scope_root", "conflicting_pipe_system",
+    "conflicting_unit_system", "duplicate_pit_record", "duplicate_pipe_record",
+    "duplicate_unit_record", "remote_pipe_conflict", "normalized_lower",
+    "paired_pipe_conflict", "paired_pipe_id_conflict", "duplicate_owner_record",
+    "owner_alias_conflict", "duplicate_outdoor_object_record",
+    "duplicate_owner_fallback", "unknown_owner_outdoor_alias", "normalized_manual",
+    "duplicate_owner_manual", "legacy_record",
+])
+def test_recorded_dvm_root_lower_pair(change):
+    doc = blank()
+    doc.blocks.new("PITB").add_point((0, 0))
+    m = doc.modelspace()
+    outdoor = unit(m, (0, 0), "OUTDOOR", SYSTEM_ID="7")
+    indoor = unit(m, (10000, 0), SYSTEM_ID="8" if change == "wrong_unit_owner" else "7")
+    if change == "conflicting_unit_system":
+        xdata(indoor, OBJECT_TYPE="INDOOR", SYSTEM_ID="7", SCHK_SYSTEM_ID=8)
+    if change == "duplicate_unit_record":
+        xdata(indoor, OBJECT_TYPE="INDOOR", SYSTEM_ID="8")
+        indoor.set_xdata("DVM", [*indoor.get_xdata("DVM"), (1000, "SYSTEM_ID"), (1000, "7")])
+    if change in ("duplicate_owner_record", "duplicate_owner_fallback", "duplicate_owner_manual"):
+        xdata(indoor, OBJECT_TYPE="INDOOR", OWNER_ID="8")
+        indoor.set_xdata("DVM", [*indoor.get_xdata("DVM"), (1000, "OWNER_ID"), (1000, "7")])
+    if change == "duplicate_owner_fallback":
+        xdata(outdoor, OBJECT_TYPE="OUTDOOR", OBJECT_ID="7")
+    if change == "legacy_record":
+        xdata(outdoor, OBJECT_TYPE="OUTDOOR", OBJECT_ID="7")
+        xdata(indoor, OBJECT_TYPE="INDOOR", OWNER_ID="7")
+    if change == "owner_alias_conflict":
+        xdata(indoor, OBJECT_TYPE="INDOOR", objectidOD="8", OWNER_ID="7")
+    if change in ("duplicate_outdoor_object_record", "unknown_owner_outdoor_alias"):
+        xdata(outdoor, OBJECT_TYPE="OUTDOOR", OBJECT_ID="8")
+        if change == "unknown_owner_outdoor_alias":
+            xdata(outdoor, OBJECT_TYPE="OUTDOOR", OWNER_ID="0", OBJECT_ID="8")
+        outdoor.set_xdata("DVM", [*outdoor.get_xdata("DVM"), (1000, "objectId"), (1000, "7")])
+    if change == "recorded_height":
+        doc.appids.new("LATS_VERLOC")
+        for ref, kind, height in ((outdoor, 6, 0.0), (indoor, 3, -7.0)):
+            ref.set_xdata("LATS_VERLOC", [(1002, "{"), (1070, 4), (1070, kind),
+                                          (1040, 0.0), (1040, height), (1040, 0.0), (1002, "}")])
+
+    def pit(at, position, **overrides):
+        data = dict(SYSTEM_ID="7", PIT_ID=1, PARENT_PITID=-1, PORT_NO=1,
+                    SCHK_PIT_POS=position, SCHK_PIPE_ID="42")
+        data.update(overrides)
+        if change == "legacy_record":
+            del data["SYSTEM_ID"], data["SCHK_PIPE_ID"]
+            data["OD_ID"] = 7
+        if change == "invalid_pipe_id":
+            data["SCHK_PIPE_ID"] = "?"
+        if change == "invalid_port":
+            data["PORT_NO"] = " "
+        if change == "missing_port" and position == "ROOT":
+            del data["PORT_NO"]
+        if change == "conflicting_system_id" and position == "ROOT":
+            data["SCHK_SYSTEM_ID"] = 8
+        xdata(m.add_blockref("PITB", at, dxfattribs={"layer": "PIT"}), **data)
+
+    pit((1000, 0), "ROOT")
+    pit((9000, 0), "LOWER", SYSTEM_ID={"different_system": "8", "normalized_lower": "007",
+                                      "normalized_manual": "007"}.get(change, "7"),
+        SCHK_PIPE_ID="43" if change == "different_pipe" else "42",
+        PARENT_PITID=2 if change == "parent_conflict" else -1)
+    pit((5000, 2000), "ROOT" if change in ("duplicate_root", "different_root_pipe") else "LOWER",
+        SCHK_PIPE_ID="43" if change == "different_root_pipe" else "42")
+    if change == "missing_system_root":
+        xdata(m.add_blockref("PITB", (5000, 4000), dxfattribs={"layer": "PIT"}),
+              SCHK_SYSTEM_ID=7, PIT_ID=1, SCHK_PIT_POS="ROOT", SCHK_PIPE_ID="42", PORT_NO=1, PARENT_PITID=-1)
+    if change in ("zero_padded_root", "zero_padded_scope_root"):
+        pit((5000, 4000), "ROOT", PIT_ID="01" if change == "zero_padded_root" else 1,
+            SYSTEM_ID="007" if change == "zero_padded_scope_root" else "7")
+    if change == "duplicate_pit_record":
+        ref = m.add_blockref("PITB", (5000, 4000), dxfattribs={"layer": "PIT"})
+        xdata(ref, SYSTEM_ID="7", PIT_ID=1, SCHK_PIT_POS="ROOT", SCHK_PIPE_ID="42", PORT_NO=1, PARENT_PITID=-1)
+        ref.set_xdata("DVM", [*ref.get_xdata("DVM"), (1000, "PIT_ID"), (1071, 2)])
+
+    def pipe(a, b, pipe_id="42"):
+        e = m.add_lwpolyline([a, b], dxfattribs={"layer": "PIPE"})
+        xdata(e, SCHK_SYSTEM_ID=7, SCHK_PIPE_ID="?" if change == "invalid_pipe_id" else pipe_id)
+        if change == "conflicting_pipe_system":
+            xdata(e, SYSTEM_ID="8", SCHK_SYSTEM_ID=7, SCHK_PIPE_ID=pipe_id)
+        if change == "duplicate_pipe_record":
+            xdata(e, SCHK_SYSTEM_ID=7, SCHK_PIPE_ID="43")
+            e.set_xdata("DVM", [*e.get_xdata("DVM"), (1000, "SCHK_PIPE_ID"), (1000, pipe_id)])
+
+    if change == "remote_pipe_conflict":
+        remote = m.add_lwpolyline([(0, 0), (500, 0)], dxfattribs={"layer": "PIPE"})
+        xdata(remote, SCHK_SYSTEM_ID=8, SCHK_PIPE_ID="41")
+        pipe((500, 0), (1000, 0))
+    else:
+        pipe((0, 0), (1000, 0))
+    if change in ("paired_pipe_conflict", "paired_pipe_id_conflict"):
+        companion = m.add_lwpolyline([(0, 0), (500, 50), (1000, 0)], dxfattribs={"layer": "PIPE"})
+        xdata(companion, SCHK_SYSTEM_ID=8 if change == "paired_pipe_conflict" else 7, SCHK_PIPE_ID="43")
+    pipe((9000, 0), (10000, 0), "43" if change == "wrong_pipe_record" else "42")
+    if change == "third_connected":
+        unit(m, (6000, 2000), SYSTEM_ID="7")
+        pipe((5000, 2000), (6000, 2000))
+
+    inp = {"layerRoles": ROLES, "pipingMode": "NEW_ROUTE", "floorHeightM": 3.5}
+    manual = change in ("manual", "normalized_manual", "duplicate_owner_manual")
+    if manual:
+        inp["topologyHints"] = {"links": [{"from": [1000, 0], "to": [9000, 0], "floors": -2}]}
+    result = cg.build(doc, ROLES, inp)
+    if manual:
+        assert result["stats"]["trees"] == 1
+        assert not result["automaticRiserLinks"]
+        seg, = result["systems"][0]["graph"]["segments"]
+        assert (seg["lengthM"], seg["heightDiffM"]) == (9.0, -7.0)
+    elif change == "legacy_record":
+        assert result["stats"]["trees"] == 1
+        assert not result["automaticRiserLinks"]
+    elif change and change not in ("recorded_height", "normalized_lower"):
+        assert result["stats"]["trees"] == 0
+        assert not result["automaticRiserLinks"]
+    else:
+        assert result["stats"]["trees"] == 1
+        assert len(result["automaticRiserLinks"]) == 1
+        assert result["automaticRiserLinks"][0]["floors"] is None
+        values = items(result["systems"][0])
+        assert values["seg-1:length"]["original"]["lengthM"] is None
+        assert values["seg-1:length"]["holdCode"] == "CAD_NO_RISER_FLOORS"
+        assert values["seg-1:height"]["original"]["heightDiffM"] is None
+        assert values["seg-1:height"]["holdCode"] == "CAD_NO_RISER_FLOORS"
+
+
 @pytest.mark.parametrize("copies, reason", [(1, None), (2, "DISCONNECTED")])
 def test_model_space_pipe_joins_floor_block_only_when_unique(copies, reason):
     doc = blank()

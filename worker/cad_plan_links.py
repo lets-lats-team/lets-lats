@@ -214,6 +214,7 @@ def connect(g):
         return
     for source, target, through, hp, levels, number, floor in _numbers(g.r):
         if (source in g.note_terminal_kinds or target in g.note_terminal_kinds or
+                {source, target} & g.recorded_riser_ends or
                 any(g.adj.get(v) for v in through) or any(g.kind.get(v) != "PASS" or len(g.adj[v]) != 1
                                                       for v in (source, target))):
             continue

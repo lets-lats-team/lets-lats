@@ -1169,7 +1169,7 @@ def _riser_recommendation(g, root, a, b, delta, reason, handles, source=(), stro
                           choice_group=None, allow_confirmation=True):
     from . import cad_graph as cg
 
-    if a in g.note_terminal_kinds or b in g.note_terminal_kinds:
+    if a in g.note_terminal_kinds or b in g.note_terminal_kinds or {a, b} & g.recorded_riser_ends:
         return False
     row = _riser_row(g, a, b, delta, reason, handles)
     key = row["candidate"]
@@ -1551,7 +1551,7 @@ def _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allo
         box = boxes[0]
         ends[number].append((verts, edges, units, end, box, handles))
         floor = frames[box]
-        if floor not in levels or end in g.note_terminal_kinds:
+        if floor not in levels or end in g.note_terminal_kinds or end in g.recorded_riser_ends:
             continue
         _, port_conflict = _source_port(g, end, ports, ambiguous_ports)
         blocked = _source_blocked(g, edges)
@@ -1643,6 +1643,9 @@ def _connect_zoned_ports(g, labels, frames, plan_tags, attrs, owner, hints, allo
         if any(g.edges[e][2][0] == "pipe" and g.r.pipes[g.edges[e][2][1]].handle in
                (g.r.pipe_ends.keys() | g.r.pipe_owners.keys()) for e in upper[1] | lower[1]):
             hold("도면에 기록된 배관 연결을 확인해야 합니다.")
+            continue
+        if {a, b} & g.recorded_riser_ends:
+            hold("도면에 기록된 입상 연결을 확인해야 합니다.")
             continue
         if any(v in g.note_terminal_kinds for v in (a,b)):
             hold("기존 접속 또는 추후 공사 배관 끝을 확인해야 합니다.")
@@ -2248,6 +2251,9 @@ def _connect_plans(g, labels, attrs, hints, model_kinds, powers, frames, borders
             _weak_risers(g, roots, parts, levels, diagram[name],
                          f"계통도와 이름표 {name}의 소속이 같습니다. 여러 열린 끝에서 이을 곳을 확인해 주세요.", confirmations_only)
             hold("실외기나 실내기 쪽 배관의 열린 끝을 하나로 정할 수 없습니다.")
+            continue
+        if {a, b} & g.recorded_riser_ends:
+            hold("도면에 기록된 입상 연결을 확인해야 합니다.")
             continue
         if any(v in g.note_terminal_kinds for v in (a, b)):
             hold("기존 접속 또는 추후 공사 배관 끝을 확인해야 합니다.")

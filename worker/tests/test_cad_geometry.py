@@ -1358,6 +1358,7 @@ def fake_measure(risers=(), delta=None, planar=4.0, tags=(), lats_mm=None, legen
         a, b = (k + 1, k + 2) if direction > 0 else (k + 2, k + 1)
         edges.append((a, b, ("riser", None if k in unknown else 0 if direction == 0 else 1)))
     g = SimpleNamespace(edges=edges, directed_risers=set(range(1, len(edges))) - {k + 1 for k in undirected}, parallel={}, paired_lengths={}, module_feeds={},
+                        recorded_pair_risers=set(),
                         other=lambda e, v: edges[e][1] if edges[e][0] == v else edges[e][0])
     pipe = cg.Pipe("A1", "", [(0, 0, 0), (planar, 0, 0)], tags=list(tags), lats_mm=lats_mm, diameters=set(diameters))
     return cg._measure(g, SimpleNamespace(pipes=[pipe]), 0, list(range(len(edges))), legend or {}, 1.0, floor_h, delta, level_differs, height_offset)
