@@ -4,6 +4,23 @@ import { a03Body, reanalysisBody } from '../src/lib/reanalysis';
 import { brokenTopology } from '../src/api/mock/topology';
 import { canAddLinks, connectionPartners, groupSelected, holdLabel, linkScope, linkSummary } from '../src/lib/topology';
 
+async function camera(page: Page) {
+  return page.locator('.tv-svg').evaluate((el: SVGSVGElement) => {
+    const view = el.viewBox.baseVal;
+    const rect = el.getBoundingClientRect();
+    return { x: view.x + view.width / 2, y: view.y + view.height / 2, scale: view.width / rect.width, width: rect.width };
+  });
+}
+
+async function expectSameCamera(page: Page, before: Awaited<ReturnType<typeof camera>>) {
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect.poll(async () => {
+    const after = await camera(page);
+    return Math.max(Math.abs(after.x - before.x) / before.scale, Math.abs(after.y - before.y) / before.scale,
+      Math.abs(after.scale / before.scale - 1) * 1000);
+  }, { timeout: 5000 }).toBeLessThan(1);
+}
+
 /* ---------- 본문 · 맞춰 보기 (브라우저 없이) ---------- */
 
 const analysis = {
@@ -240,6 +257,11 @@ test.describe('같은 층 연결 후보', () => {
     await expect(page.locator('.lk-step')).toContainText('접속 (100, 100 mm)');
     await expect(page.getByRole('img', { name: '도면 원문 위치' })).toBeVisible();
     await expect(page.locator('.lk-step')).toContainText('기존 배관 구간 길이 확인 필요');
+    await page.getByRole('button', { name: '확대', exact: true }).click();
+    const before = await camera(page);
+    await page.locator('.lk-step').getByRole('button', { name: '닫기', exact: true }).click();
+    await expect(page.getByRole('img', { name: '도면 원문 위치' })).toHaveCount(0);
+    await expectSameCamera(page, before);
   });
 
   test('배관 잇기는 설치와 철거 평면을 구분하고 선택한 층의 배관만 강조한다', async ({ page }) => {
@@ -536,11 +558,15 @@ test.describe('같은 층 연결 후보', () => {
     const hints: TopologyHints = { links:[{from:[100,100],to:[150,100],floors:0}], units:[] };
     const posted = await show(page, t, hints);
     await page.getByLabel('작업 계통').selectOption('open:ODU-A');
+    await page.getByRole('button', { name: '확대', exact: true }).click();
+    await page.getByRole('button', { name: '확대', exact: true }).click();
+    const before = await camera(page);
     await page.locator('.tv-svg').getByRole('button', { name:'PIPE-A 열린 끝' }).press('Enter');
     const step = page.locator('.lk-step');
     await expect(step).toContainText('현재 작업 계통에 이을 수 있는 상대가 없습니다');
     await expect(step).not.toContainText('진하게 표시된 끝이나 실외기를 누르세요');
     await step.getByRole('button', { name:'전체 계통에서 상대 찾기' }).click();
+    await expectSameCamera(page, before);
     await expect(page.getByLabel('작업 계통')).toHaveValue('');
     await expect(step).toContainText('PIPE-A의 끝을 골랐습니다');
     await expect(step).toContainText('이을 수 있는 상대가 1곳');
@@ -551,6 +577,153 @@ test.describe('같은 층 연결 후보', () => {
     await page.getByRole('dialog',{name:'배관 잇기 적용'}).getByRole('button',{name:'적용'}).click();
     await expect.poll(()=>posted.length).toBe(1);
     expect(posted[0]).toMatchObject({topologyHints:{links:[hints.links[0],{from:[500,500],to:[900,900],floors:-1}]}});
+  });
+
+  test('추천 양끝 도구가 층 목록과 겹치지 않고 잇기 다음 추천 및 취소가 확대를 유지한다', async ({ page, isMobile }) => {
+    if (isMobile) await page.setViewportSize({ width: 360, height: 640 });
+    const t = brokenTopology();
+    const { minX, minY, maxX, maxY } = t.bounds;
+    const mid = (minY + maxY) / 2;
+    t.floorRegions = [
+      { id: 'floor', floor: '1층', label: '1층', level: 1, purpose: 'INSTALLATION', outline: [[minX,minY],[maxX,minY],[maxX,mid],[minX,mid]] },
+      { id: 'roof', floor: '옥상', label: '옥상', level: 2, purpose: 'INSTALLATION', outline: [[minX,mid],[maxX,mid],[maxX,maxY],[minX,maxY]] },
+    ];
+    for (const i of [0, 1]) {
+      const from = t.fragments[i].terminals.find(p => p.kind === 'OPEN')!;
+      const to = t.fragments[i + 3].terminals.find(p => p.kind === 'OPEN')!;
+      t.fragments[i].suggestions = [{ from: [from.x, from.y], to: [to.x, to.y], floors: -1,
+        candidate: `RISER-1234567890abcde${i}`, strong: true, fromLabel: `옥상 실외기 ${i+1}`, toLabel: `1층 실내기 ${i+1}` }];
+    }
+    await show(page, t);
+    if (isMobile) await page.getByRole('button', { name: '추천 2' }).click();
+    await page.locator('.lk-recommend-card').first().getByRole('button', { name: /옥상 실외기 1/ }).click();
+    const tools = page.locator('.tv-tools');
+    const start = tools.getByRole('button', { name: '출발 끝 확대', exact: true });
+    const end = tools.getByRole('button', { name: '도착 끝 확대', exact: true });
+    await expect(start).toBeVisible({ timeout: 3000 });
+    await expect(end).toBeVisible();
+    const floor = (await page.locator('.floor-picker').boundingBox())!;
+    const first = (await start.boundingBox())!;
+    const last = (await end.boundingBox())!;
+    const drawing = (await page.locator('.tv').boundingBox())!;
+    expect(first.y).toBeGreaterThanOrEqual(floor.y + floor.height - 1);
+    expect(last.y + last.height).toBeLessThanOrEqual(drawing.y + drawing.height + 1);
+    await start.click();
+    const startCamera = await camera(page);
+    await end.click();
+    const endCamera = await camera(page);
+    expect(Math.hypot(startCamera.x - endCamera.x, startCamera.y - endCamera.y)).toBeGreaterThan(1000);
+    await tools.getByRole('button', { name: '확대', exact: true }).click();
+    const before = await camera(page);
+    await page.locator('.lk-step').getByRole('button', { name: '잇기', exact: true }).click();
+    await expect(page.locator('.lk-step')).toContainText('옥상 실외기 2');
+    await expectSameCamera(page, before);
+    await page.locator('.lk-step').getByRole('button', { name: '취소', exact: true }).click();
+    await expectSameCamera(page, before);
+    await page.locator('.tv-svg').getByRole('button', { name: 'PIPE-3 열린 끝' }).press('Enter');
+    await expect(page.locator('.lk-step')).toContainText('끝을 골랐습니다');
+    await expectSameCamera(page, before);
+    await page.locator('.lk-step').getByRole('button', { name: '취소 (Esc)' }).click();
+    if (isMobile) await page.getByRole('button', { name: '지정 1' }).click();
+    await page.getByRole('button', { name: '되돌리기' }).click();
+    if (isMobile) await page.locator('.lk-tabs').getByRole('button', { name: '도면' }).click();
+    await expectSameCamera(page, before);
+    await expect(page.getByRole('button', { name: /적용.*새 분석 \(0\)/ })).toBeDisabled();
+    if (isMobile) {
+      await page.setViewportSize({ width: 640, height: 360 });
+      await expectSameCamera(page, before);
+      await page.getByRole('button', { name: '전체 보기', exact: true }).click();
+      await page.locator('.tv-svg').getByRole('button', { name: 'PIPE-1 열린 끝' }).tap();
+      await expect(page.locator('.lk-step')).toContainText('PIPE-1의 끝을 골랐습니다');
+    }
+  });
+
+  test('PC 좌우 패널은 독립적으로 접히며 전용 버튼 공간과 실제 도면 배율을 유지한다', async ({ page, isMobile }) => {
+    test.skip(isMobile, 'PC는 좌우 패널, 휴대폰은 기존 탭 사용');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await show(page, brokenTopology());
+    const left = page.locator('.lk-left-toggle');
+    const right = page.locator('.lk-right-toggle');
+    const leftPanel = page.locator('.lk-list');
+    const rightPanel = page.locator('.lk-hints');
+    const drawing = page.locator('.lk-draw');
+    await expect(left).toBeVisible({ timeout: 3000 });
+    await expect(right).toBeVisible();
+    const l = (await leftPanel.boundingBox())!, r = (await rightPanel.boundingBox())!;
+    const d = (await drawing.boundingBox())!, lt = (await left.boundingBox())!, rt = (await right.boundingBox())!;
+    expect(lt.x).toBeGreaterThan(l.x + l.width);
+    expect(lt.x + lt.width).toBeLessThan(d.x);
+    expect(rt.x).toBeGreaterThan(d.x + d.width);
+    expect(rt.x + rt.width).toBeLessThan(r.x);
+    await expect(left).toHaveAttribute('aria-expanded', 'true');
+    await expect(right).toHaveAttribute('aria-expanded', 'true');
+    await expect(left.locator('use')).toHaveAttribute('href', '#i-left');
+    await expect(right.locator('use')).toHaveAttribute('href', '#i-right');
+    await page.getByRole('button', { name: '확대', exact: true }).click();
+    await page.getByRole('button', { name: '확대', exact: true }).click();
+    const before = await camera(page);
+    await left.click();
+    await expect(leftPanel).toBeHidden();
+    await expect(rightPanel).toBeVisible();
+    await expect(left).toHaveAttribute('aria-expanded', 'false');
+    await expect(left.locator('use')).toHaveAttribute('href', '#i-right');
+    await expectSameCamera(page, before);
+    const one = await camera(page);
+    expect(one.width).toBeGreaterThan(before.width + 100);
+    await right.click();
+    await expect(rightPanel).toBeHidden();
+    await expect(right.locator('use')).toHaveAttribute('href', '#i-left');
+    await expectSameCamera(page, before);
+    const both = await camera(page);
+    expect(both.width).toBeGreaterThan(one.width + 100);
+    await left.click();
+    await expect(leftPanel).toBeVisible();
+    await expect(rightPanel).toBeHidden();
+    await expectSameCamera(page, before);
+    expect((await camera(page)).width).toBeGreaterThan(before.width + 100);
+    await page.locator('.top .themeb').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(left).toBeVisible();
+    await expect(right).toBeVisible();
+    await right.click();
+    await expect(rightPanel).toBeVisible();
+    await expectSameCamera(page, before);
+    expect((await camera(page)).width).toBeCloseTo(before.width, 0);
+  });
+
+  test('넓고 낮은 도면에서도 전체 맞춤과 확대 한도의 조작 방향을 유지한다', async ({ page, isMobile }) => {
+    test.skip(isMobile, 'PC 좌우 패널 전환 시험');
+    await page.setViewportSize({ width: 1800, height: 520 });
+    const t: Topology = { bounds: { minX: 0, minY: 0, maxX: 1000, maxY: 1000 }, unmatchedLinkHints: 0, unmatchedUnitHints: 0,
+      fragments: [{ systemKey: 'SYS', holdReason: null, indoorUnitCount: 1, pipes: [{ points: [[0,0],[1000,1000]] }],
+        terminals: [], units: [] }] };
+    await show(page, t);
+    const left = page.locator('.lk-left-toggle'), right = page.locator('.lk-right-toggle');
+    const zoomIn = page.getByRole('button', { name: '확대', exact: true });
+    const zoomOut = page.getByRole('button', { name: '축소', exact: true });
+    for (let i = 0; i < 35; i++) await zoomOut.click();
+    const zoomedOut = await camera(page);
+    await left.click();
+    await right.click();
+    await expectSameCamera(page, zoomedOut);
+    await zoomOut.click();
+    expect((await camera(page)).scale).toBeGreaterThanOrEqual(zoomedOut.scale - 0.001);
+    await page.getByRole('button', { name: '전체 보기', exact: true }).click();
+    const view = await page.locator('.tv-svg').evaluate((svg: SVGSVGElement) => {
+      const v = svg.viewBox.baseVal;
+      return { x: v.x, y: v.y, right: v.x + v.width, bottom: v.y + v.height };
+    });
+    expect(view.x).toBeLessThanOrEqual(0);
+    expect(view.y).toBeLessThanOrEqual(0);
+    expect(view.right).toBeGreaterThanOrEqual(1000);
+    expect(view.bottom).toBeGreaterThanOrEqual(1000);
+    for (let i = 0; i < 35; i++) await zoomIn.click();
+    const zoomedIn = await camera(page);
+    await left.click();
+    await right.click();
+    await expectSameCamera(page, zoomedIn);
+    await zoomIn.click();
+    expect((await camera(page)).scale).toBeLessThanOrEqual(zoomedIn.scale + 0.000001);
   });
 
   test('전체 계통에 다른 상대가 없으면 연결하라고 안내하지 않는다', async ({ page }) => {
@@ -572,14 +745,25 @@ test.describe('같은 층 연결 후보', () => {
     await expect(step.getByRole('button',{name:'취소 (Esc)'})).toBeVisible();
   });
 
-  test('열린 끝과 종류 미확인 장비가 없으면 첫 선택을 안내하지 않는다', async ({page}) => {
+  test('열린 끝과 종류 미확인 장비가 없으면 첫 선택을 안내하지 않고 지정 목록을 열 수 있다', async ({page, isMobile}) => {
     const t = brokenTopology();
     t.fragments = t.fragments.filter(f=>f.holdReason===null);
-    await show(page,t);
+    await show(page,t,{ links: [{ from:[0,0],to:[1,1],floors:0 }], units:[] });
     const step = page.locator('.lk-step');
     await expect(step).toContainText('현재 선택할 수 있는 열린 끝이 없습니다');
     await expect(step).not.toContainText('빨간 점을 누르세요');
     await expect(page.locator('.tv-svg [data-pick]')).toHaveCount(0);
+    await page.getByRole('button', { name: '확대', exact: true }).click();
+    const before = await camera(page);
+    if (!isMobile) {
+      await page.locator('.lk-right-toggle').click();
+      await expect(page.locator('.lk-hints')).toBeHidden();
+      await expectSameCamera(page, before);
+    }
+    await step.getByRole('button', { name: '지정한 목록 보기' }).click();
+    await expect(page.locator('.lk-hints')).toBeVisible();
+    if (isMobile) await page.locator('.lk-tabs').getByRole('button', { name: '도면' }).click();
+    await expectSameCamera(page, before);
   });
 
   test('연결 한도를 채웠으면 처음부터 지정 한도를 안내한다', async ({page}) => {
@@ -799,7 +983,10 @@ test.describe('배관 잇기 화면', () => {
     await expect(page.getByRole('button', { name: '기호 설명' })).toBeHidden();
 
     // 끝 → 실외기. 층 차이는 기본값이 없고 비우면 넘어가지 않는다
+    const fullView = page.getByRole('button', { name: '전체 보기', exact: true });
     await ends(page, 'PIPE-1 열린 끝').click();
+    // 선택 후에도 배율을 유지하므로 멀리 있는 상대는 전체 보기로 찾는다.
+    await fullView.click();
     await page.locator('.tv-svg').getByRole('button', { name: 'ROOF-1 실외기' }).click();
     const floors = page.getByRole('dialog', { name: '배관이 있는 층' });
     await expect(floors).toContainText('두 끝이 있는 층을 확인해 주세요.');
@@ -815,6 +1002,7 @@ test.describe('배관 잇기 화면', () => {
 
     // 끝 → 다른 열린 끝(같은 층 0)
     await ends(page, 'PIPE-2 열린 끝').click();
+    await fullView.click();
     await ends(page, 'ROOF-2 열린 끝').click();
     await expect(floors).toContainText('두 끝이 있는 층을 확인해 주세요.');
     await floors.getByLabel('출발 층').fill('2'); await floors.getByLabel('도착 층').fill('2');
@@ -832,6 +1020,7 @@ test.describe('배관 잇기 화면', () => {
     await page.getByRole('button', { name: '실내기', exact: true }).click();
     await expect(list).toContainText('실내기로 지정');
     await ends(page, 'PIPE-8 열린 끝').click();
+    await fullView.click();
     await page.locator('.tv-svg').getByRole('button', { name: 'ROOF-3 실외기' }).click();
     await floors.getByLabel('출발 층').fill('2'); await floors.getByLabel('도착 층').fill('1');
     await floors.getByRole('button', { name: '잇기' }).click();

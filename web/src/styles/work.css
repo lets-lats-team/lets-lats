@@ -414,6 +414,7 @@
 .lk-hints li .btn { min-height: 44px; min-width: 44px; padding: 0 8px; }
 .lk-hints li .btn .ico { width: 14px; height: 14px; }
 .lk-draw { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--card); }
+.lk-panel-toggle { display: none; }
 .lk-step { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .lk-step > span { flex: 1 1 240px; }
 .lk-tabs { display: none; }
@@ -431,8 +432,21 @@
 @media (min-width: 981px) {
   .lk-view .vh > div:first-child { flex: 1 1 280px; min-width: 0; }
   .lk-view .vh .sp { display: none; }
-  .lk { min-height: 320px; }
+  .lk { --lk-left-width: 260px; --lk-right-width: 280px; grid-template-columns: var(--lk-left-width) 32px minmax(0, 1fr) 32px var(--lk-right-width); gap: 6px; min-height: 320px; }
+  .lk[data-left-collapsed='true'] { --lk-left-width: 0px; }
+  .lk[data-right-collapsed='true'] { --lk-right-width: 0px; }
+  .lk[data-left-collapsed='true'] > .lk-list, .lk[data-right-collapsed='true'] > .lk-hints { display: none; }
+  .lk > .lk-list { grid-column: 1; grid-row: 1; }
+  .lk > .lk-left-toggle { grid-column: 2; grid-row: 1; }
+  .lk > .lk-draw { grid-column: 3; grid-row: 1; }
+  .lk > .lk-right-toggle { grid-column: 4; grid-row: 1; }
+  .lk > .lk-hints { grid-column: 5; grid-row: 1; }
+  .lk-panel-toggle { display: grid; place-items: center; align-self: center; justify-self: center; width: 26px; height: 44px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--t1); cursor: pointer; }
+  .lk-panel-toggle .ico { width: 18px; height: 18px; }
+  .lk-panel-toggle:hover { border-color: var(--brand); color: var(--brand); }
+  .lk-panel-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
   .lk-draw .tv { min-height: 210px; }
+  .lk-draw:has(.tv.has-preview) { min-height: min-content; }
   .lk-recommend { flex: 0 0 auto; max-height: 54%; overflow: auto; }
   .lk-assigned { flex: 1 1 auto; min-height: 140px; overflow: auto; }
 }
@@ -471,16 +485,22 @@
 .tv-svg .unavailable { opacity: .2; }
 .tv-preview .tv-link { stroke: var(--cad-sel); stroke-width: 3px; }
 .tv-preview .tv-ring { stroke: var(--cad-sel); }
-.tv-ends-nav { position: absolute; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 6px; max-width: calc(100% - 76px); }
+.tv-ends-nav { display: grid; gap: 6px; margin-top: 2px; }
 .tv-rank circle { fill: var(--brand); stroke: var(--cad-bg); stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .tv-rank text { fill: white; font-weight: 700; }
 .tv-evidence { fill: var(--t1); stroke: var(--cad-bg); stroke-width: 3px; vector-effect: non-scaling-stroke; paint-order: stroke; font-weight: 700; }
 .tv-ring { fill: none; stroke: var(--brand); stroke-width: 3px; vector-effect: non-scaling-stroke; animation: tv-pulse 1.2s ease-in-out infinite; }
 @keyframes tv-pulse { 50% { stroke-opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .tv-ring { animation: none; } }
-.tv-tools { position: absolute; top: 10px; right: 10px; display: grid; gap: 6px; }
+.tv-tools { position: absolute; top: 10px; right: 10px; z-index: 3; display: grid; justify-items: end; gap: 6px; max-height: calc(100% - 20px); overflow-y: auto; scrollbar-width: thin; }
 .tv-tools button { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--t1); cursor: pointer; }
 .tv-tools .ico { width: 18px; height: 18px; }
+.tv-tools .tv-end-tool { width: 92px; height: 44px; padding: 3px 5px; align-content: center; gap: 2px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.tv-end-symbol { display: flex; align-items: center; gap: 2px; color: var(--brand); }
+.tv-end-symbol i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.tv-end-symbol .ico { width: 16px; height: 16px; }
+.tv-tools button:hover { border-color: var(--brand); }
+.tv.has-preview .floor-picker { right: 112px; }
 .tv-legend { position: absolute; left: 10px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 10px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-size: 11px; color: var(--t2); pointer-events: none; }
 .tv-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .tv-legend i { display: inline-block; width: 10px; height: 10px; }
@@ -497,7 +517,7 @@
 .floor-picker button[aria-pressed=true] { color: var(--brand); background: var(--tint); border-color: var(--brand); }
 .floor-count { font-size: 10px; font-weight: 400; }
 .floor-path { display: block; color: var(--t2); font-size: 12px; font-weight: 500; }
-.has-floors .vtag, .has-floors .tv-ends-nav { top: 68px; }
+.has-floors .vtag { top: 68px; }
 .tv.floor-active .tv-frag.done { opacity: 1; }
 .tv-riser { cursor: pointer; }
 .tv-riser rect { fill: var(--cad-bg); stroke: var(--cad-sel); stroke-width: 1.5; }
@@ -505,7 +525,7 @@
 .tv-riser:focus-visible rect { stroke-width: 3; }
 [data-theme='dark'] .tv { --cad-room: #6b727d; }
 
-@media (max-width: 1180px) { .lk { grid-template-columns: 220px minmax(0, 1fr) 240px; } }
+@media (min-width: 981px) and (max-width: 1180px) { .lk { --lk-left-width: min(220px, 24%); --lk-right-width: min(240px, 26%); } }
 @media (max-width: 980px) {
   .lk-tabs { display: flex; margin: 0 0 10px; padding: 6px 0; background: var(--sub); border: 0; position: sticky; top: 0; z-index: 8; }
   .lk { grid-template-columns: minmax(0, 1fr); min-height: 0; }
@@ -513,8 +533,11 @@
   .lk[data-m=list] > .lk-list, .lk[data-m=hints] > .lk-hints, .lk[data-m=recommend] > .lk-hints { display: flex; }
   .lk[data-m=hints] .lk-recommend, .lk[data-m=recommend] .lk-assigned { display: none; }
   .lk[data-m=draw] > .lk-draw { display: flex; height: min(600px, calc(100dvh - 176px)); min-height: 320px; scroll-margin-top: 62px; }
+  .lk[data-m=draw] > .lk-draw:has(.tv.has-preview) { height: auto; min-height: max(320px, min(600px, calc(100dvh - 176px))); }
   .lk-draw .tv { min-height: 0; }
 }
+.lk-draw .tv.has-preview { min-height: 276px; }
+.tv.has-preview .tv-legend { right: 112px; }
 .tv-unit-in { fill: var(--cad-unit-fill, #fff); stroke: var(--cad-unit); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .tv-unit.done, .tv-open.done { opacity: .3; }
 /* 누르는 범위(44px)는 코드에서 가장 가까운 점으로 고른다. 큰 원끼리 서로 가리지 않게 눌림은 받지 않는다 */

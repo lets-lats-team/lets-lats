@@ -10,13 +10,13 @@ import { floorMatches, pointBounds, regionAt, UNKNOWN_FLOOR } from '../../lib/fl
 /**
  * 배관 잇기 도면. 실제 도면 좌표(mm, y 위쪽, -518560 같은 큰 값)를 bounds 기준으로 옮겨 그린다:
  * x' = x - minX, y' = maxY - y. 큰 좌표를 SVG에 그대로 넣으면 확대할 때 선이 떨리기 때문이다.
- * 확대 한도는 bounds 크기로 정하고, 점과 선 굵기는 확대와 상관없이 화면에서 같은 크기다(누르는 범위 44px).
+ * 확대 한도는 bounds 크기와 화면 픽셀 기준으로 정한다. 점과 선 굵기는 화면에서 같은 크기다(누르는 범위 44px).
  * 실제 건축 배경(A04A 건물 선 · 방 이름)을 배관 아래에 그린다. A04A와 topology는 같은 좌표계라 같은 자리에 겹친다. 배경이 없거나 실패하면 배관만 그린다.
  */
 
 interface VB { x: number; y: number; w: number; h: number }
 
-export function TopologyViewer({ topology, analysisId, hasBackground, hints, used, pick, picks = [], focus, preview, previewMembers, ranks = [], scope, canPick, onPick, onSelectFragment }: {
+export function TopologyViewer({ topology, analysisId, hasBackground, hints, used, pick, picks = [], focus, preview, previewMembers, ranks = [], scope, scopeFit, canPick, onPick, onSelectFragment }: {
   topology: Topology;
   analysisId: string | null;
   hasBackground: boolean;
@@ -26,11 +26,12 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   pick: PickRef | null;
   /** 함께 고른 장비(종류를 한 번에 정할 때). pick과 같은 고리로 표시한다 */
   picks?: PickRef[];
-  focus: { f: number; points?: Point[]; noteId?: string } | null;
+  focus: { f: number; points?: Point[]; noteId?: string; keepView?: boolean } | null;
   preview?: TopologySuggestion[];
   previewMembers?: Set<number>;
   ranks?: PickRef[];
   scope?: { primary: Set<number>; related: Set<number> };
+  scopeFit: number;
   canPick: (p: PickRef) => boolean;
   onPick: (p: PickRef) => void;
   onSelectFragment: (f: number) => void;
@@ -46,29 +47,38 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   const bh = Math.max(1, maxY - minY);
   const L = useCallback((x: number, y: number): Point => [x - minX, maxY - y], [minX, maxY]);
   const span = Math.max(bw, bh);
-  const minW = span / 400;
-  const maxW = span * 4;
+  const minFitDimension = span / 100;
+  const minUnitsPerPixel = span / (400 * 800);
+  const maxUnitsPerPixel = span * 4 / 800;
+  const zoomWidth = useCallback((width: number, factor: number, screenWidth: number) => {
+    const proposed = width * factor;
+    return factor < 1
+      ? Math.min(width, Math.max(minUnitsPerPixel * screenWidth, proposed))
+      : Math.max(width, Math.min(maxUnitsPerPixel * screenWidth, proposed));
+  }, [minUnitsPerPixel, maxUnitsPerPixel]);
 
   const svg = useRef<SVGSVGElement>(null);
   /** 좁은 화면에서만 쓰는 [기호 설명] 펼침 */
   const [legendOpen, setLegendOpen] = useState(false);
   const [px, setPx] = useState({ w: 800, h: 560 });
-  /** ResizeObserver가 처음 잰 뒤에만 전체 맞춤을 한다(기본값 크기로 맞추고 끝나지 않게) */
+  /** 숨긴 모바일 탭은 다시 보인 실제 크기로 위치 요청을 처리한다 */
   const [measured, setMeasured] = useState(false);
   const [vb, setVb] = useState<VB>({ x: 0, y: 0, w: bw, h: bh });
   const fitted = useRef<{ bounds: [number, number, number, number]; pad: number } | null>(null);
+  const lastSize = useRef<{ w: number; h: number; windowW: number; windowH: number } | null>(null);
+  const lastRequest = useRef<{ analysisId: string | null; scopeFit: number; focus: typeof focus } | null>(null);
   const aspect = px.h / px.w;
 
   /** 화면 비율에 맞춰 영역(로컬 좌표)이 다 들어오게 */
-  const fitTo = useCallback((x0: number, y0: number, x1: number, y1: number, pad = 0.08) => {
-    fitted.current = { bounds: [x0, y0, x1, y1], pad };
-    const w0 = Math.max(x1 - x0, minW * 4);
-    const h0 = Math.max(y1 - y0, minW * 4);
-    const w = Math.min(maxW, Math.max(w0, h0 / aspect) * (1 + pad * 2));
+  const fitTo = useCallback((x0: number, y0: number, x1: number, y1: number, pad = 0.08, whole = false) => {
+    fitted.current = whole ? { bounds: [x0, y0, x1, y1], pad } : null;
+    const w0 = Math.max(x1 - x0, minFitDimension);
+    const h0 = Math.max(y1 - y0, minFitDimension);
+    const w = Math.max(w0, h0 / aspect) * (1 + pad * 2);
     const h = w * aspect;
     setVb({ x: (x0 + x1) / 2 - w / 2, y: (y0 + y1) / 2 - h / 2, w, h });
-  }, [aspect, minW, maxW]);
-  const fitAll = useCallback(() => { setFloor('all'); fitTo(0, 0, bw, bh); }, [fitTo, bw, bh]);
+  }, [aspect, minFitDimension]);
+  const fitAll = useCallback(() => { setFloor('all'); fitTo(0, 0, bw, bh, 0.08, true); }, [fitTo, bw, bh]);
   const unknownPoints = useMemo(() => regions.length ? topology.fragments.flatMap(fr => [
     ...fr.pipes.flatMap(p => p.points), ...[...fr.units, ...fr.terminals].map(p => [p.x,p.y] as Point),
   ]).filter(p => !regionAt(regions, p)) : [], [topology, regions]);
@@ -84,32 +94,51 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     const el = svg.current;
     if (!el) return;
     const ro = new ResizeObserver(([{ contentRect: { width, height } }]) => {
-      if (!width || !height) return;
-      setPx({ w: width, h: height });
+      if (!width || !height) { setMeasured(false); return; }
+      setPx(p => p.w === width && p.h === height ? p : { w: width, h: height });
       setMeasured(true);
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // 맞춤 상태는 안내 줄 높이가 바뀌어도 선택 범위를 보이게 하고 직접 확대한 화면은 가운데와 너비를 유지한다.
-  useEffect(() => {
+  // 패널과 안내 줄 크기가 달라져도 실제 배율과 중심을 유지한다. 창 자체를 바꿀 때의 전체 맞춤은 존중한다.
+  useLayoutEffect(() => {
     if (!measured) return;
-    if (fitted.current) { fitTo(...fitted.current.bounds, fitted.current.pad); return; }
-    setVb((v) => { const h = v.w * aspect; return { ...v, y: v.y + v.h / 2 - h / 2, h }; });
-  }, [aspect]); // eslint-disable-line react-hooks/exhaustive-deps
+    const previous = lastSize.current;
+    const next = { ...px, windowW: window.innerWidth, windowH: window.innerHeight };
+    lastSize.current = next;
+    if (!previous || (previous.w === next.w && previous.h === next.h)) return;
+    if (fitted.current && (previous.windowW !== next.windowW || previous.windowH !== next.windowH)) {
+      fitTo(...fitted.current.bounds, fitted.current.pad, true);
+      return;
+    }
+    setVb(v => {
+      const scale = v.w / previous.w;
+      const w = next.w * scale, h = next.h * scale;
+      return { x: v.x + (v.w - w) / 2, y: v.y + (v.h - h) / 2, w, h };
+    });
+  }, [px, measured, fitTo]);
 
   // 화면이 보일 때만 작업 범위나 사용자가 고른 위치에 맞춘다.
   useEffect(() => {
-    if (!measured) return;
-    if (!focus && !scope) return fitAll();
+    const rect = svg.current?.getBoundingClientRect();
+    if (!measured || !rect || !rect.width || !rect.height || Math.abs(rect.width - px.w) > 1 || Math.abs(rect.height - px.h) > 1) return;
+    const before = lastRequest.current;
+    lastRequest.current = { analysisId, scopeFit, focus };
+    const newAnalysis = !before || before.analysisId !== analysisId;
+    const newScope = before?.scopeFit !== scopeFit;
+    const newPosition = !!focus && focus !== before?.focus && !focus.keepView;
+    if (!newAnalysis && !newScope && !newPosition) return;
+    const target = focus?.keepView ? null : focus;
+    if (!target && !scope) return fitAll();
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     const include = (x: number, y: number) => {
       x0 = Math.min(x0, x); x1 = Math.max(x1, x);
       y0 = Math.min(y0, y); y1 = Math.max(y1, y);
     };
-    if (focus?.points) focus.points.forEach(([x, y]) => include(x, y));
+    if (target?.points) target.points.forEach(([x, y]) => include(x, y));
     else topology.fragments.forEach((fr, f) => {
-      if (focus ? focus.f !== f : !scope?.primary.has(f) && !scope?.related.has(f)) return;
+      if (target ? target.f !== f : !scope?.primary.has(f) && !scope?.related.has(f)) return;
       fr.pipes.forEach((p) => p.points.forEach(([x, y]) => include(x, y)));
       fr.terminals.forEach((p) => include(p.x, p.y));
       fr.units.forEach((p) => include(p.x, p.y));
@@ -119,7 +148,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     else if (floor !== 'all' && !floorMatches(regions, floor, [[x0,y0],[x1,y1]])) setFloor('all');
     const evidenceFocus = focus?.points?.some((p) => preview?.some((l) => l.evidence?.some((q) => ptKey(...q) === ptKey(...p))));
     fitTo(...L(x0, y1), ...L(x1, y0), evidenceFocus ? 0.45 : 0.25);
-  }, [focus, scope, measured, topology]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [focus, scope, scopeFit, measured, px, analysisId, topology]); // eslint-disable-line react-hooks/exhaustive-deps
   const emphasis = (f: number) => previewMembers?.size ? (previewMembers.has(f) ? 'primary' : 'muted')
     : !scope ? '' : scope.primary.has(f) ? 'primary' : scope.related.has(f) ? 'related' : 'muted';
   const zoomPreviewEnd = (side: 'from' | 'to') => {
@@ -149,13 +178,13 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   const zoomAt = useCallback((f: number, cx?: number, cy?: number) => {
     fitted.current = null;
     setVb((v) => {
-      const w = Math.min(maxW, Math.max(minW, v.w * f));
+      const w = zoomWidth(v.w, f, px.w);
       const k = w / v.w;
       const ox = cx ?? v.x + v.w / 2;
       const oy = cy ?? v.y + v.h / 2;
       return { x: ox - (ox - v.x) * k, y: oy - (oy - v.y) * k, w, h: w * aspect };
     });
-  }, [minW, maxW, aspect]);
+  }, [zoomWidth, px.w, aspect]);
 
   useEffect(() => {
     const el = svg.current;
@@ -167,14 +196,14 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
       setVb((v) => {
         const cx = v.x + ((e.clientX - r.left) / r.width) * v.w;
         const cy = v.y + ((e.clientY - r.top) / r.height) * v.h;
-        const w = Math.min(maxW, Math.max(minW, v.w * (e.deltaY > 0 ? 1.15 : 0.87)));
+        const w = zoomWidth(v.w, e.deltaY > 0 ? 1.15 : 0.87, r.width);
         const k = w / v.w;
         return { x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k, w, h: w * aspect };
       });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [minW, maxW, aspect]);
+  }, [zoomWidth, aspect]);
 
   // 끌어서 이동, 두 손가락으로 확대. 거의 움직이지 않았으면 누른 것으로 본다
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -196,7 +225,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
       const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       const cx = s.x + (((pts[0].x + pts[1].x) / 2 - r.left) / r.width) * s.w;
       const cy = s.y + (((pts[0].y + pts[1].y) / 2 - r.top) / r.height) * s.h;
-      const w = Math.min(maxW, Math.max(minW, s.w * (drag.current.pinch / d)));
+      const w = zoomWidth(s.w, drag.current.pinch / d, r.width);
       const k = w / s.w;
       setVb({ x: cx - (cx - s.x) * k, y: cy - (cy - s.y) * k, w, h: w * aspect });
       drag.current.moved = true;
@@ -222,10 +251,9 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
         return;
       }
       // 누른 자리에서 22px(누르는 범위 44px) 안의 가장 가까운 점을 고른다. 점이 가까이 붙어 있어도 서로 가리지 않는다
-      const r = svg.current.getBoundingClientRect();
-      const lx = vb.x + ((e.clientX - r.left) / r.width) * vb.w;
-      const ly = vb.y + ((e.clientY - r.top) / r.height) * vb.h;
-      const near = nearestPick(lx, ly, 22 * (vb.w / r.width));
+      const matrix = svg.current.getScreenCTM();
+      const local = matrix && new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+      const near = local && matrix ? nearestPick(local.x, local.y, 22 / Math.hypot(matrix.a, matrix.b)) : null;
       if (near) onPick(near);
       else {
         const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-frag]') as SVGElement | null;
@@ -234,6 +262,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     }
     drag.current = pointers.current.size ? { ...drag.current!, vb, x: e.clientX, y: e.clientY, pinch: undefined } : null;
   };
+  const onCancel = (e: RPointerEvent) => { pointers.current.delete(e.pointerId); drag.current = null; };
   /** 고를 수 있는 점(이을 수 있는 열린 끝, 실외기, 종류 모르는 장비) 가운데 반경 안의 가장 가까운 것 */
   const nearestPick = (lx: number, ly: number, radius: number): PickRef | null => {
     let best: PickRef | null = null;
@@ -340,11 +369,11 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   const targetsOnTop = pick?.kind === 'terminal';
 
   return (
-    <div className={`tv ${regions.length ? 'has-floors' : ''} ${floor !== 'all' ? 'floor-active' : ''}`}>
+    <div className={`tv ${regions.length ? 'has-floors' : ''} ${floor !== 'all' ? 'floor-active' : ''} ${preview?.length ? 'has-preview' : ''}`}>
       <svg ref={svg} className="tv-svg" viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} role="group" aria-label="배관 잇기 도면 · 배관과 열린 끝"
         // 터치는 pointerup에서 처리한다. 뒤따르는 클릭이 새 확인 창을 닫지 않게 막는다.
         onTouchEnd={(e) => e.preventDefault()}
-        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onDoubleClick={fitAll}>
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onCancel} onDoubleClick={fitAll}>
         <rect x={vb.x - vb.w} y={vb.y - vb.h} width={vb.w * 3} height={vb.h * 3} className="tv-bg" />
         {bg.data && <Arch bg={bg.data} fit={archFit} s={u} />}
         {/* 묶음마다 나눠 그린다: 완성된 계통은 흐리게 */}
@@ -424,14 +453,18 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
         })}
       </svg>
       <FloorPicker regions={regions} selected={floor} unknown={!!unknownPoints.length} onChange={selectFloor} />
-      {!!preview?.length && <div className="tv-ends-nav" aria-label="추천 접속점 확대">
-        <button type="button" className="btn b-sec sm" onClick={() => zoomPreviewEnd('from')}>출발 끝 확대</button>
-        <button type="button" className="btn b-sec sm" onClick={() => zoomPreviewEnd('to')}>도착 끝 확대</button>
-      </div>}
       <div className="tv-tools">
         <button type="button" onClick={() => zoomAt(0.75)} aria-label="확대" title="확대"><Icon name="i-zin" /></button>
         <button type="button" onClick={() => zoomAt(1.33)} aria-label="축소" title="축소"><Icon name="i-zout" /></button>
         <button type="button" onClick={fitAll} aria-label="전체 보기" title="전체 보기 (더블클릭)"><Icon name="i-fit" /></button>
+        {!!preview?.length && <div className="tv-ends-nav" role="group" aria-label="추천 접속점 확대">
+          <button type="button" className="tv-end-tool" onClick={() => zoomPreviewEnd('from')}>
+            <span className="tv-end-symbol" aria-hidden="true"><i /><Icon name="i-arrow" /></span>출발 끝 확대
+          </button>
+          <button type="button" className="tv-end-tool" onClick={() => zoomPreviewEnd('to')}>
+            <span className="tv-end-symbol" aria-hidden="true"><Icon name="i-arrow" /><i /></span>도착 끝 확대
+          </button>
+        </div>}
       </div>
       <button type="button" className="tv-legend-btn" aria-expanded={legendOpen} onClick={() => setLegendOpen(!legendOpen)}>기호 설명</button>
       <div className="tv-legend" data-open={legendOpen} aria-hidden={!legendOpen}>
