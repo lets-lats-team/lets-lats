@@ -44,6 +44,7 @@ MAX_TOLERANCE_MM = 640.0
 JOIN_MM = 0.1                  # 끝점이 이 안에서 만나면 이어 붙인다
 CURVE_MM = 2.0                 # 곡선을 펴는 현 오차(최종 mm 기준)
 LINE_KINDS = ("LINE", "LWPOLYLINE", "POLYLINE", "ARC", "CIRCLE", "SPLINE", "ELLIPSE")
+DIAGRAM_ROLES = {"REFRIGERANT_PIPE", "UNIT_LABEL", "BRANCH_FITTING", "ANNOTATION", "PIPE_TAG"}
 HANGUL = re.compile(r"[가-힣]")
 ARCH_TEXT_MAX = 20
 ROOM_TEXT_MAX = 40
@@ -140,21 +141,65 @@ class _PolygonClip:
 
 
 class _Collector:
-    def __init__(self, doc, roles, mm_per_unit, frames=(), diagram_frames=()):
+    def __init__(self, doc, roles, mm_per_unit, frames=(), diagram_frames=(), block_bounds=None):
         self.doc, self.scale = doc, mm_per_unit
+        self.straight_only = None
+        self.dense = False
         self.frames = [tuple(v * mm_per_unit for v in box) for box in frames]
         self.diagram_frames = [tuple(v * mm_per_unit for v in box) for box in diagram_frames]
-        self.source_block_bounds = {} if self.diagram_frames and not self.frames else None
+        self.block_bounds = ({} if block_bounds is None else block_bounds) if self.frames or self.diagram_frames else None
         self.role = role_map(doc, roles)
         self.clipping: tuple[_PolygonClip, ...] = ()
         self.deadline = time.monotonic() + TIME_LIMIT_S
         self.raw_points = 0
-        self.paths: dict[tuple[_PolygonClip, ...], dict] = {}     # 경계 묶음마다 방향과 상관없이 같은 선을 모은다
+        self.paths: dict[tuple[int, tuple[_PolygonClip, ...]], dict] = {}     # 역할 우선순위와 잘림 경계마다 같은 선을 모은다
+        self.frame_straights = defaultdict(int)
         self.room_first: dict = {}
         self.room_other: dict = {}
         self.skipped = 0
-        if self.diagram_frames or {"ARCH_BACKGROUND", "ROOM_NAME"} & set(self.role.values()):       # 대상 역할이 없으면 모델 공간과 블록을 돌지 않는다
+        arch_roles = {"ARCH_BACKGROUND", "ROOM_NAME"} & set(self.role.values())
+        if self.diagram_frames:
+            self._visit_diagram()
+        elif arch_roles or "LATS_BOUNDARY" in doc.appids:
+            # 대형 도면에서는 실제로 보이는 직선을 먼저 모아 점 한도를 채울지 확인한다.
+            large = "ARCH_BACKGROUND" in arch_roles and len(doc.entitydb) > MAX_POINTS
+            if large:
+                self.straight_only = True
             self._visit(doc.modelspace(), Matrix44(), 0, "0")
+            if large:
+                self.dense = sum(len(group) for group in self.paths.values()) > MAX_POINTS
+                sparse = self.frames
+                if self.dense:
+                    share = MAX_POINTS // max(1, len(self.frames))
+                    sparse = [frame for frame in self.frames if self.frame_straights[frame] * 2 < share]
+                if not self.dense or sparse:
+                    self.straight_only = False
+                    original_frames = self.frames
+                    self.frames = sparse
+                    try:
+                        self._visit(doc.modelspace(), Matrix44(), 0, "0")
+                    finally:
+                        self.frames = original_frames
+
+    def _visit_diagram(self):
+        # 직접 그린 냉매 배관과 근거를 먼저 읽고 블록은 한 번만 순회한다.
+        modelspace = self.doc.modelspace()
+        deadline = self.deadline
+        self.deadline -= TIME_LIMIT_S / 10
+        try:
+            for inserts in (False, True):
+                for evidence in (True, False):
+                    entities = (e for e in modelspace if (e.dxftype() == "INSERT") == inserts
+                                and (self.role.get(getattr(e.dxf, "layer", "0").casefold()) in DIAGRAM_ROLES) == evidence)
+                    self._visit(entities, Matrix44(), 0, "0")
+            self.dense = sum(len(path) for group in self.paths.values() for path in group.values()) >= MAX_POINTS
+        except BackgroundLimit as error:
+            if not self.paths:
+                raise
+            self.dense = True
+            log.warning("계통도 배경을 수집한 선으로 간략히 보존: %s", error)
+        finally:
+            self.deadline = deadline
 
     def check_time(self):
         if time.monotonic() > self.deadline:
@@ -172,20 +217,28 @@ class _Collector:
 
     def _entity(self, e, matrix, depth, inherited):
         kind = e.dxftype()
+        if self.straight_only is False and kind in ("LINE", "TEXT", "MTEXT"):
+            return
         layer = inherited if e.dxf.layer == "0" else e.dxf.layer
         role = self.role.get(layer.casefold())
         if kind == "INSERT":
             self._insert(e, matrix, depth, layer)
         elif role == "ARCH_BACKGROUND" and kind in LINE_KINDS:
             self._line(e, kind, matrix)
-        elif self.diagram_frames and role in ("REFRIGERANT_PIPE", "UNIT_LABEL", "BRANCH_FITTING", "ANNOTATION", "PIPE_TAG") and kind in LINE_KINDS:
-            self._line(e, kind, matrix, self.diagram_frames)
+        elif role in (None, "UNKNOWN") and kind in ("LWPOLYLINE", "POLYLINE") and e.is_closed and e.has_xdata("LATS_BOUNDARY"):
+            # LATS의 방 경계는 레이어 이름과 별개로 원본 속성의 첫 값 2로 구분된다.
+            ints = [v for code, v in e.get_xdata("LATS_BOUNDARY") if code == 1070]
+            if len(ints) == 2 and ints[0] == 2 and ints[1] > 0:
+                self._line(e, kind, matrix)
+        elif self.diagram_frames and role in DIAGRAM_ROLES and kind in LINE_KINDS:
+            priority = 2 if role in ("REFRIGERANT_PIPE", "BRANCH_FITTING") else 1
+            self._line(e, kind, matrix, self.diagram_frames, priority)
         elif role in ("ROOM_NAME", "ARCH_BACKGROUND") and kind in ("TEXT", "MTEXT"):
             text = e.dxf.text if kind == "TEXT" else " ".join(e.plain_text(split=True))
             self._room(e, text, matrix, role == "ROOM_NAME")
 
     def _insert(self, e, matrix, depth, layer):
-        for a in e.attribs:     # 속성은 부모 공간에 있어 부모 경계만 적용한다.
+        for a in (e.attribs if self.straight_only is not False else ()):     # 속성은 부모 공간에 있어 부모 경계만 적용한다.
             own = layer if a.dxf.layer == "0" else a.dxf.layer
             if not a.dxf.flags & 1 and self.role.get(own.casefold()) == "ROOM_NAME":     # 1 = 보이지 않는 속성
                 self._room(a, a.dxf.text, matrix, True)
@@ -193,21 +246,27 @@ class _Collector:
         if block is None:
             return
         block_matrix = e.matrix44() @ matrix
-        if self.source_block_bounds is not None:
-            name = e.dxf.name
-            if name not in self.source_block_bounds:
-                try:
-                    self.source_block_bounds[name] = cad_sheets._local_bounds(block.block_record, block, None).cube_vertices()
-                except Exception:
-                    self.source_block_bounds[name] = None
-            corners = self.source_block_bounds[name]
-            if corners is not None:
-                points = [(p.x*self.scale, p.y*self.scale) for p in block_matrix.transform_vertices(corners)]
-                if all(math.isfinite(x) and math.isfinite(y) for x, y in points):
-                    bounds = geo.box(points)
-                    if not any(geo.box_gap(bounds, frame) == 0 for frame in self.diagram_frames):
-                        return
         shape = _clip_shape(XClip(e), block_matrix, self.scale)
+        if self.block_bounds is not None:
+            bounds = None
+            if shape is not None and not shape.inverted:
+                # 보이는 잘림 경계가 있으면 블록 전체의 범위를 계산할 필요가 없다.
+                a, b = shape.bounds.extmin, shape.bounds.extmax
+                bounds = (a.x, a.y, b.x, b.y)
+            else:
+                name = e.dxf.name
+                if name not in self.block_bounds:
+                    try:
+                        self.block_bounds[name] = cad_sheets._local_bounds(block.block_record, block, None).cube_vertices()
+                    except Exception:
+                        self.block_bounds[name] = None
+                corners = self.block_bounds[name]
+                if corners is not None:
+                    points = [(p.x*self.scale, p.y*self.scale) for p in block_matrix.transform_vertices(corners)]
+                    if all(math.isfinite(x) and math.isfinite(y) for x, y in points):
+                        bounds = geo.box(points)
+            if bounds is not None and not any(geo.box_gap(bounds, frame) == 0 for frame in self.frames + self.diagram_frames):
+                return
         clipping = self.clipping
         if shape is not None:
             self.clipping += (shape,)
@@ -216,18 +275,32 @@ class _Collector:
         finally:
             self.clipping = clipping
 
-    def _line(self, e, kind, matrix, frames=None):
+    def _line(self, e, kind, matrix, frames=None, priority=0):
         allowed = self.frames + self.diagram_frames if frames is None else frames
-        source_only = bool(self.diagram_frames and not self.frames)
+        straight = kind in ("LINE", "LWPOLYLINE", "POLYLINE") and not _curved(e, kind)
+        if self.straight_only is not None and straight != self.straight_only:
+            return
         count = len(e) if kind in ("LWPOLYLINE", "POLYLINE") else len(e.control_points) + len(e.fit_points) if kind == "SPLINE" else 0
-        if count > MAX_RAW_POINTS or (not source_only and self.raw_points + count > MAX_RAW_POINTS):
+        if count > MAX_RAW_POINTS or (not allowed and self.raw_points + count > MAX_RAW_POINTS):
             raise BackgroundLimit(f"원래 점이 {MAX_RAW_POINTS}개를 넘음")
         k = self.scale
-        if kind in ("LINE", "LWPOLYLINE", "POLYLINE") and not _curved(e, kind):
+        if straight:
             pts = [(x * k, y * k) for x, y, _ in geo.polyline_points(e, matrix)[0]]
         else:      # 곡선은 변환한 뒤 최종 단위의 현 오차로 편다. 비균일 축척과 블록 확대가 그대로 반영된다
+            if allowed and kind in ("ARC", "CIRCLE"):
+                # 호 전체를 포함하는 원의 변환 범위로 곡선 전개 전에 영역 밖 도형을 제외한다.
+                ocs = e.ocs()
+                center = matrix.transform(ocs.to_wcs(e.dxf.center)) * k
+                ux, uy = matrix.transform_direction(ocs.ux), matrix.transform_direction(ocs.uy)
+                radius = abs(e.dxf.radius) * k
+                dx = radius * math.hypot(ux.x, uy.x)
+                dy = radius * math.hypot(ux.y, uy.y)
+                pad = max(TOLERANCE, 8 * math.ulp(max(abs(center.x) + dx, abs(center.y) + dy)))
+                bounds = (center.x - dx - pad, center.y - dy - pad, center.x + dx + pad, center.y + dy + pad)
+                if all(math.isfinite(v) for v in bounds) and not any(geo.box_gap(bounds, frame) == 0 for frame in allowed):
+                    return
             path = make_path(e).transform(matrix)
-            if source_only:
+            if allowed:
                 vertices = path.control_vertices()
                 if not vertices:
                     return
@@ -235,7 +308,8 @@ class _Collector:
                 if not any(geo.box_gap(bounds, frame) == 0 for frame in allowed):
                     return
             pts = []
-            for v in path.flattening(CURVE_MM / k):      # 점을 세며 펴서 한도를 넘기 전에 멈춘다
+            curve_tolerance = FIRST_TOLERANCE_MM if self.dense else CURVE_MM
+            for v in path.flattening(curve_tolerance / k):      # 점을 세며 펴서 한도를 넘기 전에 멈춘다
                 pts.append((v.x * k, v.y * k))
                 if self.raw_points + len(pts) > MAX_RAW_POINTS:
                     raise BackgroundLimit(f"원래 점이 {MAX_RAW_POINTS}개를 넘음")
@@ -243,7 +317,7 @@ class _Collector:
                     self.check_time()
         if len(pts) < 2 or not math.isfinite(sum(x + y for x, y in pts)):       # nan이나 inf가 하나라도 있으면 합이 유한하지 않다
             return
-        if source_only:
+        if allowed:
             bounds = geo.box(pts)
             if not any(geo.box_gap(bounds, frame) == 0 for frame in allowed):
                 return
@@ -252,11 +326,22 @@ class _Collector:
             raise BackgroundLimit(f"원래 점이 {MAX_RAW_POINTS}개를 넘음")
         paths = _clip_paths(pts, self.clipping, self.check_time) if self.clipping else (pts,)
         for path in paths:
-            if allowed and not cad_sheets.contains_box(allowed, geo.box(path)):
-                continue
+            frame = None
+            if allowed:
+                bounds = geo.box(path)
+                if self.straight_only is True:
+                    frame = next((box for box in allowed if cad_sheets.contains_box([box], bounds)), None)
+                    if frame is None:
+                        continue
+                elif not cad_sheets.contains_box(allowed, bounds):
+                    continue
             key = _key(path)
             if len(set(key)) > 1:          # 길이 0인 선은 버린다
-                self.paths.setdefault(self.clipping, {}).setdefault(key, path)
+                group = self.paths.setdefault((priority, self.clipping), {})
+                if key not in group:
+                    group[key] = path
+                    if frame is not None and self.straight_only is True:
+                        self.frame_straights[frame] += 1
 
     def _room(self, e, text, matrix, primary):
         text = " ".join(text.split())
@@ -338,7 +423,7 @@ def _clip_paths(pts, clipping, check):
         paths = [part for path in paths for part in _clip_polyline(path, shape, check)]
         if not paths:
             break
-    return paths
+    return [[(point.x, point.y) for point in path] for path in paths]
 
 
 def _clip_polyline(pts, shape, check):
@@ -450,17 +535,25 @@ def _rdp(pts, tol, check):
 def _simplify(joined, tol, collector):
     """폴리라인마다 줄이고 0.1 mm로 반올림한다. 같은 선은 한 번만 넣는다"""
     out = {}
-    for pts, can_simplify in joined:
+    for pts, can_simplify, priority in joined:
         collector.check_time()
         line = []
-        points = _rdp(pts, tol, collector.check_time) if can_simplify else pts
+        local_tol = JOIN_MM if priority == 2 else FIRST_TOLERANCE_MM if priority else tol
+        points = _rdp(pts, local_tol, collector.check_time) if can_simplify and len(pts) > 2 else pts
+        if (collector.frames or collector.diagram_frames) and len(points) == 2 and len(pts) > 2 and math.dist(*points) < 0.1:
+            # 작은 닫힌 선은 크기에 맞는 오차로 다시 줄여 모양을 보존한다.
+            extent = max(math.dist(pts[0], p) for p in pts)
+            points = _rdp(pts, min(FIRST_TOLERANCE_MM, extent / 4), collector.check_time)
         for x, y in points:
             p = (round(x, 1), round(y, 1))
             if not line or line[-1] != p:
                 line.append(p)
         if len(line) >= 2:
-            out.setdefault(min(tuple(line), tuple(reversed(line))), line)
-    return list(out.values())
+            out.setdefault(min(tuple(line), tuple(reversed(line))), (priority, line))
+    groups = [[], [], []]
+    for priority, line in out.values():
+        groups[2 - priority].append(line)
+    return groups
 
 
 def _drop_shortest(lines, limit, check):
@@ -481,6 +574,62 @@ def _drop_shortest(lines, limit, check):
     return lines[cut:]
 
 
+def _limit_lines(lines, limit, check, frames=()):
+    if sum(map(len, lines)) <= limit:
+        return lines
+    if limit < 2:
+        return []
+    groups = defaultdict(list)
+    if frames:
+        for line in lines:
+            check()
+            bounds = geo.box(line)
+            frame = next((i for i, box in enumerate(frames) if cad_sheets.contains_box([box], bounds)), -1)
+            groups[frame].append(line)
+    else:
+        groups[-1] = lines
+
+    def split(group, share):
+        # 긴 선은 새 좌표를 만들지 않고 이어진 원래 점 열로 나눈다.
+        parts = []
+        for line in group:
+            if len(line) <= share:
+                parts.append(line)
+            else:
+                parts.extend(line[i:i+share] for i in range(0, len(line)-1, share-1))
+        return parts
+
+    result, remaining = [], []
+    ordered = sorted(groups.values(), key=lambda group: sum(map(len, group)))
+    for i, group in enumerate(ordered):
+        share = limit // (len(ordered)-i)
+        if share < 2:
+            remaining.extend(group)
+            continue
+        candidates = split(group, share)
+        kept = _drop_shortest(candidates, share, check)
+        selected = {id(line) for line in kept}
+        remaining.extend(line for line in candidates if id(line) not in selected)
+        result.extend(kept)
+        limit -= sum(map(len, kept))
+    if remaining and limit >= 2:
+        result.extend(_drop_shortest(split(remaining, limit), limit, check))
+    return result
+
+
+def _limit_groups(groups, limit, check, frames=()):
+    kept = []
+    for group in groups:
+        lines = _limit_lines(group, limit, check, frames)
+        kept.append(lines)
+        limit -= sum(map(len, lines))
+    return kept
+
+
+def _all_lines(groups):
+    return [line for group in groups for line in group]
+
+
 def _result(lines, rooms, tol):
     xs = [p[0] for line in lines for p in line] + [r["x"] for r in rooms]
     ys = [p[1] for line in lines for p in line] + [r["y"] for r in rooms]
@@ -495,50 +644,56 @@ def to_json(background: dict) -> bytes:
     return json.dumps(background, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def _build(doc, roles: dict, mm_per_unit: float, frames=(), diagram_frames=()) -> dict | None:
+def _build(doc, roles: dict, mm_per_unit: float, frames=(), diagram_frames=(), block_bounds=None, evidence_groups=None) -> dict | None:
     """배경이 없으면 None. 한도를 넘으면 BackgroundLimit"""
-    c = _Collector(doc, roles, mm_per_unit, frames, diagram_frames)
+    c = _Collector(doc, roles, mm_per_unit, frames, diagram_frames, block_bounds)
     if c.skipped:
         log.warning("배경 개체 %d개를 읽지 못해 건너뜀", c.skipped)
+    dense = c.dense or sum(len(group) for group in c.paths.values()) > MAX_POINTS
+    allowed = c.frames or c.diagram_frames
     joined = []
-    for clipping, group in c.paths.items():
+    for (priority, clipping), group in sorted(c.paths.items(), key=lambda item: -item[0][0]):
         # 오목하거나 반전된 경계에서는 점을 이동하거나 빼면 숨긴 곳을 가로지를 수 있다.
         can_simplify = all(shape.can_simplify for shape in clipping)
-        paths = _join(list(group.values()), c.check_time) if can_simplify else group.values()
-        joined.extend((path, can_simplify) for path in paths)
-    tol = FIRST_TOLERANCE_MM
-    lines = _simplify(joined, tol, c)
-    while sum(map(len, lines)) > MAX_POINTS and tol < MAX_TOLERANCE_MM:
+        paths = _join(list(group.values()), c.check_time) if can_simplify and not dense else group.values()
+        joined.extend((path, can_simplify, priority) for path in paths)
+    tol = MAX_TOLERANCE_MM if dense and sum(len(path) for path, _, _ in joined) >= MAX_POINTS else FIRST_TOLERANCE_MM
+    groups = _simplify(joined, tol, c)
+    while sum(map(len, _all_lines(groups))) > MAX_POINTS and tol < MAX_TOLERANCE_MM:
         tol *= 2
-        lines = _simplify(joined, tol, c)
-    lines = _drop_shortest(lines, MAX_POINTS, c.check_time)
+        groups = _simplify(joined, tol, c)
+    groups = _limit_groups(groups, MAX_POINTS, c.check_time, allowed)
     # 두 역할의 같은 글자와 같은 위치는 한 번만 센다. 방 이름 레이어가 먼저다
     rooms = [{"text": t, "x": x, "y": y} for t, x, y in [*c.room_first, *(k for k in c.room_other if k not in c.room_first)][:MAX_ROOMS]]
-    result = _result(lines, rooms, tol)
+    result = _result(_all_lines(groups), rooms, tol)
     while result and len(to_json(result)) > MAX_BYTES:       # 방 이름을 끝에서부터 줄이고 선은 허용 오차, 짧은 선 순서로 줄인다
         if rooms:
             rooms = rooms[:len(rooms) // 2]
         elif tol < MAX_TOLERANCE_MM:
             tol *= 2
-            lines = _drop_shortest(_simplify(joined, tol, c), MAX_POINTS, c.check_time)
+            groups = _limit_groups(_simplify(joined, tol, c), MAX_POINTS, c.check_time, allowed)
         else:
-            lines = _drop_shortest(lines, sum(map(len, lines)) * 9 // 10, c.check_time)
-        result = _result(lines, rooms, tol)
+            groups = _limit_groups(groups, sum(map(len, _all_lines(groups))) * 9 // 10, c.check_time, allowed)
+        result = _result(_all_lines(groups), rooms, tol)
     c.check_time()
+    if evidence_groups is not None:
+        evidence_groups.extend(groups)
     return result
 
 
 def build(doc, roles: dict, mm_per_unit: float, frames=(), diagram_frames=()) -> dict | None:
     if not diagram_frames:
         return _build(doc, roles, mm_per_unit, frames)
-    # 계통도 근거를 평면 배경 한도와 독립적으로 보존한다.
+    # 계통도 근거를 평면 배경 한도와 독립적으로 보존하고 블록 원본 범위는 함께 쓴다.
+    block_bounds = {}
+    source_groups = []
     try:
-        evidence = _build(doc, roles, mm_per_unit, diagram_frames=diagram_frames)
+        evidence = _build(doc, roles, mm_per_unit, diagram_frames=diagram_frames, block_bounds=block_bounds, evidence_groups=source_groups)
     except BackgroundLimit as error:
         log.warning("계통도 배경 한도 초과: %s", error)
         evidence = None
     try:
-        plan = _build(doc, roles, mm_per_unit, frames)
+        plan = _build(doc, roles, mm_per_unit, frames, block_bounds=block_bounds)
     except BackgroundLimit as error:
         if not evidence:
             raise
@@ -546,18 +701,26 @@ def build(doc, roles: dict, mm_per_unit: float, frames=(), diagram_frames=()) ->
         return evidence
     if not plan or not evidence:
         return evidence or plan
-    source_lines = [row["points"] for row in evidence["polylines"]]
-    plan_lines = _drop_shortest([row["points"] for row in plan["polylines"]],
-                                MAX_POINTS-sum(map(len, source_lines)), lambda: None)
-    plan_rooms = plan["rooms"][:MAX_ROOMS-len(evidence["rooms"])]
+    plan_lines = [row["points"] for row in plan["polylines"]]
+    source_frames = [tuple(v*mm_per_unit for v in box) for box in diagram_frames]
+    plan_frames = [tuple(v*mm_per_unit for v in box) for box in frames]
+    source_limit = MAX_POINTS - min(MAX_POINTS // 2, sum(map(len, plan_lines)))
+    source_groups = _limit_groups(source_groups, source_limit, lambda: None, source_frames)
+    source_lines = _all_lines(source_groups)
+    plan_lines = _limit_lines(plan_lines, MAX_POINTS-sum(map(len, source_lines)), lambda: None, plan_frames)
+    source_rooms = evidence["rooms"][:MAX_ROOMS-min(MAX_ROOMS//2, len(plan["rooms"]))]
+    plan_rooms = plan["rooms"][:MAX_ROOMS-len(source_rooms)]
     while True:
-        result = _result(source_lines+plan_lines, evidence["rooms"]+plan_rooms,
+        result = _result(source_lines+plan_lines, source_rooms+plan_rooms,
                          max(evidence["simplifiedToleranceMm"], plan["simplifiedToleranceMm"]))
         if len(to_json(result)) <= MAX_BYTES:
             return result
-        if plan_rooms:
+        if plan_rooms or source_rooms:
             plan_rooms = plan_rooms[:len(plan_rooms)//2]
-        elif plan_lines:
-            plan_lines = plan_lines[:len(plan_lines)//2]
+            source_rooms = source_rooms[:len(source_rooms)//2]
+        elif plan_lines or source_lines:
+            plan_lines = _limit_lines(plan_lines, sum(map(len, plan_lines))*9//10, lambda: None, plan_frames)
+            source_groups = _limit_groups(source_groups, sum(map(len, source_lines))*9//10, lambda: None, source_frames)
+            source_lines = _all_lines(source_groups)
         else:
-            return evidence
+            return None
