@@ -609,6 +609,138 @@ def test_recommendation_diagram_lines_are_visible_only_in_the_source_frame(doc):
         ((0.0, 0.0), (100.0, 0.0)), ((1000.0, 0.0), (1100.0, 0.0))}
 
 
+def test_clipped_block_lines_remain_in_floor_frame(doc):
+    floor = doc.blocks.new("FLOOR")
+    floor.add_line((-5, 5), (15, 5))
+    clip = XClip(doc.modelspace().add_blockref("FLOOR", (100, 0), dxfattribs={"layer": "ARCH"}))
+    clip.set_block_clipping_path([(0, 0), (10, 10)])
+    result = bg.build(doc, ROLES, 1, [(99, -1, 111, 11)])
+    assert lines(result) == [[(100., 5.), (110., 5.)]]
+
+
+def test_background_budget_keeps_plan_floors_and_diagram(doc, monkeypatch):
+    msp = doc.modelspace()
+    for x, layer in [(0, "ARCH"), (200, "ARCH"), (400, "PIPE")]:
+        for y in range(10):
+            msp.add_line((x, y*10), (x+100, y*10), dxfattribs={"layer": layer})
+    monkeypatch.setattr(bg, "MAX_POINTS", 12)
+    result = bg.build(doc, ROLES | {"PIPE": "REFRIGERANT_PIPE"}, 1,
+                      [(-1,-1,101,100), (199,-1,301,100)], [(399,-1,501,100)])
+    assert sum(map(len, lines(result))) <= 12
+    assert {line[0][0] for line in lines(result)} == {0, 200, 400}
+
+
+def test_diagram_evidence_has_priority_at_collection_and_final_budget(doc, monkeypatch):
+    msp = doc.modelspace()
+    block = doc.blocks.new("PIPE_DETAIL")
+    block.add_line((0, 0), (2, 0), dxfattribs={"layer": "PIPE"})
+    msp.add_blockref(block.name, (410, 10))
+    msp.add_line((410, 20), (413, 20), dxfattribs={"layer": "BRANCH"})
+    msp.add_line((410, 30), (414, 30), dxfattribs={"layer": "LABEL"})
+    for x in (0, 400):
+        for y in range(5):
+            msp.add_line((x, y*10), (x+100, y*10), dxfattribs={"layer": "ARCH"})
+    roles = ROLES | {"PIPE": "REFRIGERANT_PIPE", "BRANCH": "BRANCH_FITTING", "LABEL": "UNIT_LABEL"}
+    monkeypatch.setattr(bg, "MAX_POINTS", 12)
+    result = bg.build(doc, roles, 1, [(-1,-1,101,50)], [(399,-1,501,50)])
+    kept = {frozenset(line) for line in lines(result)}
+    for y, end in ((10, 412), (20, 413), (30, 414)):
+        assert frozenset(((410., float(y)), (float(end), float(y)))) in kept
+    assert any(line[0][0] == 0 for line in lines(result))
+    assert sum(map(len, lines(result))) <= 12
+
+
+def test_lats_room_boundary_in_unknown_layer_is_visible(doc):
+    doc.appids.new("LATS_BOUNDARY")
+    msp = doc.modelspace()
+    for x, boundary_type in [(0, 2), (1000, 1)]:
+        shape = msp.add_lwpolyline([(x, 0), (x+100, 0), (x+100, 100), (x, 100)], close=True,
+                                   dxfattribs={"layer": "NOTSET"})
+        shape.set_xdata("LATS_BOUNDARY", [(1070, boundary_type), (1070, 1)])
+    assert lines(make(doc, roles={})) == [[(0., 0.), (100., 0.), (100., 100.), (0., 100.), (0., 0.)]]
+
+
+def test_dense_lines_outside_floor_do_not_remove_visible_curves(doc, monkeypatch):
+    msp = doc.modelspace()
+    unused = doc.blocks.new("UNUSED")
+    for i in range(20):
+        unused.add_line((0,i), (10,i), dxfattribs={"layer":"ARCH"})
+        msp.add_line((1000,i), (1100,i), dxfattribs={"layer":"ARCH"})
+    msp.add_circle((0,0), 100, dxfattribs={"layer":"ARCH"})
+    monkeypatch.setattr(bg, "MAX_POINTS", 12)
+    result = bg.build(doc, ROLES, 1, [(-101,-101,101,101)])
+    assert len(lines(result)) == 1 and len(lines(result)[0]) >= 3
+
+
+@pytest.mark.parametrize("straight_count", [12,20])
+def test_dense_floor_does_not_remove_curves_from_other_floor(doc, monkeypatch, straight_count):
+    msp = doc.modelspace()
+    for i in range(straight_count):
+        msp.add_line((0,i*10),(100,i*10),dxfattribs={"layer":"ARCH"})
+    msp.add_circle((1000,0),100,dxfattribs={"layer":"ARCH"})
+    monkeypatch.setattr(bg,"MAX_POINTS",12)
+    result = bg.build(doc,ROLES,1,[(-1,-1,101,191),(899,-101,1101,101)])
+    kept=lines(result)
+    assert sum(map(len,kept))<=12
+    assert any(all(x<101 for x,y in line) for line in kept)
+    assert any(all(x>899 for x,y in line) and len(line)>=3 for line in kept)
+
+
+def test_curves_outside_floor_are_rejected_before_expansion(doc, monkeypatch):
+    msp=doc.modelspace()
+    for i in range(10):
+        msp.add_arc((1000+i*100,1000),50,0,180,dxfattribs={"layer":"ARCH"})
+    msp.add_circle((0,0),50,dxfattribs={"layer":"ARCH"})
+    expanded=[]
+    original=bg.make_path
+
+    def count(entity):
+        expanded.append(entity.dxftype())
+        return original(entity)
+
+    monkeypatch.setattr(bg,"make_path",count)
+    assert lines(bg.build(doc,ROLES,1,[(-100,-100,100,100)]))
+    assert expanded==["CIRCLE"]
+
+
+def test_block_bounds_are_shared_between_plan_and_diagram(doc, monkeypatch):
+    block=doc.blocks.new("BACK")
+    block.add_line((0,0),(100,0),dxfattribs={"layer":"ARCH"})
+    msp=doc.modelspace()
+    msp.add_blockref(block.name,(0,0))
+    msp.add_blockref(block.name,(1000,0))
+    calls=[]
+    original=bg.cad_sheets._local_bounds
+
+    def count(key,entities,cache):
+        calls.append(key)
+        return original(key,entities,cache)
+
+    monkeypatch.setattr(bg.cad_sheets,"_local_bounds",count)
+    result=bg.build(doc,ROLES,1,[(-1,-1,101,1)],[(999,-1,1101,1)])
+    assert len(lines(result))==2 and len(calls)==1
+
+
+def test_visible_clip_bounds_skip_block_extent_calculation(doc, monkeypatch):
+    block=doc.blocks.new("CLIPPED")
+    block.add_line((-10,0),(10,0),dxfattribs={"layer":"ARCH"})
+    msp=doc.modelspace()
+    clip=XClip(msp.add_blockref(block.name,(1000,0)))
+    clip.set_block_clipping_path([(-10,-10),(10,10)])
+    msp.add_line((0,0),(100,0),dxfattribs={"layer":"ARCH"})
+    monkeypatch.setattr(bg.cad_sheets,"_local_bounds",lambda *args:pytest.fail("잘린 블록 전체 범위를 계산함"))
+    result=bg.build(doc,ROLES,1,[(-1,-1,101,1)])
+    assert lines(result)==[[(0.,0.),(100.,0.)]]
+
+
+def test_point_budget_splits_long_lines_across_floors():
+    source = [[(x, y) for y in range(5)] for x in (0,100)]
+    kept = bg._limit_lines(source, 8, lambda: None, [(-1,-1,1,5), (99,-1,101,5)])
+    assert sum(map(len, kept)) == 8
+    assert {line[0][0] for line in kept} == {0,100}
+    assert all(any(all(point in original for point in line) for original in source) for line in kept)
+
+
 def test_diagram_evidence_survives_plan_background_limit(doc, monkeypatch):
     msp = doc.modelspace()
     for y in (0, 10, 20):
@@ -620,6 +752,42 @@ def test_diagram_evidence_survives_plan_background_limit(doc, monkeypatch):
     assert lines(result) == [[(1000.0, 0.0), (1100.0, 0.0)]]
 
 
+def test_diagram_direct_evidence_survives_background_curve_limit(doc, monkeypatch):
+    msp=doc.modelspace()
+    msp.add_line((0,0),(100,0),dxfattribs={"layer":"ARCH"})
+    msp.add_line((1000,0),(1100,0),dxfattribs={"layer":"PIPE"})
+    msp.add_circle((1050,0),10,dxfattribs={"layer":"ARCH"})
+    original=bg._Collector._line
+
+    def line(collector,entity,kind,*args):
+        if collector.diagram_frames and kind == 'CIRCLE':
+            raise bg.BackgroundLimit("곡선 수집 제한")
+        return original(collector,entity,kind,*args)
+
+    monkeypatch.setattr(bg._Collector,"_line",line)
+    result=bg.build(doc,ROLES|{"PIPE":"REFRIGERANT_PIPE"},1,[(-1,-1,101,1)],[(999,-1,1101,1)])
+    assert {tuple(line) for line in lines(result)}=={((0.,0.),(100.,0.)),((1000.,0.),(1100.,0.))}
+
+
+def test_diagram_direct_lines_survive_block_collection_limit(doc, monkeypatch):
+    block=doc.blocks.new("MANY")
+    block.add_line((0,0),(100,0),dxfattribs={"layer":"ARCH"})
+    msp=doc.modelspace()
+    msp.add_blockref(block.name,(1000,0))
+    msp.add_line((0,0),(100,0),dxfattribs={"layer":"ARCH"})
+    msp.add_line((1000,10),(1100,10),dxfattribs={"layer":"PIPE"})
+    original=bg._Collector._insert
+
+    def insert(collector,*args):
+        if collector.diagram_frames:
+            raise bg.BackgroundLimit("블록 수집 제한")
+        return original(collector,*args)
+
+    monkeypatch.setattr(bg._Collector,"_insert",insert)
+    result=bg.build(doc,ROLES|{"PIPE":"REFRIGERANT_PIPE"},1,[(-1,-1,101,1)],[(999,-1,1101,20)])
+    assert {tuple(line) for line in lines(result)}=={((0.,0.),(100.,0.)),((1000.,10.),(1100.,10.))}
+
+
 def test_diagram_background_skips_blocks_outside_source_by_transformed_bounds(doc, monkeypatch):
     block = doc.blocks.new("source-offset")
     block.add_line((1000, 0), (1100, 0), dxfattribs={"layer": "P"})
@@ -628,9 +796,9 @@ def test_diagram_background_skips_blocks_outside_source_by_transformed_bounds(do
     seen = []
     original = bg._Collector._line
 
-    def count(collector, entity, kind, matrix, frames=None):
+    def count(collector, entity, kind, matrix, frames=None, priority=0):
         seen.append(entity.dxf.handle)
-        return original(collector, entity, kind, matrix, frames)
+        return original(collector, entity, kind, matrix, frames, priority)
 
     monkeypatch.setattr(bg._Collector, "_line", count)
     result = bg._build(doc, {"P": "REFRIGERANT_PIPE"}, 1, diagram_frames=[(999, -1, 1101, 1)])
