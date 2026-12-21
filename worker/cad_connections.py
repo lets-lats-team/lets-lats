@@ -237,7 +237,7 @@ def gaps(g, *, offer=True):
     index = geo.BoxIndex(radius)
     scope = {}
     for v, kind in g.kind.items():
-        if kind in ("OPEN", "PENDING_UNIT") and len(g.adj[v]) == 1:
+        if kind in ("OPEN", "PENDING_UNIT") and len(g.adj[v]) == 1 and v not in g.recorded_riser_ends:
             what, i = g.edges[g.adj[v][0]][2]
             frames = [f for f in g.r.frames if contains([f], *g.at[v])]
             if what != "pipe" or len(frames) != 1:

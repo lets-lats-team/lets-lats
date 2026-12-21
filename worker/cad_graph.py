@@ -683,6 +683,8 @@ class _Graph:
         self.at: dict = {}
         self.edges: list = []            # (u, v, ("pipe", i) | ("riser", 층 수))
         self.directed_risers: set[int] = set()   # 수동 배관 잇기 간선 인덱스(u -> v가 +delta)
+        self.recorded_pair_risers: set[int] = set()
+        self.recorded_riser_ends: set = set()
         self.suggestions = {}
         self.confirmations = []
         self.applied_links = defaultdict(list)
@@ -1086,6 +1088,126 @@ class _Graph:
                 floors = len({nodes[i].group for i in members}) - 1
                 edge = self._edge(("n", piped[0]), ("n", piped[1]), ("riser", floors or None))
                 self.riser_waypoints[edge] = [nodes[i].at for i in members if i not in piped]
+        self._recorded_riser_pairs()
+
+    def _recorded_riser_pairs(self) -> None:
+        """같은 DVM 입상 ID를 쓰는 ROOT와 LOWER 중 원본 배관 끝이 명시된 두 표시를 잇는다."""
+        def system_ids(data):
+            return {_dvm_identifier(data[key]) for key in ("SYSTEM_ID", "SCHK_SYSTEM_ID") if key in data}
+
+        def recorded_fields(handle):
+            entity = self.r.doc.entitydb.get(handle)
+            fields = defaultdict(list)
+            if entity is not None and entity.has_xdata("DVM"):
+                values = [v for code, v in entity.get_xdata("DVM") if code != 1001]
+                for key, value in zip(values[::2], values[1::2]):
+                    fields[str(key)].append(value)
+            return fields
+
+        def recorded_systems(raw):
+            keys = ("SYSTEM_ID", "SCHK_SYSTEM_ID")
+            if any(len(raw[key]) > 1 for key in keys):
+                return {None}
+            return {_dvm_identifier(value) for key in keys for value in raw[key]}
+
+        groups = defaultdict(list)
+        unique_records = set()
+        direct_markers = set()
+        for i, node in enumerate(self.r.nodes):
+            data = node.xdata
+            if "PIT_ID" in data:
+                if (data.get("SCHK_PIT_POS") in ("ROOT", "LOWER") and "SCHK_PIPE_ID" in data
+                        and {"SYSTEM_ID", "SCHK_SYSTEM_ID"} & data.keys()):
+                    direct_markers.add(("n", i))
+                raw = recorded_fields(node.handle)
+                pits = {_dvm_identifier(value) for value in raw["PIT_ID"]} | {_dvm_identifier(data["PIT_ID"])}
+                scopes = {_dvm_identifier(value) for key in ("SYSTEM_ID", "SCHK_SYSTEM_ID", "OD_ID") for value in raw[key]}
+                scopes |= system_ids(data) | {_dvm_identifier(_pit_scope(node))}
+                for scope in scopes - {None}:
+                    for pit in pits - {None}:
+                        groups[scope, pit].append(i)
+                required = ("SYSTEM_ID", "PIT_ID", "SCHK_PIPE_ID", "PORT_NO", "PARENT_PITID", "SCHK_PIT_POS")
+                if all(len(raw[key]) == 1 for key in required) and all(len(raw[key]) <= 1 for key in ("SCHK_SYSTEM_ID", "OD_ID")):
+                    unique_records.add(i)
+        sources = defaultdict(set)
+        for pipe in self.r.pipes:
+            sources[pipe.handle].add(pipe.source)
+        paired_ends = {v for edges in self.parallel.values() for e in edges for v in self.edges[e][:2]}
+        for (system, _), members in groups.items():
+            terminals = {("n", i) for i in members}
+            if len(members) > 1 and direct_markers.intersection(terminals):
+                self.recorded_riser_ends.update(terminals)
+            if len(members) < 2 or not unique_records.issuperset(members):
+                continue
+            nodes = [self.r.nodes[i] for i in members]
+            if (any(n.owner_invalid or n.owner_ambiguous or _dvm_identifier(_pit_scope(n)) != system
+                    or _dvm_identifier(n.xdata.get("SYSTEM_ID")) != system or system_ids(n.xdata) != {system} for n in nodes)
+                    or len({n.handle for n in nodes}) != len(nodes)
+                    or len({n.at for n in nodes}) != len(nodes)):
+                continue
+            records = [n.xdata for n in nodes]
+            pipe_ids = {_dvm_identifier(d.get("SCHK_PIPE_ID"), hexadecimal=True) for d in records}
+            ports = {_dvm_identifier(d.get("PORT_NO")) for d in records}
+            parents = {str(d.get("PARENT_PITID", "")) for d in records}
+            positions = [d.get("SCHK_PIT_POS") for d in records]
+            if (len(pipe_ids) != 1 or None in pipe_ids or len(ports) != 1 or None in ports
+                    or parents not in ({"0"}, {"-1"})
+                    or positions.count("ROOT") != 1 or positions.count("LOWER") != len(nodes) - 1):
+                continue
+            attached = [("n", i) for i in members if ("n", i) in self.kind]
+            if len(attached) != 2 or {self.r.nodes[v[1]].xdata["SCHK_PIT_POS"] for v in attached} != {"ROOT", "LOWER"}:
+                continue
+            handles = set()
+            for v in attached:
+                if self.kind[v] != "PASS" or len(self.adj[v]) != 1 or v in paired_ends:
+                    break
+                a, _, (kind, index) = self.edges[self.adj[v][0]]
+                if kind != "pipe":
+                    break
+                pipe = self.r.pipes[index]
+                original = self.r.pipe_orig[pipe.source]
+                endpoint = pipe.points[0 if a == v else -1][:2]
+                entity = self.r.doc.entitydb.get(pipe.handle)
+                if (entity is None or pipe.duplicates or len(sources[pipe.handle]) != 1
+                        or sum(math.dist(endpoint, p) <= self.port_tol for p in original) != 1
+                        or math.dist(endpoint, self.at[v]) > self.port_tol):
+                    break
+                data = _xdata(entity)
+                raw = recorded_fields(pipe.handle)
+                if len(raw["SCHK_SYSTEM_ID"]) != 1 or len(raw["SCHK_PIPE_ID"]) != 1 or len(raw["SYSTEM_ID"]) > 1:
+                    break
+                if (_dvm_identifier(data.get("SCHK_SYSTEM_ID")) != system or system_ids(data) != {system}
+                        or _dvm_identifier(data.get("SCHK_PIPE_ID"), hexadecimal=True) not in pipe_ids):
+                    break
+                handles.add(pipe.handle)
+            if len(handles) != 2:
+                continue
+            a, b = attached
+            left, left_edges = self.component(a)
+            right, right_edges = self.component(b)
+            if not left.isdisjoint(right):
+                continue
+            owners = set()
+            for v in left | right:
+                if v[0] == "n":
+                    node = self.r.nodes[v[1]]
+                    raw = recorded_fields(node.handle)
+                    owners.update(system_ids(node.xdata))
+                    owners.update(recorded_systems(raw))
+                    if not {"SYSTEM_ID", "SCHK_SYSTEM_ID"} & node.xdata.keys():
+                        if sum(len(raw[key]) for key in ("OWNER_ID", "objectidOD")) > 1:
+                            owners.add(None)
+                        if ("OWNER_ID" not in node.xdata and node.kind == "OUTDOOR" and node.role == "UNIT_LABEL"
+                                and sum(len(raw[key]) for key in ("OBJECT_ID", "objectId")) > 1):
+                            owners.add(None)
+                    if node.owner_invalid or node.owner_ambiguous:
+                        owners.add(None)
+                    if (owner := _owner(node)) is not None:
+                        owners.add(_dvm_identifier(owner))
+            for handle in {self.r.pipes[i].handle for i in _pipe_indexes(self, left_edges | right_edges)}:
+                owners.update(recorded_systems(recorded_fields(handle)))
+            if owners <= {system}:
+                self.recorded_pair_risers.add(self._edge(a, b, ("riser", None)))
 
     def other(self, e: int, v):
         a, b, _ = self.edges[e]
@@ -1130,6 +1252,9 @@ def _hold_reason(g: _Graph, verts: set, edges: set) -> str | None:
                 return "CONFLICT"
             pending.extend((g.other(e, v), e) for e in g.adj[v] if e != entry)
     membership = {_owner(g.r.nodes[v[1]]) for v in verts if v[0] == "n"} - {None}
+    recorded_pairs = {frozenset(g.edges[e][:2]) for e in g.recorded_pair_risers}
+    if any(frozenset(g.edges[e][:2]) in recorded_pairs for e in edges if g.edges[e][2][0] == "riser"):
+        membership = {_dvm_identifier(owner) for owner in membership}
     if len(membership) > 1:
         return "CONFLICT"
     if any(g.edges[e][2][0] == "pipe" and g.r.pipes[g.edges[e][2][1]].bad for e in edges):
@@ -1422,6 +1547,13 @@ def _outdoor_end(g, root):
     return root
 
 
+def _dvm_identifier(value, hexadecimal=False):
+    value = str(value)
+    if re.fullmatch(r"[0-9A-Fa-f]+" if hexadecimal else r"[0-9]+", value):
+        return value.lstrip("0").upper() or None
+    return None
+
+
 def _owner(n):
     if n.owner_invalid:
         return None
@@ -1536,7 +1668,8 @@ def _join_owned_fragments(g):
                 and g.edges[g.adj[v][0]][2][0] == "pipe"]
         membership = {_owner(g.r.nodes[v[1]]) for v in verts if v[0] == "n"} - {None}
         uncertain = any(v[0] == "n" and g.r.nodes[v[1]].owner_ambiguous for v in verts)
-        endpoint = ends[0] if (not uncertain and len(ends) == len(owners) == 1 and g.kind[ends[0]] != "PENDING_UNIT" and len(membership) <= 1
+        endpoint = ends[0] if (not uncertain and len(ends) == len(owners) == 1 and g.kind[ends[0]] != "PENDING_UNIT"
+                               and ends[0] not in g.recorded_riser_ends and len(membership) <= 1
                                and len(edges) == len(verts) - 1) else None
         has_indoor = any(g.kind[v] in ("INDOOR", "UNIT") for v in verts)
         for key in owners:
@@ -2207,6 +2340,9 @@ def _measure(g: _Graph, reader: _Reader, start, path: list, legend: dict, scale:
              profile=None, metadata=None, drawing_offset=None) -> dict:
     """delta: LATS 실외기 기준 높이로 구한 이 구간의 고저차(m). 없으면 입상 층 수와 층고로 잰다
     level_differs: 두 끝의 LATS 층 기준이 다르다. 층 이동이 0인 구간에서는 같은 층이라는 도면과 어긋나 보류한다"""
+    if g.recorded_pair_risers.intersection(path):
+        # 같은 입상 ID의 LOWER 표시만으로 실제 이동 층을 정할 수 없다.
+        delta, profile = None, None
     pipes = [reader.pipes[w[1]] for w in (g.edges[e][2] for e in path) if w[0] == "pipe"]
     risers, signed_deltas, runs, run = [], [], 0, 0
     unsure = []         # 방향 없이 내려간다고 본 입상의 층 수
