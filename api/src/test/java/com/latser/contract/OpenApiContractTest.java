@@ -103,6 +103,8 @@ class OpenApiContractTest {
                 Map.entry("GET /api/catalog/models", Set.of("200", "401")),
                 Map.entry("GET /api/exports/{exportId}", Set.of("200", "401", "403", "404")),
                 Map.entry("GET /api/exports/{exportId}/comparison", Set.of("200", "401", "403", "404")),
+                Map.entry("GET /api/exports/{exportId}/file", Set.of("200", "401", "403", "404", "409", "503")),
+                Map.entry("POST /api/exports/{exportId}/download-confirmation", Set.of("204", "400", "401", "403", "404", "409", "415")),
                 Map.entry("POST /api/exports/{exportId}/lats-checks", Set.of("201", "400", "401", "403", "404", "409", "415")),
                 Map.entry("POST /api/auth/signup", Set.of("201", "400", "403", "409", "415")),
                 Map.entry("POST /api/auth/login", Set.of("200", "400", "401", "415")),
@@ -165,6 +167,9 @@ class OpenApiContractTest {
                 Map.entry("GET /api/catalog/models", Set.of("UNAUTHENTICATED")),
                 Map.entry("GET /api/exports/{exportId}", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
                 Map.entry("GET /api/exports/{exportId}/comparison", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND")),
+                Map.entry("GET /api/exports/{exportId}/file", Set.of("UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "EXPORT_NOT_CHECKABLE", "STORAGE_DOWNLOAD_FAILED")),
+                Map.entry("POST /api/exports/{exportId}/download-confirmation", Set.of("VALIDATION_FAILED", "CHECKSUM_MISMATCH",
+                        "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "EXPORT_NOT_CHECKABLE", body, csrf)),
                 Map.entry("POST /api/exports/{exportId}/lats-checks", Set.of("VALIDATION_FAILED", "CHECKSUM_MISMATCH",
                         "TARGET_VERSION_MISMATCH", "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "EXPORT_NOT_CHECKABLE", body, csrf)),
                 Map.entry("POST /api/auth/signup", Set.of("VALIDATION_FAILED", "SIGNUP_CODE_INVALID", "LOGIN_ID_TAKEN", body)),
@@ -194,7 +199,8 @@ class OpenApiContractTest {
                 Map.entry("SHD_DRAFT_CONFIRMATION_REQUIRED", "422"),
                 Map.entry("LOGIN_FAILED", "401"), Map.entry("SIGNUP_CODE_INVALID", "403"),
                 Map.entry("CSRF_TOKEN_INVALID", "403"), Map.entry("LOGIN_ID_TAKEN", "409"),
-                Map.entry("PROJECT_BUSY", "409"), Map.entry("DOCUMENT_IN_USE", "409"), Map.entry("STORAGE_DELETE_FAILED", "503"));
+                Map.entry("PROJECT_BUSY", "409"), Map.entry("DOCUMENT_IN_USE", "409"), Map.entry("STORAGE_DELETE_FAILED", "503"),
+                Map.entry("STORAGE_DOWNLOAD_FAILED", "503"));
         Map<String, Set<String>> expectedPairs = new TreeMap<>();
         expected.forEach((op, codes) -> expectedPairs.put(op, codes.stream()
                 .map(c -> statusOf.get(c) + " " + c).collect(java.util.stream.Collectors.toCollection(TreeSet::new))));
@@ -327,13 +333,15 @@ class OpenApiContractTest {
                 Set.of("heatingKw", "powerSupply", "refrigerant", "documentModel", "documentNotes", "modelConflict"));
         assertShape("ModelCandidate", Set.of("model", "reason"), Set.of("name", "coolingKw", "aiType", "aiAgreed"));
         assertShape("ExportView",
-                Set.of("exportId", "analysisId", "format", "state", "systemKey", "reviewVersion", "createdAt", "latsChecks", "draft"),
-                Set.of("targetVersion", "fileName", "sha256", "downloadUrl", "downloadExpiresAt", "errorCode"));
+                Set.of("exportId", "analysisId", "format", "state", "systemKey", "reviewVersion", "createdAt", "latsChecks", "draft", "current"),
+                Set.of("targetVersion", "fileName", "sha256", "downloadUrl", "downloadExpiresAt", "downloadedAt", "errorCode"));
         assertShape("ProjectDetail",
                 Set.of("projectId", "name", "aiEnabled", "createdAt", "documents", "analyses"),
                 Set.of("externalRef"));
         assertShape("ProjectSummary", Set.of("projectId", "name", "createdAt"),
-                Set.of("externalRef", "latestAnalysis", "latestDrawing"));
+                Set.of("externalRef", "latestAnalysis", "latestDrawing", "shdProgress"));
+        assertShape("ShdProgress", Set.of("targetSystems", "readySystems", "downloadedSystems", "draftDownloadedSystems",
+                "unconnectedSystems", "excludedFragments"), Set.of());
         assertShape("LatestDrawing", Set.of("documentId", "fileName", "fileSize"), Set.of("revisionLabel"));
         assertThat(prop("ProjectSummary", "latestDrawing").path("oneOf").get(0).path("$ref").asString())
                 .isEqualTo("#/components/schemas/LatestDrawing");
@@ -367,8 +375,8 @@ class OpenApiContractTest {
                         "shdRequiredUnconfirmedCount", "floorNames"),
                 Set.of("outdoorUnitTag", "maxActualLengthM", "comparisonKey"));
         assertShape("ExportSummary",
-                Set.of("exportId", "format", "state", "systemKey", "reviewVersion", "createdAt"),
-                Set.of("targetVersion", "sha256", "errorCode", "latestLatsCheckResult"));
+                Set.of("exportId", "format", "state", "systemKey", "reviewVersion", "createdAt", "draft", "current"),
+                Set.of("targetVersion", "sha256", "errorCode", "latestLatsCheckResult", "downloadedAt"));
         assertShape("LatsCheckView",
                 Set.of("latsCheckId", "checkedBy", "appVersion", "result", "sha256", "checks", "checkedAt"),
                 Set.of("evidenceKey"));

@@ -135,14 +135,21 @@ function seedDb(): DB {
   done.valuesConfirmed = true;
   db.exports.ex_p_done = {
     exportId: 'ex_p_done', analysisId: done.analysisId, systemId: 'SYS-1', format: 'SHD', reviewVersion: 4, targetVersion: '1.9.14.0',
-    downloadUrl: null, latsCheck: { status: 'UNVERIFIED' }, isDemo: true, createdAt: iso(2 * 864e5), startedAt: now - 2 * 864e5, sha: hex('ex_p_done'),
+    downloadUrl: null, downloadedAt: iso(2 * 864e5), latsCheck: { status: 'UNVERIFIED' }, isDemo: true, createdAt: iso(2 * 864e5), startedAt: now - 2 * 864e5, sha: hex('ex_p_done'),
   };
   return db;
 }
 
 function load(): DB {
   const db = store().get();
-  if (db && db.v === 3) return db;
+  if (db && db.v === 3) {
+    const example = db.exports.ex_p_done;
+    if (example && example.downloadedAt === undefined) {
+      example.downloadedAt = example.createdAt;
+      store().set(db);
+    }
+    return db;
+  }
   const fresh = seedDb();
   store().set(fresh);
   return fresh;
@@ -252,7 +259,18 @@ function summarize(db: DB, p: Project): Project {
     : a.state === 'FAILED' ? failureShort(a.errorCode) : a.stage === 'LAYER_ROLES' ? '역할 지정 대기' : '검토 대기';
   const shdSaved = Object.values(db.exports).some((e) => e.analysisId === sa.analysisId && e.format === 'SHD');
   const summary = a.stage === 'SYSTEM_REVIEW' ? summarizeAnalysis(a, shdSaved) : undefined;
-  return { ...p, state: a.state, errorCode: a.errorCode, stageLabel: label, summary };
+  const latestExports = Object.values(db.exports).filter(e => e.analysisId === sa.analysisId)
+    .sort((x, y) => y.startedAt - x.startedAt)
+    .map(e => ({ ...e, current: e.reviewVersion === a.reviewVersion,
+      state: (Date.now() - e.startedAt >= EXPORT_READY_MS ? 'READY' : 'RUNNING') as ExportJob['state'] }));
+  const outputs = latestExports.filter(e => e.format === 'SHD' && e.current && e.state === 'READY');
+  const ready = new Set(outputs.map(e => e.systemId));
+  const downloaded = new Set(outputs.filter(e => e.downloadedAt).map(e => e.systemId));
+  const shdProgress = summary ? {
+    targetSystems: a.systems.length, readySystems: ready.size, downloadedSystems: downloaded.size,
+    draftDownloadedSystems: 0, unconnectedSystems: 0, excludedFragments: 0,
+  } : null;
+  return { ...p, state: a.state, errorCode: a.errorCode, stageLabel: label, summary, shdProgress, latestExports };
 }
 
 const hex = (seedText: string) => {
@@ -596,10 +614,17 @@ export class MockApiAdapter implements ApiAdapter {
     return {
       ...fromExportView({
         exportId: e.exportId, analysisId: e.analysisId, systemKey: e.systemId, format: e.format as Parameters<typeof fromExportView>[0]['format'], reviewVersion: e.reviewVersion,
-        draft: !!e.draft, targetVersion: e.targetVersion, state, sha256: state === 'READY' ? e.sha : null, downloadUrl: e.downloadUrl, createdAt: e.createdAt, latsChecks: e.checks ?? [],
+        draft: !!e.draft, current: e.reviewVersion === load().analyses[e.analysisId]?.reviewVersion, downloadedAt: e.downloadedAt,
+        targetVersion: e.targetVersion, state, sha256: state === 'READY' ? e.sha : null, downloadUrl: e.downloadUrl, createdAt: e.createdAt, latsChecks: e.checks ?? [],
       }),
       isDemo: true,
     };
+  }
+  async getExportFile(): Promise<never> {
+    throw new ApiError(501, 'NOT_IN_CONTRACT', '예시 출력은 실제 파일을 생성하지 않습니다.');
+  }
+  async confirmExportDownload(): Promise<never> {
+    throw new ApiError(501, 'NOT_IN_CONTRACT', '예시 출력은 실제 다운로드를 기록하지 않습니다.');
   }
   /** A08. 실제 서버처럼 READY이고 같은 SHA-256인 출력에만 등록하고, 응답은 latsCheckId뿐이다. 기록은 맨 앞(가장 최근)에 쌓는다 */
   async submitLatsCheck(exportId: string, body: LatsCheckBody): Promise<{ latsCheckId: string }> {

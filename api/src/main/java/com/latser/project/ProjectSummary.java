@@ -15,7 +15,18 @@ public record ProjectSummary(
         @Schema(example = "SAMPLE-001") @Nullable String externalRef,
         @Schema(example = Examples.TIME) Instant createdAt,
         @Nullable LatestAnalysis latestAnalysis,
-        @Nullable LatestDrawing latestDrawing) {
+        @Nullable LatestDrawing latestDrawing,
+        @Nullable ShdProgress shdProgress) {
+
+    @Schema(description = "최신 도면 분석에서 SHD 파일을 수신 확인한 계통 수")
+    public record ShdProgress(
+            @Schema(example = "5") int targetSystems,
+            @Schema(example = "4") int readySystems,
+            @Schema(example = "3") int downloadedSystems,
+            @Schema(example = "1") int draftDownloadedSystems,
+            @Schema(example = "1") int unconnectedSystems,
+            @Schema(example = "2") int excludedFragments) {
+    }
 
     public record LatestDrawing(
             @Schema(example = Examples.DOCUMENT_ID) UUID documentId,

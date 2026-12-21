@@ -23,8 +23,8 @@ const TABS: [Tab, string][] = [['all', '전체'], ['todo', '확인 필요'], ['r
 function tabOf(p: Project): Tab {
   if (p.state === 'FAILED') return 'error';
   if (p.state === 'QUEUED' || p.state === 'RUNNING') return 'running';
-  const s = p.summary;
-  if (s && s.confirmed === s.total && s.total > 0) return 'done';
+  const s = p.shdProgress;
+  if (s && s.targetSystems > 0 && s.unconnectedSystems === 0 && s.downloadedSystems === s.targetSystems) return 'done';
   return 'todo';
 }
 
@@ -32,6 +32,7 @@ function tabOf(p: Project): Tab {
 function nextView(p: Project): View {
   if (p.state === 'DRAFT' || p.state === 'RUNNING' || p.state === 'QUEUED' || p.state === 'FAILED') return 'register';
   if (p.stageLabel === '역할 지정 대기') return 'layers';
+  if (tabOf(p) === 'done') return 'exports';
   return 'review';
 }
 
@@ -77,7 +78,7 @@ export function ProjectsPage() {
       <div className="vh">
         <div>
           <h1>내 작업</h1>
-          <p>남은 확인 개수와 상태로 어떤 현장인지 바로 찾으세요</p>
+          <p>대상 계통의 SHD 다운로드 진행 상태를 확인하세요</p>
         </div>
         <span className="sp" />
         {api.mode === 'mock' && <button className="btn b-sec sm hide-s" disabled={sample.isPending}
@@ -137,9 +138,9 @@ export function ProjectsPage() {
                     {p.isDemo && <span> · 예시</span>}
                   </span>
                   <StatusLine p={p} />
-                  {p.summary && p.summary.total > 0 && (
-                    <span className="wc-prog" aria-label={`확정 ${p.summary.confirmed} / ${p.summary.total}`}>
-                      <i style={{ width: `${(p.summary.confirmed / p.summary.total) * 100}%` }} />
+                  {p.shdProgress && p.shdProgress.targetSystems > 0 && (
+                    <span className="wc-prog" aria-label={`SHD 다운로드 ${p.shdProgress.downloadedSystems} / ${p.shdProgress.targetSystems}`}>
+                      <i style={{ width: `${(p.shdProgress.downloadedSystems / p.shdProgress.targetSystems) * 100}%` }} />
                     </span>
                   )}
                 </span>
@@ -164,6 +165,18 @@ function StatusLine({ p }: { p: Project }) {
   if (p.state === 'QUEUED' || p.state === 'RUNNING') return <span className="wc-st"><LoaderGrid />{p.stageLabel}</span>;
   if (p.state === 'DRAFT') return <span className="wc-st mut"><Icon name="i-pen" />{p.drawing ? p.stageLabel : '도면 등록 전'}</span>;
   if (p.stageLabel === '역할 지정 대기') return <span className="wc-st warn"><Icon name="i-alert" />레이어 지정 전</span>;
+  const shd = p.shdProgress;
+  if (shd) {
+    const done = tabOf(p) === 'done';
+    return <span className={`wc-st ${done ? 'ok' : 'warn'}`}>
+      <Icon name={done ? 'i-ok' : 'i-alert'} />SHD 다운로드 {shd.downloadedSystems}/{shd.targetSystems}계통
+      {shd.draftDownloadedSystems > 0 && <span className="wc-units">초안 {shd.draftDownloadedSystems}</span>}
+      {shd.unconnectedSystems > 0 && <span className="wc-units">미연결 {shd.unconnectedSystems}</span>}
+      {shd.excludedFragments > 0 && <span className="wc-units">장비 없는 배관 {shd.excludedFragments}</span>}
+      {s && s.missing + s.review > 0 && <span className="wc-units">확인할 곳 {s.missing + s.review}{s.missing ? ` (필수 ${s.missing})` : ''}</span>}
+      {s && s.missing + s.review === 0 && s.confirmed < s.total && <span className="wc-units">정상 후보 {s.candidate}개 확정 필요</span>}
+    </span>;
+  }
   if (!s) return <span className="wc-st"><Badge s={p.state} text={p.stageLabel} /></span>;
   const units = <span className="wc-units">실외기 {s.outdoor} · 실내기 {s.indoor}</span>;
   if (s.confirmed === s.total) {

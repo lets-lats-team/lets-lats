@@ -76,6 +76,7 @@ export interface Project {
   drawing: DocumentMeta | null;
   documents: DocumentMeta[];
   latestAnalysisId: string | null;
+  analysisMatchesDrawing?: boolean;
   /** 최근 분석의 실패 코드(A10 · A11 latestAnalysis.errorCode). 없으면 null */
   errorCode?: AnalysisErrorCode | null;
   /** 목록 표시용 요약. 서버가 내려준 값만 표시 */
@@ -85,6 +86,16 @@ export interface Project {
   isDemo: boolean;
   /** 목록 카드 요약. 서버가 주지 않으면 없다 */
   summary?: WorkSummary;
+  shdProgress?: {
+    targetSystems: number;
+    readySystems: number;
+    downloadedSystems: number;
+    draftDownloadedSystems: number;
+    unconnectedSystems: number;
+    excludedFragments: number;
+  } | null;
+  latestExports?: { exportId: string; systemId: string; state: ExportState; format: ExportFormat;
+    reviewVersion: number; current?: boolean; downloadedAt?: string | null }[];
 }
 
 /* ---------- 분석 결과 (A04) ---------- */
@@ -484,6 +495,9 @@ export interface LatsCheckRecord {
 
 export interface ExportJob {
   draft?: boolean;
+  current?: boolean;
+  downloadedAt?: string | null;
+  fileName?: string | null;
   exportId: string;
   analysisId: string;
   systemId: string;

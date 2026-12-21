@@ -1550,6 +1550,369 @@
         ]
       }
     },
+    "/api/exports/{exportId}/download-confirmation" : {
+      "post" : {
+        "operationId" : "confirmDownload",
+        "parameters" : [
+          {
+            "example" : "6c3d5e7f-8091-4a23-db45-e6f708192a34",
+            "in" : "path",
+            "name" : "exportId",
+            "required" : true,
+            "schema" : {
+              "type" : "string",
+              "format" : "uuid"
+            }
+          }
+        ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/DownloadConfirmation"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "CHECKSUM_MISMATCH" : {
+                    "summary" : "SHA-256이 출력 파일과 다릅니다.",
+                    "value" : {
+                      "code" : "CHECKSUM_MISMATCH",
+                      "detail" : "SHA-256이 출력 파일과 다릅니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/download-confirmation",
+                      "status" : 400,
+                      "title" : "Bad Request",
+                      "type" : "about:blank"
+                    }
+                  },
+                  "VALIDATION_FAILED" : {
+                    "summary" : "요청 값이 올바르지 않습니다.",
+                    "value" : {
+                      "code" : "VALIDATION_FAILED",
+                      "detail" : "요청 값이 올바르지 않습니다.",
+                      "errors" : [
+                        {
+                          "field" : "name",
+                          "message" : "비어 있을 수 없습니다."
+                        }
+                      ],
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/download-confirmation",
+                      "status" : 400,
+                      "title" : "Bad Request",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Bad Request"
+          },
+          "401" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "UNAUTHENTICATED" : {
+                    "summary" : "로그인이 필요합니다.",
+                    "value" : {
+                      "code" : "UNAUTHENTICATED",
+                      "detail" : "로그인이 필요합니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/download-confirmation",
+                      "status" : 401,
+                      "title" : "Unauthorized",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Unauthorized"
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "CSRF_TOKEN_INVALID" : {
+                    "summary" : "보안 토큰이 없거나 맞지 않습니다. 내 정보를 다시 불러온 뒤 시도하세요.",
+                    "value" : {
+                      "code" : "CSRF_TOKEN_INVALID",
+                      "detail" : "보안 토큰이 없거나 맞지 않습니다. 내 정보를 다시 불러온 뒤 시도하세요.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/download-confirmation",
+                      "status" : 403,
+                      "title" : "Forbidden",
+                      "type" : "about:blank"
+                    }
+                  },
+                  "FORBIDDEN" : {
+                    "summary" : "이 자료에 접근할 권한이 없습니다.",
+                    "value" : {
+                      "code" : "FORBIDDEN",
+                      "detail" : "이 자료에 접근할 권한이 없습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/download-confirmation",
+                      "status" : 403,
+                      "title" : "Forbidden",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Forbidden"
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "NOT_FOUND" : {
+                    "summary" : "자료를 찾을 수 없습니다.",
+                    "value" : {
+                      "code" : "NOT_FOUND",
+                      "detail" : "자료를 찾을 수 없습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/download-confirmation",
+                      "status" : 404,
+                      "title" : "Not Found",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Not Found"
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "EXPORT_NOT_CHECKABLE" : {
+                    "summary" : "SHD 출력이 아니거나 아직 준비되지 않았습니다.",
+                    "value" : {
+                      "code" : "EXPORT_NOT_CHECKABLE",
+                      "currentState" : "QUEUED",
+                      "detail" : "SHD 출력이 아니거나 아직 준비되지 않았습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/download-confirmation",
+                      "status" : 409,
+                      "title" : "Conflict",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Conflict"
+          },
+          "415" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "UNSUPPORTED_CONTENT_TYPE" : {
+                    "summary" : "요청 본문은 application/json이어야 합니다.",
+                    "value" : {
+                      "code" : "UNSUPPORTED_CONTENT_TYPE",
+                      "detail" : "요청 본문은 application/json이어야 합니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/download-confirmation",
+                      "status" : 415,
+                      "title" : "Unsupported Media Type",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Unsupported Media Type"
+          }
+        },
+        "summary" : "SHD 파일 수신 확인 기록",
+        "tags" : [
+          "export-controller"
+        ]
+      }
+    },
+    "/api/exports/{exportId}/file" : {
+      "get" : {
+        "operationId" : "downloadFile",
+        "parameters" : [
+          {
+            "example" : "6c3d5e7f-8091-4a23-db45-e6f708192a34",
+            "in" : "path",
+            "name" : "exportId",
+            "required" : true,
+            "schema" : {
+              "type" : "string",
+              "format" : "uuid"
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/octet-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "format" : "binary"
+                }
+              }
+            },
+            "description" : "SHD 파일과 수신 확인용 값",
+            "headers" : {
+              "X-Download-Receipt" : {
+                "schema" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "example" : "6c3d5e7f-8091-4a23-db45-e6f708192a34"
+                },
+                "style" : "simple"
+              }
+            }
+          },
+          "401" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "UNAUTHENTICATED" : {
+                    "summary" : "로그인이 필요합니다.",
+                    "value" : {
+                      "code" : "UNAUTHENTICATED",
+                      "detail" : "로그인이 필요합니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/file",
+                      "status" : 401,
+                      "title" : "Unauthorized",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Unauthorized"
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "FORBIDDEN" : {
+                    "summary" : "이 자료에 접근할 권한이 없습니다.",
+                    "value" : {
+                      "code" : "FORBIDDEN",
+                      "detail" : "이 자료에 접근할 권한이 없습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/file",
+                      "status" : 403,
+                      "title" : "Forbidden",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Forbidden"
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "NOT_FOUND" : {
+                    "summary" : "자료를 찾을 수 없습니다.",
+                    "value" : {
+                      "code" : "NOT_FOUND",
+                      "detail" : "자료를 찾을 수 없습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/file",
+                      "status" : 404,
+                      "title" : "Not Found",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Not Found"
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "EXPORT_NOT_CHECKABLE" : {
+                    "summary" : "SHD 출력이 아니거나 아직 준비되지 않았습니다.",
+                    "value" : {
+                      "code" : "EXPORT_NOT_CHECKABLE",
+                      "currentState" : "QUEUED",
+                      "detail" : "SHD 출력이 아니거나 아직 준비되지 않았습니다.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/file",
+                      "status" : 409,
+                      "title" : "Conflict",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Conflict"
+          },
+          "503" : {
+            "content" : {
+              "application/problem+json" : {
+                "examples" : {
+                  "STORAGE_DOWNLOAD_FAILED" : {
+                    "summary" : "출력 파일을 내려받지 못했습니다. 잠시 뒤 다시 시도하세요.",
+                    "value" : {
+                      "code" : "STORAGE_DOWNLOAD_FAILED",
+                      "detail" : "출력 파일을 내려받지 못했습니다. 잠시 뒤 다시 시도하세요.",
+                      "instance" : "/api/exports/6c3d5e7f-8091-4a23-db45-e6f708192a34/file",
+                      "status" : 503,
+                      "title" : "Service Unavailable",
+                      "type" : "about:blank"
+                    }
+                  }
+                },
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Service Unavailable"
+          }
+        },
+        "summary" : "소유자의 SHD 파일 수신",
+        "tags" : [
+          "export-controller"
+        ]
+      }
+    },
     "/api/exports/{exportId}/lats-checks" : {
       "post" : {
         "operationId" : "createLatsCheck",
@@ -4308,6 +4671,25 @@
           "scope"
         ]
       },
+      "DownloadConfirmation" : {
+        "type" : "object",
+        "properties" : {
+          "receipt" : {
+            "type" : "string",
+            "format" : "uuid",
+            "example" : "6c3d5e7f-8091-4a23-db45-e6f708192a34"
+          },
+          "sha256" : {
+            "type" : "string",
+            "example" : "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+            "pattern" : "^[0-9a-fA-F]{64}$"
+          }
+        },
+        "required" : [
+          "receipt",
+          "sha256"
+        ]
+      },
       "DrawingUnit" : {
         "type" : "string",
         "description" : "담당자가 확정한 도면 길이 단위",
@@ -4595,6 +4977,21 @@
             "format" : "date-time",
             "example" : "2026-11-26T09:30:00Z"
           },
+          "current" : {
+            "type" : "boolean",
+            "description" : "계통의 마지막 검토 수정 이후 생성한 출력",
+            "example" : true
+          },
+          "downloadedAt" : {
+            "type" : "string",
+            "format" : "date-time",
+            "example" : "2026-11-26T09:30:00Z",
+            "nullable" : true
+          },
+          "draft" : {
+            "type" : "boolean",
+            "example" : false
+          },
           "errorCode" : {
             "type" : "string",
             "description" : "실패 코드. 알려진 값: RETRY_EXHAUSTED(시도 소진), WORKER_ERROR(서버 처리 오류. RUNNING이면 다시 돌리는 중이고 3회를 다 쓰면 이 코드로 FAILED), SHD_MODEL_UNSUPPORTED(스냅샷의 장비 모델이 카탈로그에 없거나 종류가 다르거나 계열이 섞임), SHD_INVALID_SNAPSHOT(스냅샷 구조나 값이 SHD 생성 조건에 어긋남), SHD_READBACK_MISMATCH(생성한 SHD 형식 확인이나 역읽기 값이 다름), TARGET_VERSION_MISMATCH(출력 대상 LATS 버전이 워커 지원 버전과 다름), UNSUPPORTED_EXPORT_FORMAT(지원하지 않는 출력 형식). 새 값이 더해질 수 있다",
@@ -4648,6 +5045,8 @@
         },
         "required" : [
           "createdAt",
+          "current",
+          "draft",
           "exportId",
           "format",
           "reviewVersion",
@@ -4669,6 +5068,11 @@
             "format" : "date-time",
             "example" : "2026-11-26T09:30:00Z"
           },
+          "current" : {
+            "type" : "boolean",
+            "description" : "계통의 마지막 검토 수정 이후 생성한 출력",
+            "example" : true
+          },
           "downloadExpiresAt" : {
             "type" : "string",
             "format" : "date-time",
@@ -4678,6 +5082,13 @@
           "downloadUrl" : {
             "type" : "string",
             "example" : "https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE",
+            "nullable" : true
+          },
+          "downloadedAt" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "파일 수신을 확인한 첫 시각",
+            "example" : "2026-11-26T09:30:00Z",
             "nullable" : true
           },
           "draft" : {
@@ -4736,6 +5147,7 @@
         "required" : [
           "analysisId",
           "createdAt",
+          "current",
           "draft",
           "exportId",
           "format",
@@ -6313,7 +6725,7 @@
           },
           "code" : {
             "type" : "string",
-            "description" : "오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, DOCUMENT_IN_USE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, SHD_DRAFT_CONFIRMATION_REQUIRED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.",
+            "description" : "오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, DOCUMENT_IN_USE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, SHD_DRAFT_CONFIRMATION_REQUIRED, STORAGE_DELETE_FAILED, STORAGE_DOWNLOAD_FAILED. 새 값이 더해질 수 있다.",
             "example" : "REVIEW_VERSION_CONFLICT"
           },
           "currentReviewVersion" : {
@@ -6518,6 +6930,20 @@
             "type" : "string",
             "format" : "uuid",
             "example" : "0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61"
+          },
+          "shdProgress" : {
+            "oneOf" : [
+              {
+                "$ref" : "#/components/schemas/ShdProgress"
+              },
+              {
+                "type" : "string",
+                "enum" : [
+                  null
+                ],
+                "nullable" : true
+              }
+            ]
           }
         },
         "required" : [
@@ -7004,6 +7430,50 @@
           "reviewVersion",
           "systemKey",
           "targetVersion"
+        ]
+      },
+      "ShdProgress" : {
+        "type" : "object",
+        "description" : "최신 도면 분석에서 SHD 파일을 수신 확인한 계통 수",
+        "properties" : {
+          "downloadedSystems" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 3
+          },
+          "draftDownloadedSystems" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 1
+          },
+          "excludedFragments" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 2
+          },
+          "readySystems" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 4
+          },
+          "targetSystems" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 5
+          },
+          "unconnectedSystems" : {
+            "type" : "integer",
+            "format" : "int32",
+            "example" : 1
+          }
+        },
+        "required" : [
+          "downloadedSystems",
+          "draftDownloadedSystems",
+          "excludedFragments",
+          "readySystems",
+          "targetSystems",
+          "unconnectedSystems"
         ]
       },
       "SignupRequest" : {

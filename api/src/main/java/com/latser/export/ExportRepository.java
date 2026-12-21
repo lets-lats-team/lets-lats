@@ -30,7 +30,8 @@ import java.util.stream.Stream;
 class ExportRepository {
 
     record Row(UUID id, UUID analysisId, ExportFormat format, ExportState state, String systemKey, int reviewVersion,
-               String targetVersion, boolean draft, String objectKey, String sha256, String errorCode, Instant createdAt) {
+               String targetVersion, boolean draft, String objectKey, String sha256, String errorCode, Instant createdAt,
+               Instant downloadedAt, UUID downloadReceipt, boolean current) {
     }
 
     private final JdbcClient jdbc;
@@ -169,15 +170,43 @@ class ExportRepository {
         return jdbc.sql("""
                 SELECT e.id, e.analysis_id, e.format, e.state, g.system_key, e.review_version, e.target_version,
                        e.snapshot_json -> 'draftAcknowledged' = 'true'::jsonb AS draft,
-                       e.object_key, e.checksum_sha256, e.error_code, e.created_at
+                       e.object_key, e.checksum_sha256, e.error_code, e.created_at, e.downloaded_at, e.download_receipt,
+                       e.review_version >= s.last_review_version AS current
                 FROM export_run e JOIN system_graph g ON g.id = e.system_graph_id
+                JOIN system_shd_status s ON s.id = g.id
                 WHERE e.id = ?""")
                 .param(id)
                 .query((rs, n) -> new Row(rs.getObject("id", UUID.class), rs.getObject("analysis_id", UUID.class),
                         ExportFormat.valueOf(rs.getString("format")), ExportState.valueOf(rs.getString("state")),
                         rs.getString("system_key"), rs.getInt("review_version"), rs.getString("target_version"),
                         rs.getBoolean("draft"), rs.getString("object_key"), rs.getString("checksum_sha256"), rs.getString("error_code"),
-                        rs.getTimestamp("created_at").toInstant()))
+                        rs.getTimestamp("created_at").toInstant(),
+                        rs.getTimestamp("downloaded_at") == null ? null : rs.getTimestamp("downloaded_at").toInstant(),
+                        rs.getObject("download_receipt", UUID.class), rs.getBoolean("current")))
                 .optional();
+    }
+
+    UUID issueDownloadReceipt(UUID id, String sha256) {
+        return jdbc.sql("""
+                UPDATE export_run SET download_receipt = COALESCE(download_receipt, gen_random_uuid())
+                WHERE id = ? AND state = 'READY' AND format = 'SHD' AND checksum_sha256 = ?
+                RETURNING download_receipt""")
+                .params(id, sha256).query(UUID.class).optional().orElseThrow(NotFoundException::new);
+    }
+
+    void confirmDownload(Row row, DownloadConfirmation request) {
+        if (!row.sha256().equalsIgnoreCase(request.sha256())) {
+            throw new ApiException(ErrorCode.CHECKSUM_MISMATCH);
+        }
+        if (!request.receipt().equals(row.downloadReceipt())) {
+            throw new InvalidRequestException("receipt", "SHD 파일을 다시 내려받아 주세요.");
+        }
+        int updated = jdbc.sql("""
+                UPDATE export_run SET downloaded_at = COALESCE(downloaded_at, now())
+                WHERE id = ? AND state = 'READY' AND format = 'SHD' AND checksum_sha256 = ? AND download_receipt = ?""")
+                .params(row.id(), row.sha256(), request.receipt()).update();
+        if (updated == 0) {
+            throw new NotFoundException();
+        }
     }
 }

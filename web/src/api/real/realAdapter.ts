@@ -17,7 +17,7 @@ import { PUBLIC_AUTH_PATHS, readCookie, setAccount, useSession } from '../sessio
 
 const BASE = import.meta.env.VITE_API_MODE === 'real' ? (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '') : '';
 
-export async function http<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function request(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const generation = useSession.getState().generation;
   const publicAuth = PUBLIC_AUTH_PATHS.includes(path);
   const headers: Record<string, string> = {};
@@ -50,6 +50,11 @@ export async function http<T>(method: string, path: string, body?: unknown, sign
     if (res.status === 429) throw new ApiError(429, 'RATE_LIMITED', '요청이 많습니다. 잠시 뒤 다시 시도해 주세요.');
     throw problemError(res.status, res.statusText, payload);
   }
+  return res;
+}
+
+export async function http<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await request(method, path, body, signal);
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
@@ -150,6 +155,15 @@ export class RealApiAdapter implements ApiAdapter {
   /** A07. 계약의 ExportView(latsChecks 목록)를 화면용 ExportJob으로 바꾼다 */
   async getExport(exportId: string, signal?: AbortSignal): Promise<ExportJob> {
     return fromExportView(await http<components['schemas']['ExportView']>('GET', `/api/exports/${exportId}`, undefined, signal));
+  }
+  async getExportFile(exportId: string) {
+    const response = await request('GET', `/api/exports/${encodeURIComponent(exportId)}/file`);
+    const receipt = response.headers.get('X-Download-Receipt');
+    if (!receipt) throw new ApiError(0, 'DOWNLOAD_RECEIPT_MISSING', '파일 수신을 확인할 수 없습니다. 다시 내려받아 주세요.');
+    return { bytes: await response.arrayBuffer(), receipt };
+  }
+  confirmExportDownload(exportId: string, sha256: string, receipt: string) {
+    return http<void>('POST', `/api/exports/${encodeURIComponent(exportId)}/download-confirmation`, { sha256, receipt });
   }
   /** A08. 응답은 latsCheckId뿐 */
   getExportComparison(exportId: string, signal: AbortSignal) {

@@ -232,6 +232,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exports/{exportId}/download-confirmation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** SHD 파일 수신 확인 기록 */
+        post: operations["confirmDownload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exports/{exportId}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 소유자의 SHD 파일 수신 */
+        get: operations["downloadFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/exports/{exportId}/lats-checks": {
         parameters: {
             query?: never;
@@ -1034,6 +1068,15 @@ export interface components {
             role: components["schemas"]["DocumentRole"];
             scope: components["schemas"]["Scope"];
         };
+        DownloadConfirmation: {
+            /**
+             * Format: uuid
+             * @example 6c3d5e7f-8091-4a23-db45-e6f708192a34
+             */
+            receipt: string;
+            /** @example 3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b */
+            sha256: string;
+        };
         /**
          * @description 담당자가 확정한 도면 길이 단위
          * @example MM
@@ -1172,6 +1215,18 @@ export interface components {
              */
             createdAt: string;
             /**
+             * @description 계통의 마지막 검토 수정 이후 생성한 출력
+             * @example true
+             */
+            current: boolean;
+            /**
+             * Format: date-time
+             * @example 2026-11-26T09:30:00Z
+             */
+            downloadedAt?: string | null;
+            /** @example false */
+            draft: boolean;
+            /**
              * @description 실패 코드. 알려진 값: RETRY_EXHAUSTED(시도 소진), WORKER_ERROR(서버 처리 오류. RUNNING이면 다시 돌리는 중이고 3회를 다 쓰면 이 코드로 FAILED), SHD_MODEL_UNSUPPORTED(스냅샷의 장비 모델이 카탈로그에 없거나 종류가 다르거나 계열이 섞임), SHD_INVALID_SNAPSHOT(스냅샷 구조나 값이 SHD 생성 조건에 어긋남), SHD_READBACK_MISMATCH(생성한 SHD 형식 확인이나 역읽기 값이 다름), TARGET_VERSION_MISMATCH(출력 대상 LATS 버전이 워커 지원 버전과 다름), UNSUPPORTED_EXPORT_FORMAT(지원하지 않는 출력 형식). 새 값이 더해질 수 있다
              * @example SHD_READBACK_MISMATCH
              */
@@ -1209,12 +1264,23 @@ export interface components {
              */
             createdAt: string;
             /**
+             * @description 계통의 마지막 검토 수정 이후 생성한 출력
+             * @example true
+             */
+            current: boolean;
+            /**
              * Format: date-time
              * @example 2026-11-26T09:45:00Z
              */
             downloadExpiresAt?: string | null;
             /** @example https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE */
             downloadUrl?: string | null;
+            /**
+             * Format: date-time
+             * @description 파일 수신을 확인한 첫 시각
+             * @example 2026-11-26T09:30:00Z
+             */
+            downloadedAt?: string | null;
             /**
              * @description 개별 정격값을 확인해야 하는 SHD 초안
              * @example false
@@ -2009,7 +2075,7 @@ export interface components {
              */
             allowedExtensions?: string[] | null;
             /**
-             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, DOCUMENT_IN_USE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, SHD_DRAFT_CONFIRMATION_REQUIRED, STORAGE_DELETE_FAILED. 새 값이 더해질 수 있다.
+             * @description 오류 코드. 알려진 값: VALIDATION_FAILED, CHECKSUM_MISMATCH, TARGET_VERSION_MISMATCH, UNAUTHENTICATED, LOGIN_FAILED, FORBIDDEN, SIGNUP_CODE_INVALID, CSRF_TOKEN_INVALID, NOT_FOUND, BACKGROUND_NOT_FOUND, LOGIN_ID_TAKEN, IDEMPOTENCY_CONFLICT, REVIEW_VERSION_CONFLICT, ANALYSIS_NOT_READY, EXPORT_NOT_CHECKABLE, PROJECT_BUSY, DOCUMENT_IN_USE, UNSUPPORTED_MEDIA_TYPE, UNSUPPORTED_CONTENT_TYPE, SHD_REQUIRED_UNCONFIRMED, SHD_MODEL_UNSUPPORTED, SHD_DRAFT_CONFIRMATION_REQUIRED, STORAGE_DELETE_FAILED, STORAGE_DOWNLOAD_FAILED. 새 값이 더해질 수 있다.
              * @example REVIEW_VERSION_CONFLICT
              */
             code: string;
@@ -2113,6 +2179,7 @@ export interface components {
              * @example 0b7c1d2e-3f40-4a51-8b62-7c83d94e5f61
              */
             projectId: string;
+            shdProgress?: components["schemas"]["ShdProgress"] | (null);
         };
         /** @description 항목 하나의 변경. action으로 구분한다 */
         ReviewChange: components["schemas"]["EditReviewChange"] | components["schemas"]["ConfirmReviewChange"] | components["schemas"]["HoldReviewChange"];
@@ -2332,6 +2399,39 @@ export interface components {
              * @example 1.9.14.0
              */
             targetVersion: string;
+        };
+        /** @description 최신 도면 분석에서 SHD 파일을 수신 확인한 계통 수 */
+        ShdProgress: {
+            /**
+             * Format: int32
+             * @example 3
+             */
+            downloadedSystems: number;
+            /**
+             * Format: int32
+             * @example 1
+             */
+            draftDownloadedSystems: number;
+            /**
+             * Format: int32
+             * @example 2
+             */
+            excludedFragments: number;
+            /**
+             * Format: int32
+             * @example 4
+             */
+            readySystems: number;
+            /**
+             * Format: int32
+             * @example 5
+             */
+            targetSystems: number;
+            /**
+             * Format: int32
+             * @example 1
+             */
+            unconnectedSystems: number;
         };
         /** @description A12 가입 요청 */
         SignupRequest: {
@@ -3563,6 +3663,154 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    confirmDownload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @example 6c3d5e7f-8091-4a23-db45-e6f708192a34 */
+                exportId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadConfirmation"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    downloadFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @example 6c3d5e7f-8091-4a23-db45-e6f708192a34 */
+                exportId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SHD 파일과 수신 확인용 값 */
+            200: {
+                headers: {
+                    "X-Download-Receipt"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
