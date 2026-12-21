@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { Point, Topology, TopologyHints, TopologySuggestion, ViewFit } from '../../api/contracts';
 import { Icon } from '../../components/Sprite';
 import { useBackground } from '../../hooks/queries';
-import { pipeNoteLabel, ptKey } from '../../lib/topology';
+import { pipeNoteLabel, ptKey, type PickRef } from '../../lib/topology';
 import { Arch } from '../review/Arch';
 import { FloorPicker } from '../../components/FloorPicker';
 import { floorMatches, pointBounds, regionAt, UNKNOWN_FLOOR } from '../../lib/floors';
@@ -13,8 +13,6 @@ import { floorMatches, pointBounds, regionAt, UNKNOWN_FLOOR } from '../../lib/fl
  * 확대 한도는 bounds 크기로 정하고, 점과 선 굵기는 확대와 상관없이 화면에서 같은 크기다(누르는 범위 44px).
  * 실제 건축 배경(A04A 건물 선 · 방 이름)을 배관 아래에 그린다. A04A와 topology는 같은 좌표계라 같은 자리에 겹친다. 배경이 없거나 실패하면 배관만 그린다.
  */
-
-export interface PickRef { kind: 'terminal' | 'unit'; f: number; i: number }
 
 interface VB { x: number; y: number; w: number; h: number }
 
@@ -58,10 +56,12 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   /** ResizeObserver가 처음 잰 뒤에만 전체 맞춤을 한다(기본값 크기로 맞추고 끝나지 않게) */
   const [measured, setMeasured] = useState(false);
   const [vb, setVb] = useState<VB>({ x: 0, y: 0, w: bw, h: bh });
+  const fitted = useRef<{ bounds: [number, number, number, number]; pad: number } | null>(null);
   const aspect = px.h / px.w;
 
   /** 화면 비율에 맞춰 영역(로컬 좌표)이 다 들어오게 */
   const fitTo = useCallback((x0: number, y0: number, x1: number, y1: number, pad = 0.08) => {
+    fitted.current = { bounds: [x0, y0, x1, y1], pad };
     const w0 = Math.max(x1 - x0, minW * 4);
     const h0 = Math.max(y1 - y0, minW * 4);
     const w = Math.min(maxW, Math.max(w0, h0 / aspect) * (1 + pad * 2));
@@ -91,9 +91,10 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // 크기만 바뀌면(안내 줄 높이, 창 크기) 보던 가운데와 너비를 두고 높이만 맞춘다
+  // 맞춤 상태는 안내 줄 높이가 바뀌어도 선택 범위를 보이게 하고 직접 확대한 화면은 가운데와 너비를 유지한다.
   useEffect(() => {
     if (!measured) return;
+    if (fitted.current) { fitTo(...fitted.current.bounds, fitted.current.pad); return; }
     setVb((v) => { const h = v.w * aspect; return { ...v, y: v.y + v.h / 2 - h / 2, h }; });
   }, [aspect]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -146,6 +147,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
   };
 
   const zoomAt = useCallback((f: number, cx?: number, cy?: number) => {
+    fitted.current = null;
     setVb((v) => {
       const w = Math.min(maxW, Math.max(minW, v.w * f));
       const k = w / v.w;
@@ -160,6 +162,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      fitted.current = null;
       const r = el.getBoundingClientRect();
       setVb((v) => {
         const cx = v.x + ((e.clientX - r.left) / r.width) * v.w;
@@ -188,6 +191,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     const r = svg.current.getBoundingClientRect();
     const pts = [...pointers.current.values()];
     if (pts.length === 2 && drag.current.pinch) {
+      fitted.current = null;
       const s = drag.current.vb;
       const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       const cx = s.x + (((pts[0].x + pts[1].x) / 2 - r.left) / r.width) * s.w;
@@ -202,6 +206,7 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
     const dy = e.clientY - drag.current.y;
     if (Math.abs(dx) + Math.abs(dy) > 5) drag.current.moved = true;
     if (!drag.current.moved) return;
+    fitted.current = null;
     const k = drag.current.vb.w / r.width;
     setVb({ ...drag.current.vb, x: drag.current.vb.x - dx * k, y: drag.current.vb.y - dy * k });
   };
@@ -316,10 +321,11 @@ export function TopologyViewer({ topology, analysisId, hasBackground, hints, use
           if (t.kind !== 'OPEN') return null;
           const taken = used.has(ptKey(t.x, t.y));
           const live = canPick({ kind: 'terminal', f, i });
+          const unavailable = !live && !taken;
           const no = opens.length > 1 ? ` ${opens.indexOf(t) + 1}` : '';
           const label = `${fr.systemKey} 열린 끝${no}${taken ? ' · 이음' : ''}`;
           return (
-            <g key={'t' + i} style={floor === 'all' ? undefined : { opacity: opacity([[t.x,t.y]]) }} className={`tv-open ${taken ? 'taken' : ''} ${live ? 'live' : ''} ${fr.holdReason === null ? 'done' : ''} ${pick?.kind === 'terminal' && !live ? 'unavailable' : ''}`}
+            <g key={'t' + i} style={floor === 'all' ? undefined : { opacity: opacity([[t.x,t.y]]) * (unavailable ? 0.2 : 1) }} className={`tv-open ${taken ? 'taken' : ''} ${live ? 'live' : ''} ${fr.holdReason === null ? 'done' : ''} ${unavailable ? 'unavailable' : ''}`}
               {...(live ? { 'data-pick': `terminal:${f}:${i}`, tabIndex: 0, role: 'button', 'aria-label': label, onKeyDown: onKey({ kind: 'terminal', f, i }) } : { 'aria-hidden': true })}>
               {live && <circle cx={x} cy={y} r={R.hit} className="tv-hit" />}
               <circle cx={x} cy={y} r={R.open} />

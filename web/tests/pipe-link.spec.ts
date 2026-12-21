@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { Analysis, Point, Project, Topology, TopologyHints } from '../src/api/contracts';
 import { a03Body, reanalysisBody } from '../src/lib/reanalysis';
 import { brokenTopology } from '../src/api/mock/topology';
-import { canAddLinks, groupSelected, holdLabel, linkScope, linkSummary } from '../src/lib/topology';
+import { canAddLinks, connectionPartners, groupSelected, holdLabel, linkScope, linkSummary } from '../src/lib/topology';
 
 /* ---------- 본문 · 맞춰 보기 (브라우저 없이) ---------- */
 
@@ -107,6 +107,44 @@ test('같은 계통 번호의 조각을 함께 보여 주고 실외기 근거가
   expect(linkScope(t, 'open:ROOF-1').options.has('open:ROOF-1')).toBe(true);
   other.holdReason = null;
   expect([...linkScope(t, 'done:ROOF-1').primary]).toEqual([1]);
+});
+
+test('연결 상대는 선택 계통과 유효한 좌표 및 층 차이 한도를 지킨다', () => {
+  const t = brokenTopology();
+  const f = t.fragments.findIndex(fr=>fr.systemKey==='PIPE-1');
+  const i = t.fragments[f].terminals.findIndex(p=>p.kind==='OPEN');
+  const roof = t.fragments.find(fr=>fr.systemKey==='ROOF-1')!;
+  const outdoor = roof.units.find(p=>p.kind==='OUTDOOR')!;
+  const pick = {kind:'terminal' as const,f,i};
+  const scoped=linkScope(t,'open:ROOF-1');
+  const partners=connectionPartners(scoped,'open:ROOF-1',new Set(),pick);
+  expect(partners.length).toBeGreaterThan(0);
+  expect(partners.every(p=>scoped.primary.has(p.ref.f))).toBe(true);
+  expect(connectionPartners(scoped,'open:ROOF-1',new Set(),pick,500)).toHaveLength(0);
+  t.fragments[f].terminals[i].level=1;
+  outdoor.level=102;
+  expect(connectionPartners(linkScope(t,''),'',new Set(),pick).some(p=>p.point.x===outdoor.x&&p.point.y===outdoor.y)).toBe(false);
+  outdoor.level=2;
+  t.fragments.push({...roof,terminals:[],pipes:[],indoorUnitCount:0,units:[{...outdoor}]});
+  expect(connectionPartners(linkScope(t,''),'',new Set(),pick).some(p=>p.point.x===outdoor.x&&p.point.y===outdoor.y)).toBe(true);
+  const other=t.fragments.find(fr=>fr.systemKey==='ROOF-2')!;
+  other.units.push({...outdoor});
+  expect(connectionPartners(linkScope(t,''),'',new Set(),pick).some(p=>p.point.x===outdoor.x&&p.point.y===outdoor.y)).toBe(false);
+});
+
+test('분기 없는 실외기와 열린 끝은 같은 접속 위치로 센다', () => {
+  const t = brokenTopology();
+  const roof = t.fragments[0];
+  const end = roof.terminals[1], unit = roof.units[0];
+  const scope = linkScope(t, '');
+  const pick = { kind: 'terminal' as const, f: 3, i: 0 };
+  const ownEnd = { kind: 'terminal' as const, f: 0, i: 1 };
+  expect(connectionPartners(scope, '', new Set(), pick).filter(p => p.ref.f === 0)).toHaveLength(1);
+  expect(connectionPartners(scope, '', new Set([`${unit.x}:${unit.y}`]), pick).some(p => p.ref.f === 0)).toBe(false);
+  expect(connectionPartners(scope, '', new Set([`${end.x}:${end.y}`]), pick).some(p => p.ref.f === 0)).toBe(false);
+  expect(connectionPartners(scope, '', new Set(), ownEnd).some(p => p.ref.f === 0)).toBe(false);
+  roof.pipes.push({ points: [[end.x, end.y], [end.x + 100, end.y]] });
+  expect(linkScope(t, '').aliases.has(`${unit.x}:${unit.y}`)).toBe(false);
 });
 
 test.describe('같은 층 연결 후보', () => {
@@ -435,6 +473,123 @@ test.describe('같은 층 연결 후보', () => {
     expect(posted[0]).toMatchObject({ topologyHints: { links: [{ floors: 3 }] } });
   });
 
+  test('도면에서 확인된 층만 선택하고 없는 층은 직접 입력한다', async ({ page }) => {
+    const t = brokenTopology();
+    t.floorRegions = [
+      { id: 'b1', floor: '지하1층', label: '지하1층', level: 1, purpose: 'INSTALLATION', outline: [[0,0],[1,0],[1,1],[0,1]] },
+      { id: 'rf', floor: '옥상', label: '옥상', level: 6, purpose: 'INSTALLATION', outline: [[2,0],[3,0],[3,1],[2,1]] },
+      { id: 'unknown', floor: '층 확인 필요', label: '층 확인 필요', level: 7, purpose: 'UNKNOWN', outline: [[4,0],[5,0],[5,1],[4,1]] },
+    ];
+    const posted = await show(page, t);
+    const svg = page.locator('.tv-svg');
+    await svg.getByRole('button', { name: 'PIPE-1 열린 끝' }).press('Enter');
+    await svg.getByRole('button', { name: 'ROOF-1 실외기' }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: '배관이 있는 층' });
+    const from = dialog.getByRole('combobox', { name:'출발 층', exact:true });
+    await expect(from.locator('option')).toHaveText(['층 선택', '옥상', '지하1층', '직접 입력']);
+    await from.selectOption('manual');
+    await dialog.getByLabel('출발 층 직접 입력').fill('B2');
+    await dialog.getByRole('combobox', { name:'도착 층', exact:true }).selectOption('6');
+    await dialog.getByRole('button', { name: '잇기' }).click();
+    await page.getByRole('button', { name: /적용.*새 분석 \(1\)/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ topologyHints: { links: [{ floors: 6 }] } });
+  });
+
+  test('두 층을 직접 입력해도 도면의 층 번호를 우선한다', async ({ page }) => {
+    const t = brokenTopology();
+    t.floorRegions = [
+      { id: 'f1', floor: '1층', label: '1층', level: 1, purpose: 'INSTALLATION', outline: [[0,0],[1,0],[1,1],[0,1]] },
+      { id: 'f3', floor: '3층', label: '3층', level: 2, purpose: 'INSTALLATION', outline: [[2,0],[3,0],[3,1],[2,1]] },
+    ];
+    const posted = await show(page, t);
+    const svg = page.locator('.tv-svg');
+    await svg.getByRole('button', { name: 'PIPE-1 열린 끝' }).press('Enter');
+    await svg.getByRole('button', { name: 'ROOF-1 실외기' }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: '배관이 있는 층' });
+    await dialog.getByRole('combobox', { name:'출발 층', exact:true }).selectOption('manual');
+    await dialog.getByRole('combobox', { name:'도착 층', exact:true }).selectOption('manual');
+    await expect(dialog.getByText('직접 입력한 층과 도면 층 번호의 관계를 확인할 수 없습니다.')).toHaveCount(0);
+    await dialog.getByLabel('출발 층 직접 입력').fill('1층');
+    await dialog.getByLabel('도착 층 직접 입력').fill('2층');
+    await expect(dialog.getByText('직접 입력한 층과 도면 층 번호의 관계를 확인할 수 없습니다.')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '잇기' })).toBeDisabled();
+    await dialog.getByLabel('도착 층 직접 입력').fill('3층');
+    await dialog.getByRole('button', { name: '잇기' }).click();
+    await page.getByRole('button', { name: /적용.*새 분석 \(1\)/ }).click();
+    await page.getByRole('dialog', { name: '배관 잇기 적용' }).getByRole('button', { name: '적용' }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({ topologyHints: { links: [{ floors: 1 }] } });
+  });
+
+  test('작업 계통에 연결 상대가 없으면 출발 끝을 유지하고 전체 계통에서 찾는다', async ({ page, isMobile }) => {
+    const t: Topology = { bounds: {minX:0,minY:0,maxX:1000,maxY:1000}, unmatchedLinkHints:0, unmatchedUnitHints:0,
+      fragments: [
+        { systemKey:'ODU-A', holdReason:'DISCONNECTED', indoorUnitCount:0, pipes:[],
+          terminals:[{x:100,y:100,kind:'OPEN',floor:'옥상',level:5}], units:[{x:150,y:100,kind:'OUTDOOR',floor:'옥상',level:5}] },
+        { systemKey:'PIPE-A', holdReason:'NO_OUTDOOR', indoorUnitCount:0, pipes:[], units:[],
+          terminals:[{x:500,y:500,kind:'OPEN',floor:'4층',level:4}] },
+        { systemKey:'PIPE-B', holdReason:'NO_OUTDOOR', indoorUnitCount:1, pipes:[], units:[],
+          terminals:[{x:900,y:900,kind:'OPEN',floor:'3층',level:3}] },
+      ] };
+    const hints: TopologyHints = { links:[{from:[100,100],to:[150,100],floors:0}], units:[] };
+    const posted = await show(page, t, hints);
+    await page.getByLabel('작업 계통').selectOption('open:ODU-A');
+    await page.locator('.tv-svg').getByRole('button', { name:'PIPE-A 열린 끝' }).press('Enter');
+    const step = page.locator('.lk-step');
+    await expect(step).toContainText('현재 작업 계통에 이을 수 있는 상대가 없습니다');
+    await expect(step).not.toContainText('진하게 표시된 끝이나 실외기를 누르세요');
+    await step.getByRole('button', { name:'전체 계통에서 상대 찾기' }).click();
+    await expect(page.getByLabel('작업 계통')).toHaveValue('');
+    await expect(step).toContainText('PIPE-A의 끝을 골랐습니다');
+    await expect(step).toContainText('이을 수 있는 상대가 1곳');
+    await step.getByRole('button',{name:/3층 PIPE-B 배관 끝 위치 보기/}).click();
+    const target = page.locator('.tv-svg').getByRole('button',{name:'PIPE-B 열린 끝'});
+    if (isMobile) await target.tap(); else await target.click();
+    await page.getByRole('button',{name:/적용.*새 분석 \(2\)/}).click();
+    await page.getByRole('dialog',{name:'배관 잇기 적용'}).getByRole('button',{name:'적용'}).click();
+    await expect.poll(()=>posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({topologyHints:{links:[hints.links[0],{from:[500,500],to:[900,900],floors:-1}]}});
+  });
+
+  test('전체 계통에 다른 상대가 없으면 연결하라고 안내하지 않는다', async ({ page }) => {
+    const t = brokenTopology();
+    const source = t.fragments.find(f=>f.systemKey==='PIPE-1')!;
+    source.terminals = source.terminals.filter(p=>p.kind==='OPEN').slice(0,1);
+    t.fragments = [source];
+    const point = source.terminals[0];
+    t.fragments.push({...source, systemKey:'PIPE-DUP', terminals:[{...point}]});
+    const scope = linkScope(t,'');
+    expect(connectionPartners(scope,'',new Set(),{kind:'terminal',f:0,i:0})).toHaveLength(0);
+    await show(page,t);
+    await expect(page.locator('.lk-step')).toContainText('현재 이을 수 있는 다른 열린 끝이나 실외기가 없습니다');
+    await expect(page.locator('.lk-view .vh')).not.toContainText('배관 끝을 직접 이을 수 있습니다');
+    await page.locator('.tv-svg').getByRole('button',{name:'PIPE-1 열린 끝'}).press('Enter');
+    const step = page.locator('.lk-step');
+    await expect(step).toContainText('현재 이을 수 있는 다른 열린 끝이나 실외기가 없습니다');
+    await expect(step.getByRole('button',{name:'전체 계통에서 상대 찾기'})).toHaveCount(0);
+    await expect(step.getByRole('button',{name:'취소 (Esc)'})).toBeVisible();
+  });
+
+  test('열린 끝과 종류 미확인 장비가 없으면 첫 선택을 안내하지 않는다', async ({page}) => {
+    const t = brokenTopology();
+    t.fragments = t.fragments.filter(f=>f.holdReason===null);
+    await show(page,t);
+    const step = page.locator('.lk-step');
+    await expect(step).toContainText('현재 선택할 수 있는 열린 끝이 없습니다');
+    await expect(step).not.toContainText('빨간 점을 누르세요');
+    await expect(page.locator('.tv-svg [data-pick]')).toHaveCount(0);
+  });
+
+  test('연결 한도를 채웠으면 처음부터 지정 한도를 안내한다', async ({page}) => {
+    const t = brokenTopology();
+    await show(page, t, {links: Array.from({length: 500}, (_, i) => ({from:[i,1],to:[i,2],floors:0})), units:[]});
+    const step = page.locator('.lk-step');
+    await expect(step).toContainText('배관 연결은 500곳까지 지정할 수 있습니다.');
+    await expect(step).not.toContainText('전체 계통의 상대');
+  });
+
   test('기존 연결 499개를 보존하고 두 곳짜리 접속을 거부한다', async ({ page, isMobile }) => {
     const t = brokenTopology();
     t.fragments[0].suggestions = links;
@@ -478,7 +633,7 @@ test.describe('같은 층 연결 후보', () => {
     if (isMobile) await done.tap(); else await done.click();
     const dialog = page.getByRole('dialog', { name: '배관이 있는 층' });
     await expect(dialog).toContainText('완성된 계통');
-    await dialog.getByLabel('출발 층').selectOption('1'); await dialog.getByLabel('도착 층').selectOption('1');
+    await dialog.getByLabel('출발 층').fill('1'); await dialog.getByLabel('도착 층').fill('1');
     const apply = dialog.getByRole('button', { name: '잇기' });
     if (isMobile) await apply.tap(); else await apply.click();
     await expect(page.getByRole('button', { name: /적용.*새 분석 \(1\)/ })).toBeEnabled();
@@ -607,7 +762,7 @@ test.describe('배관 잇기 화면', () => {
     await ends(page, 'ROOF-1 실외기').press('Enter');
     const dialog = page.getByRole('dialog', { name: '배관이 있는 층' });
     await expect(dialog).toContainText('ROOF-1');
-    await dialog.getByLabel('출발 층').selectOption('1'); await dialog.getByLabel('도착 층').selectOption('2');
+    await dialog.getByLabel('출발 층').fill('1'); await dialog.getByLabel('도착 층').fill('2');
     await dialog.getByRole('button', { name: '잇기' }).click();
     await ends(page, 'PIPE-8 종류를 모르는 장비').press('Enter');
     await page.locator('.lk-step').getByRole('button', { name: '실내기', exact: true }).click();
@@ -650,7 +805,7 @@ test.describe('배관 잇기 화면', () => {
     await expect(floors).toContainText('두 끝이 있는 층을 확인해 주세요.');
     await expect(floors.getByLabel('출발 층')).toHaveValue(''); await expect(floors.getByLabel('도착 층')).toHaveValue('');
     await expect(floors.getByRole('button', { name: '잇기' })).toBeDisabled();
-    await floors.getByLabel('출발 층').selectOption('1'); await floors.getByLabel('도착 층').selectOption('4');
+    await floors.getByLabel('출발 층').fill('1'); await floors.getByLabel('도착 층').fill('4');
     await floors.getByRole('button', { name: '잇기' }).click();
     const list = page.getByRole('complementary', { name: '지정한 목록' });
     await expect(list).toContainText('ROOF-1');
@@ -662,7 +817,7 @@ test.describe('배관 잇기 화면', () => {
     await ends(page, 'PIPE-2 열린 끝').click();
     await ends(page, 'ROOF-2 열린 끝').click();
     await expect(floors).toContainText('두 끝이 있는 층을 확인해 주세요.');
-    await floors.getByLabel('출발 층').selectOption('2'); await floors.getByLabel('도착 층').selectOption('2');
+    await floors.getByLabel('출발 층').fill('2'); await floors.getByLabel('도착 층').fill('2');
     await floors.getByRole('button', { name: '잇기' }).click();
     await expect(list).toContainText('같은 층');
 
@@ -678,7 +833,7 @@ test.describe('배관 잇기 화면', () => {
     await expect(list).toContainText('실내기로 지정');
     await ends(page, 'PIPE-8 열린 끝').click();
     await page.locator('.tv-svg').getByRole('button', { name: 'ROOF-3 실외기' }).click();
-    await floors.getByLabel('출발 층').selectOption('2'); await floors.getByLabel('도착 층').selectOption('1');
+    await floors.getByLabel('출발 층').fill('2'); await floors.getByLabel('도착 층').fill('1');
     await floors.getByRole('button', { name: '잇기' }).click();
     await expect(list).toContainText('실외기 1층 아래');
 
