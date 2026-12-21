@@ -16,6 +16,9 @@ export function fromExportView(v: ExportView): ExportJob {
   return {
     exportId: v.exportId,
     draft: v.draft ?? false,
+    current: v.current,
+    downloadedAt: v.downloadedAt ?? null,
+    fileName: v.fileName ?? null,
     analysisId: v.analysisId,
     systemId: v.systemKey,
     format: v.format,

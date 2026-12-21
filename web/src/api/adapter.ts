@@ -57,6 +57,8 @@ export interface ApiAdapter {
   createExport(analysisId: string, body: CreateExportBody): Promise<{ exportId: string }>;
   /** A07 */
   getExport(exportId: string, signal?: AbortSignal): Promise<ExportJob>;
+  getExportFile(exportId: string): Promise<{ bytes: ArrayBuffer; receipt: string }>;
+  confirmExportDownload(exportId: string, sha256: string, receipt: string): Promise<void>;
   getExportComparison?(exportId: string, signal: AbortSignal): Promise<Comparison>;
   /**
    * A08 (VERIFIER). 응답은 latsCheckId뿐이라 등록한 뒤 A07을 다시 불러온다.

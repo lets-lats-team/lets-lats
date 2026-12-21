@@ -32,6 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import software.amazon.awssdk.core.sync.RequestBody;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -40,6 +41,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** 출력 요청 검사(A06, T13)와 LATS 검증 기록(A07, A08, T17). 워커가 할 일은 SQL로 대신한다 */
@@ -437,6 +439,52 @@ class ExportTest {
         UUID id = UUID.randomUUID();
         jdbc.update("INSERT INTO app_user (id, auth_subject, role, display_name) VALUES (?, ?, 'VERIFIER', '검증 담당 A')", id, "t" + id);
         return new LoginUser(id, "t" + id, "검증 담당 A", Role.VERIFIER);
+    }
+
+    @Test
+    void confirmsOnlyOwnedReadyFileWithReceiptAndMatchingChecksum() throws Exception {
+        String id = readyExport();
+        String file = "/api/exports/" + id + "/file";
+        String confirmation = "/api/exports/" + id + "/download-confirmation";
+        String fakeReceipt = UUID.randomUUID().toString();
+        mvc.perform(get(file)).andExpect(status().isNotFound());
+        mvc.perform(post(confirmation).contentType(MediaType.APPLICATION_JSON)
+                .content(downloadConfirmation(SHA, fakeReceipt))).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/exports/" + id)).andExpect(jsonPath("$.downloadedAt").doesNotExist());
+        byte[] bytes = {1, 2, 3};
+        try (var s3 = TestcontainersConfiguration.s3Client(s3Endpoint)) {
+            s3.putObject(b -> b.bucket(TestcontainersConfiguration.BUCKET).key("exports/" + id + ".shd"), RequestBody.fromBytes(bytes));
+        }
+        mvc.perform(get(file)).andExpect(status().isServiceUnavailable());
+        assertThat(jdbc.queryForObject("SELECT download_receipt FROM export_run WHERE id = ?", UUID.class, UUID.fromString(id))).isNull();
+        String actualSha = Skeleton.sha256Hex(bytes);
+        jdbc.update("UPDATE export_run SET checksum_sha256 = ? WHERE id = ?", actualSha, UUID.fromString(id));
+        LoginUser verifier = verifier();
+        mvc.perform(get(file).with(authentication(verifier.authentication()))).andExpect(status().isForbidden());
+        String receipt = mvc.perform(get(file)).andExpect(status().isOk()).andExpect(content().bytes(bytes))
+                .andReturn().getResponse().getHeader("X-Download-Receipt");
+        assertThat(receipt).isNotBlank();
+        mvc.perform(post(confirmation).with(authentication(verifier.authentication())).contentType(MediaType.APPLICATION_JSON)
+                .content(downloadConfirmation(actualSha, receipt))).andExpect(status().isForbidden());
+        mvc.perform(post(confirmation).contentType(MediaType.APPLICATION_JSON)
+                .content(downloadConfirmation("cd".repeat(32), receipt))).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CHECKSUM_MISMATCH"));
+        mvc.perform(get("/api/exports/" + id)).andExpect(jsonPath("$.downloadedAt").doesNotExist());
+        mvc.perform(post(confirmation).contentType(MediaType.APPLICATION_JSON)
+                .content(downloadConfirmation(actualSha, receipt))).andExpect(status().isNoContent());
+        String first = JSON.readTree(mvc.perform(get("/api/exports/" + id)).andReturn().getResponse().getContentAsString())
+                .get("downloadedAt").asString();
+        assertThat(first).isNotBlank();
+        mvc.perform(post(confirmation).contentType(MediaType.APPLICATION_JSON)
+                .content(downloadConfirmation(actualSha, receipt))).andExpect(status().isNoContent());
+        mvc.perform(get("/api/exports/" + id)).andExpect(jsonPath("$.downloadedAt").value(first));
+        String queued = exportId(export());
+        mvc.perform(post("/api/exports/" + queued + "/download-confirmation").contentType(MediaType.APPLICATION_JSON)
+                .content(downloadConfirmation(SHA, receipt))).andExpect(status().isConflict());
+    }
+
+    private static String downloadConfirmation(String sha, String receipt) {
+        return "{\"sha256\":\"%s\",\"receipt\":\"%s\"}".formatted(sha, receipt);
     }
 
     private static final String PASSED = checks("PASS", "PASS", "PASS", "PASS");

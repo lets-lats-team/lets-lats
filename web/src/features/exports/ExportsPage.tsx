@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/adapter';
-import { ApiError, LATS_STEPS, type CheckStep, type CheckStepResult, type ExportFormat, type LatsStep, type MissingRequiredItem } from '../../api/contracts';
+import { ApiError, LATS_STEPS, type CheckStep, type CheckStepResult, type ExportFormat, type ExportJob, type LatsStep, type MissingRequiredItem } from '../../api/contracts';
 import { Badge, Info, Modal } from '../../components/ui';
 import { BusyLabel, Loading } from '../../components/Loading';
 import { Guide } from '../../components/Shell';
@@ -23,6 +23,8 @@ import { ShdxComparison } from './ShdxComparison';
 const FMT: [ExportFormat, string, boolean][] = [['SHD', 'P0 · 시험', true], ['CSV', 'P1 · 준비 중', false], ['PDF', 'P2 · 준비 중', false]];
 /** 작업ID:계통키별 마지막 exportId (새로고침하거나 계통을 바꿔도 그 계통의 출력 상태 복원) */
 const lastExport = safeStorage<Record<string, string>>('letslats-last-export', {});
+type DownloadReceipt = { sha256: string; receipt: string };
+const pendingDownloads = safeStorage<Record<string, DownloadReceipt>>('letslats-pending-download', {});
 
 const accessoryNotice = (
   <Info kind="warn">
@@ -34,11 +36,19 @@ const accessoryNotice = (
 export function ExportsPage() {
   const { projectId, project, analysis, a, block } = useReviewReady();
   const { select, notify } = useUi();
+  const qc = useQueryClient();
   const role = useSession((s) => s.account?.role ?? 'USER');
+  const userId = useSession((s) => s.account?.userId ?? 'anon');
   const [fmt, setFmt] = useState<ExportFormat>('SHD');
   const [tv, setTv] = useState('1.9.14.0');
   const sys = a ? currentSystem(a) : undefined;
   const memoKey = projectId && sys ? `${projectId}:${sys.systemId}` : null;
+  const oldDrawing = project.data?.analysisMatchesDrawing === false;
+  const candidates = project.data?.latestExports?.filter(x => x.systemId === sys?.systemId && x.format === 'SHD') ?? [];
+  const isCurrent = (x: typeof candidates[number]) => x.current ?? x.reviewVersion === a?.reviewVersion;
+  const ready = candidates.find(x => isCurrent(x) && x.state === 'READY');
+  const active = candidates.find(x => isCurrent(x) && ['QUEUED', 'RUNNING'].includes(x.state));
+  const preferredId = (ready ?? candidates.find(isCurrent) ?? candidates[0])?.exportId;
   // 새 계통을 불러올 때는 이전 계통이 잠시 화면에 남는다
   const requestScope = analysis.isPlaceholderData ? null : JSON.stringify([memoKey, a?.analysisId, a?.reviewVersion, fmt]);
   const draftScope = JSON.stringify([requestScope, tv.trim()]);
@@ -49,6 +59,10 @@ export function ExportsPage() {
   /** 422 SHD_MODEL_UNSUPPORTED: 서버 detail을 제목으로, 다시 골라야 하는 장비 항목 */
   const [model422, setModel422] = useState<{ title: string; items: MissingRequiredItem[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [pendingConfirmations, setPendingConfirmations] = useState(pendingDownloads.get);
+  const trackedDownload = api.mode === 'real' && role !== 'VERIFIER' && !!globalThis.crypto?.subtle
+    && !/LetsLatsApp\/|; wv\)/i.test(navigator.userAgent);
   const [verOpen, setVerOpen] = useState(false);
   /** 등록 창을 열 때마다 늘려 창을 새로 만든다(앞에서 고른 결과 · 실패 원인을 남기지 않는다) */
   const [verKey, setVerKey] = useState(0);
@@ -65,12 +79,18 @@ export function ExportsPage() {
   // 계통을 바꾸면 그 계통의 마지막 출력을 불러오고 앞 계통의 422 안내를 지운다. 예전 저장 형식은 작업 ID만 키로 썼다
   useEffect(() => {
     const store = lastExport.get();
-    setExportId(memoKey ? store[memoKey] ?? (projectId ? store[projectId] : undefined) ?? null : null);
+    const localId = memoKey ? store[memoKey] ?? (projectId ? store[projectId] : undefined) : undefined;
+    setExportId(memoKey ? preferredId ?? localId ?? null : null);
     setMissing422(null);
     setModel422(null);
     if (shownKey.current && memoKey && memoKey !== shownKey.current) setOpenedId(null);
     if (memoKey) shownKey.current = memoKey;
-  }, [memoKey, projectId]);
+  }, [memoKey, projectId, a?.analysisId, preferredId]);
+  useEffect(() => {
+    if (projectId && !job.data?.isDemo && ['READY', 'FAILED'].includes(job.data?.state ?? '')) {
+      void qc.invalidateQueries({ queryKey: qk.project(projectId) });
+    }
+  }, [projectId, job.data?.exportId, job.data?.state, qc]);
 
   // 마지막 단계라 검토가 끝나지 않았어도 도면 관련 데이터는 지울 수 있다.
   // 불러오는 중 화면과 출력 화면에서 같은 key를 써서, 분석을 다 불러와도 열린 확인 창이 닫히지 않게 한다
@@ -148,7 +168,7 @@ export function ExportsPage() {
   const running = !!e && ['QUEUED', 'RUNNING'].includes(e.state);
 
   const gen = async (acknowledged = false) => {
-    if (!requestScope || (acknowledged && draft?.scope !== draftScope)) return;
+    if (!requestScope || oldDrawing || (acknowledged && draft?.scope !== draftScope)) return;
     setDraft(null);
     if (!tv.trim()) return notify('targetVersion이 필요합니다 (400)');
     if (!sys) return notify('출력할 계통이 없습니다.');
@@ -166,6 +186,7 @@ export function ExportsPage() {
         setOpenedId(null);
       }
       lastExport.set({ ...lastExport.get(), [reqKey]: r.exportId });
+      void qc.invalidateQueries({ queryKey: qk.project(projectId!) });
       void api.sendEvent({ name: 'export_requested', projectId: projectId!, analysisId: a.analysisId, at: new Date().toISOString(), props: { format: fmt } });
     } catch (err) {
       if (!sameRequestScope()) return;
@@ -177,6 +198,51 @@ export function ExportsPage() {
       else notify((err as Error).message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const download = async (file: ExportJob, receiveAgain = false) => {
+    if (downloadingId || !file.sha256) return;
+    setDownloadingId(file.exportId);
+    const key = `${userId}:${file.exportId}`;
+    const remember = (value?: DownloadReceipt) => {
+      const next = { ...pendingDownloads.get() };
+      if (value) next[key] = value;
+      else delete next[key];
+      pendingDownloads.set(next);
+      setPendingConfirmations(next);
+    };
+    let confirmation = receiveAgain ? undefined : pendingConfirmations[key];
+    try {
+      if (!confirmation) {
+        const { bytes, receipt } = await api.getExportFile(file.exportId);
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        const sha256 = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+        if (sha256 !== file.sha256.toLowerCase()) throw new Error('파일 확인값이 다릅니다. 다시 내려받아 주세요.');
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = file.fileName ?? `${file.systemId}_v${file.reviewVersion}.shd`;
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        confirmation = { sha256, receipt };
+        remember(confirmation);
+      }
+      await api.confirmExportDownload(file.exportId, confirmation.sha256, confirmation.receipt);
+      remember();
+      void qc.invalidateQueries({ queryKey: qk.export(file.exportId) });
+      void qc.invalidateQueries({ queryKey: qk.projects });
+      if (projectId) void qc.invalidateQueries({ queryKey: qk.project(projectId) });
+      notify('SHD 다운로드를 기록했습니다.', 'ok');
+    } catch (err) {
+      if (confirmation && err instanceof ApiError && [400, 404].includes(err.status)) {
+        remember();
+        notify('완료 기록을 확인할 수 없습니다. 파일을 다시 내려받으세요.');
+      } else notify(confirmation ? '파일 수신 후 완료 기록에 실패했습니다. 완료 기록을 다시 시도하세요.' : (err as Error).message);
+    } finally {
+      setDownloadingId(null);
     }
   };
   const goItem = (id: string) => {
@@ -200,6 +266,7 @@ export function ExportsPage() {
         <span className="mut13">{role === 'VERIFIER' ? '검증 담당' : '일반 사용자'}</span>
       </div>
       {fmt === 'SHD' && accessoryNotice}
+      {oldDrawing && <Info kind="warn">새 도면의 판독이 필요합니다. 아래 출력은 이전 도면의 파일입니다.</Info>}
       <div className="grid2">
         <div className="card pad20 stack16">
           <label className="f">계통<SystemSelect a={a} compact /></label>
@@ -253,11 +320,13 @@ export function ExportsPage() {
               <button type="button" className="btn b-pri" disabled={busy} onClick={() => gen(true)}>동의하고 초안 출력</button>
             </div>
           </Modal>
-          <button className="btn b-pri" onClick={() => gen()} disabled={!requestScope || busy || running}>{busy ? <BusyLabel>출력 요청 중</BusyLabel> : running ? <BusyLabel>출력 생성 중</BusyLabel> : '출력 생성 (A06)'}</button>
+          <button className="btn b-pri" onClick={() => gen()} disabled={!requestScope || oldDrawing || busy || running}>{busy ? <BusyLabel>출력 요청 중</BusyLabel> : running ? <BusyLabel>출력 생성 중</BusyLabel> : '출력 생성 (A06)'}</button>
         </div>
         <div className="stack14">
           <div className="card pad20">
             <div className="row" style={{ marginBottom: 12 }}><b style={{ flex: 1 }}>출력 상태</b>{e ? <Badge s={e.state} /> : <span className="mut13">아직 없음</span>}</div>
+            {ready && ready.exportId !== exportId && <button className="btn b-ghost sm" onClick={() => setExportId(ready.exportId)}>기존 SHD 보기</button>}
+            {active && active.exportId !== exportId && <button className="btn b-ghost sm" onClick={() => setExportId(active.exportId)}>생성 중 출력 보기</button>}
             {exportId && !e && job.isLoading && <Loading label="출력 상태 불러오는 중" />}
             {e ? (
               <>
@@ -269,11 +338,24 @@ export function ExportsPage() {
                   <dt>형식 · targetVersion</dt><dd>{e.format} · {e.targetVersion}</dd>
                   <dt>출력 시점 검토 버전</dt><dd>v{e.reviewVersion}</dd>
                   <dt>SHA-256</dt><dd>{e.sha256 ? e.sha256.slice(0, 12) + '…' : '—'}</dd>
+                  {e.state === 'READY' && !showLatsCheck && <><dt>LATS 검증 상태</dt><dd><Badge s={e.latsCheck.status} /></dd></>}
                 </dl>
-                {e.state === 'READY' && e.reviewVersion !== a.reviewVersion && <Info kind="warn" style={{ margin: '12px 0 0' }}>출력 시점 v{e.reviewVersion} · 이후 v{a.reviewVersion}로 수정됨 — 재생성 권장</Info>}
+                {e.state === 'READY' && !(e.current ?? e.reviewVersion === a.reviewVersion) && <Info kind="warn" style={{ margin: '12px 0 0' }}>이 계통의 검토값이 수정되었습니다. 현재 SHD를 다시 생성하고 내려받으세요.</Info>}
+                {e.downloadedAt && <Info kind="ok">{!oldDrawing && (e.current ?? e.reviewVersion === a.reviewVersion) ? 'SHD 다운로드 확인됨' : '이전 SHD 다운로드 확인됨'}</Info>}
                 {e.state === 'READY' && e.downloadUrl
-                  ? <a className="btn b-sec sm" href={e.downloadUrl}><Icon name="i-down" />내려받기</a>
+                  ? trackedDownload
+                    ? <button className="btn b-sec sm" disabled={!!downloadingId || !e.sha256} onClick={() => download(e)}>
+                        {downloadingId === e.exportId ? <BusyLabel>확인 중</BusyLabel>
+                          : <><Icon name="i-down" />{pendingConfirmations[`${userId}:${e.exportId}`] ? '완료 기록 다시 시도' : '내려받기'}</>}
+                      </button>
+                    : <a className="btn b-sec sm" href={e.downloadUrl}><Icon name="i-down" />내려받기</a>
                   : <span className="mut12">{e.state === 'READY' ? '다운로드 파일 없음' : e.state === 'FAILED' ? '출력 실패' : ''}</span>}
+                {trackedDownload && e.state === 'READY' && e.downloadUrl && pendingConfirmations[`${userId}:${e.exportId}`] &&
+                  <button className="btn b-ghost sm" disabled={!!downloadingId} onClick={() => download(e, true)}>파일 다시 내려받기</button>}
+                {e.state === 'READY' && !e.isDemo && role !== 'VERIFIER' && <div className="mut12" style={{ marginTop: 8 }}>
+                  {trackedDownload ? '파일 수신과 다운로드 요청을 확인하여 작업 완료에 반영합니다. LATS 실물 검증은 별도로 진행하세요.'
+                    : '현재 환경에서는 파일을 직접 내려받습니다. 완료 기록은 HTTPS 웹 브라우저에서 내려받을 때 반영됩니다.'}
+                </div>}
                 {e.isDemo && <div className="mut12" style={{ marginTop: 8 }}>Mock 모드: 실제 SHD 파일은 생성하지 않습니다.</div>}
               </>
             ) : !job.isLoading && <div className="mut13">선택한 계통의 파일을 받으려면 출력 생성을 누르세요.</div>}

@@ -60,12 +60,31 @@ class ProjectRepository {
         List<ProjectSummary> rows = jdbc.sql("""
                         SELECT p.id, p.name, p.external_ref, p.created_at,
                                a.id AS a_id, a.state, a.stage, a.error_code, a.created_at AS a_created_at,
-                               d.id AS d_id, d.file_name, d.file_size, d.revision_label
+                               d.id AS d_id, d.file_name, d.file_size, d.revision_label,
+                               sp.target, sp.ready, sp.downloaded, sp.draft, sp.unconnected, sp.excluded
                         FROM project p
-                        LEFT JOIN LATERAL (SELECT id, state, stage, error_code, created_at FROM analysis
+                        LEFT JOIN LATERAL (SELECT id, drawing_id, state, stage, error_code, created_at FROM analysis
                                            WHERE project_id = p.id ORDER BY created_at DESC, id DESC LIMIT 1) a ON true
                         LEFT JOIN LATERAL (SELECT id, file_name, file_size, revision_label FROM document
                                            WHERE project_id = p.id AND role = 'DRAWING' ORDER BY created_at DESC, id DESC LIMIT 1) d ON true
+                        LEFT JOIN LATERAL (
+                            SELECT count(*) FILTER (WHERE s.target) AS target,
+                                   count(*) FILTER (WHERE s.target AND s.connected AND x.ready) AS ready,
+                                   count(*) FILTER (WHERE s.target AND s.connected AND x.downloaded) AS downloaded,
+                                   count(*) FILTER (WHERE s.target AND s.connected AND x.downloaded AND NOT x.final_downloaded) AS draft,
+                                   count(*) FILTER (WHERE s.target AND s.connected IS NOT TRUE) AS unconnected,
+                                   count(*) FILTER (WHERE NOT s.target) AS excluded
+                            FROM system_shd_status s
+                            LEFT JOIN LATERAL (
+                                SELECT count(*) > 0 AS ready,
+                                       count(*) FILTER (WHERE e.downloaded_at IS NOT NULL) > 0 AS downloaded,
+                                       count(*) FILTER (WHERE e.downloaded_at IS NOT NULL AND
+                                           NOT COALESCE(e.snapshot_json -> 'draftAcknowledged' = 'true'::jsonb, false)) > 0 AS final_downloaded
+                                FROM export_run e WHERE e.analysis_id = s.analysis_id AND e.system_graph_id = s.id
+                                    AND e.format = 'SHD' AND e.state = 'READY' AND e.review_version >= s.last_review_version
+                            ) x ON s.target
+                            WHERE s.analysis_id = a.id
+                        ) sp ON a.state = 'REVIEW' AND a.stage IS DISTINCT FROM 'LAYER_ROLES' AND a.drawing_id = d.id
                         WHERE p.owner_id = :owner""" + (after == null ? "" : " AND (p.created_at, p.id) < (:createdAt, :id)") + """
 
                         ORDER BY p.created_at DESC, p.id DESC LIMIT :n""")
@@ -79,7 +98,10 @@ class ProjectRepository {
                                 AnalysisState.valueOf(rs.getString("state")), rs.getString("stage"), rs.getString("error_code"),
                                 instant(rs, "a_created_at")),
                         rs.getObject("d_id") == null ? null : new ProjectSummary.LatestDrawing(rs.getObject("d_id", UUID.class),
-                                rs.getString("file_name"), rs.getLong("file_size"), rs.getString("revision_label"))))
+                                rs.getString("file_name"), rs.getLong("file_size"), rs.getString("revision_label")),
+                        rs.getObject("target") == null ? null : new ProjectSummary.ShdProgress(rs.getInt("target"),
+                                rs.getInt("ready"), rs.getInt("downloaded"), rs.getInt("draft"), rs.getInt("unconnected"),
+                                rs.getInt("excluded"))))
                 .list();
         if (rows.size() <= limit) {
             return new ProjectPage(rows, null);
@@ -112,10 +134,13 @@ class ProjectRepository {
                 .list();
         Map<UUID, List<ExportSummary>> exports = jdbc.sql("""
                         SELECT e.id, e.analysis_id, e.format, e.state, g.system_key, e.review_version, e.target_version,
-                               e.checksum_sha256, e.error_code, c.result, e.created_at
+                               e.checksum_sha256, e.error_code, c.result, e.created_at, e.downloaded_at,
+                               e.snapshot_json -> 'draftAcknowledged' = 'true'::jsonb AS draft,
+                               e.review_version >= s.last_review_version AS current
                         FROM export_run e
                         JOIN analysis a ON a.id = e.analysis_id
                         JOIN system_graph g ON g.id = e.system_graph_id
+                        JOIN system_shd_status s ON s.id = g.id
                         LEFT JOIN LATERAL (SELECT result FROM lats_check WHERE export_id = e.id
                                            ORDER BY checked_at DESC, id DESC LIMIT 1) c ON true
                         WHERE a.project_id = ? ORDER BY e.created_at DESC, e.id DESC""")
@@ -124,7 +149,9 @@ class ProjectRepository {
                         ExportFormat.valueOf(rs.getString("format")), ExportState.valueOf(rs.getString("state")),
                         rs.getString("system_key"), rs.getInt("review_version"), rs.getString("target_version"),
                         rs.getString("checksum_sha256"), rs.getString("error_code"),
-                        rs.getString("result") == null ? null : LatsCheckResult.valueOf(rs.getString("result")), instant(rs, "created_at"))))
+                        rs.getString("result") == null ? null : LatsCheckResult.valueOf(rs.getString("result")), instant(rs, "created_at"),
+                        rs.getBoolean("draft"), rs.getBoolean("current"),
+                        rs.getTimestamp("downloaded_at") == null ? null : instant(rs, "downloaded_at"))))
                 .list().stream()
                 .collect(Collectors.groupingBy(Map.Entry::getKey, Collectors.mapping(Map.Entry::getValue, Collectors.toList())));
         List<AnalysisSummary> analyses = jdbc.sql("""

@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { createHash } from 'node:crypto';
 import type { CreateExportBody } from '../src/api/contracts';
 import { compareShdx, type Comparison } from '../src/lib/shdx';
 
@@ -217,6 +218,87 @@ test.describe('산출물 대조', () => {
 
   const accepted = { status: 202, json: { exportId: 'e', state: 'QUEUED' } };
   const rejected = { status: 400, json: { detail: '요청한 대상 버전을 확인해 주세요.' } };
+
+  test('기존 SHD를 수신 확인하고 작업 완료를 기록한다', async ({ page }) => {
+    const createdAt = '2026-12-16T00:00:00Z';
+    const bytes = Buffer.from('SHD fixture');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const receipt = '00000000-0000-0000-0000-000000000123';
+    const drawing = { documentId: 'd', fileName: 'a.dxf', role: 'DRAWING', fileSize: 10, createdAt };
+    const analysis = { analysisId: 'a', drawingId: 'd', state: 'REVIEW', createdAt };
+    const job = { exportId: 'ready', systemKey: 'SYS', analysisId: 'a', format: 'SHD', state: 'READY',
+      current: true, reviewVersion: 2, draft: true, fileName: 'SYS_v2_draft.shd', targetVersion: '1.9.14.0',
+      downloadUrl: '/a.shd', sha256, createdAt, latsChecks: [] };
+    let fileRequests = 0;
+    let confirmations = 0;
+    let downloadedAt: string | null = null;
+    let newDrawing = false;
+    const newer = { ...drawing, documentId: 'new', fileName: 'new.dxf', createdAt: '2026-12-17T00:00:00Z' };
+    await page.route(u => u.pathname.startsWith('/api/'), async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/api/projects') return route.fulfill({ json: { items: [
+        { projectId: 'p', name: '다운로드 시험', createdAt, latestAnalysis: analysis, latestDrawing: newDrawing ? newer : drawing,
+          shdProgress: newDrawing ? null : { targetSystems: 1, readySystems: 1, downloadedSystems: downloadedAt ? 1 : 0,
+            draftDownloadedSystems: downloadedAt ? 1 : 0, unconnectedSystems: 0, excludedFragments: 1 } },
+      ], nextCursor: null } });
+      if (path === '/api/projects/p') return route.fulfill({ json: {
+        projectId: 'p', name: '다운로드 시험', createdAt, documents: newDrawing ? [drawing, newer] : [drawing],
+        analyses: [{ ...analysis, exports: [{ ...job, exportId: 'active', state: 'RUNNING' },
+          { ...job, exportId: 'failed', state: 'FAILED' }, { ...job, downloadedAt }] }],
+      } });
+      if (path === '/api/analyses/a') return route.fulfill({ json: {
+        ...analysis, projectId: 'p', layers: [], reviewVersion: 3, input: { drawingId: 'd' },
+        systems: [{ systemKey: 'SYS', indoorUnitCount: 1, segmentCount: 1, shdRequiredUnconfirmedCount: 0 }], reviewItems: [],
+      } });
+      if (path === '/api/exports/ready') return route.fulfill({ json: { ...job, downloadedAt } });
+      if (path === '/api/exports/active') return route.fulfill({ json: { ...job, exportId: 'active', state: 'RUNNING', downloadUrl: null } });
+      if (path === '/api/exports/ready/file') {
+        fileRequests++;
+        return route.fulfill({ body: fileRequests === 1 ? Buffer.from('wrong') : bytes,
+          contentType: 'application/octet-stream', headers: { 'X-Download-Receipt': receipt } });
+      }
+      if (path === '/api/exports/ready/download-confirmation') {
+        confirmations++;
+        expect(route.request().postDataJSON()).toEqual({ sha256, receipt });
+        if (confirmations === 1) return route.fulfill({ status: 503, json: {} });
+        downloadedAt = createdAt;
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({ status: 404, json: {} });
+    });
+    await page.goto('/#projects');
+    await expect(page.getByRole('tab', { name: /완료\s*0/ })).toBeVisible();
+    await page.goto('/#exports?p=p');
+    const download = page.getByRole('button', { name: '내려받기' });
+    await expect(download).toBeVisible();
+    await page.getByRole('button', { name: '생성 중 출력 보기' }).click();
+    await page.getByRole('button', { name: '기존 SHD 보기' }).click();
+    await download.click();
+    await expect(page.getByText('파일 확인값이 다릅니다.', { exact: false })).toBeVisible();
+    expect(confirmations).toBe(0);
+    const saved = page.waitForEvent('download');
+    await download.click();
+    expect((await saved).suggestedFilename()).toBe('SYS_v2_draft.shd');
+    await expect(page.getByRole('button', { name: '완료 기록 다시 시도' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '파일 다시 내려받기' })).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', { name: '완료 기록 다시 시도' }).click();
+    await expect(page.getByText('SHD 다운로드 확인됨')).toBeVisible();
+    await expect(page.locator('.kv').getByText('검증 전', { exact: true })).toBeVisible();
+    expect(fileRequests).toBe(2);
+    expect(confirmations).toBe(2);
+    await page.goto('/#projects');
+    await page.getByRole('tab', { name: /완료\s*1/ }).click();
+    await expect(page.locator('.work-card')).toContainText('SHD 다운로드 1/1계통');
+    await expect(page.locator('.work-card')).toContainText('초안 1');
+    newDrawing = true;
+    await page.reload();
+    await expect(page.getByRole('tab', { name: /완료\s*0/ })).toBeVisible();
+    await page.goto('/#exports?p=p');
+    await expect(page.getByText('새 도면의 판독이 필요합니다.', { exact: false })).toBeVisible();
+    await expect(page.getByText('이전 SHD 다운로드 확인됨', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '출력 생성 (A06)' })).toBeDisabled();
+  });
 
   for (const outcome of ['성공', '오류']) {
     test(`출력 요청 중 대상 버전을 바꿔도 ${outcome} 응답을 표시한다`, async ({ page }) => {

@@ -19,10 +19,12 @@ public record ExportView(
         @Schema(example = "4") int reviewVersion,
         @Schema(example = "1.9.14.0") @Nullable String targetVersion,
         @Schema(description = "개별 정격값을 확인해야 하는 SHD 초안", example = "false") boolean draft,
+        @Schema(description = "계통의 마지막 검토 수정 이후 생성한 출력", example = "true") boolean current,
         @Schema(example = "OAC-5-1_v4.shd") @Nullable String fileName,
         @Schema(example = Examples.SHA256) @Nullable String sha256,
         @Schema(example = "https://storage.example.invalid/exports/6c3d5e7f/OAC-5-1_v4.shd?X-Amz-Signature=EXAMPLE") @Nullable String downloadUrl,
         @Schema(example = "2026-11-26T09:45:00Z") @Nullable Instant downloadExpiresAt,
+        @Schema(description = "파일 수신을 확인한 첫 시각", example = Examples.TIME) @Nullable Instant downloadedAt,
         @Schema(description = "실패 코드. 알려진 값: "
                 + "RETRY_EXHAUSTED(시도 소진), "
                 + "WORKER_ERROR(서버 처리 오류. RUNNING이면 다시 돌리는 중이고 3회를 다 쓰면 이 코드로 FAILED), "

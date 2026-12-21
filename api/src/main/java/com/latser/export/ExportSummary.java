@@ -27,5 +27,8 @@ public record ExportSummary(
                 + "UNSUPPORTED_EXPORT_FORMAT(지원하지 않는 출력 형식). 새 값이 더해질 수 있다",
                 example = "SHD_READBACK_MISMATCH") @Nullable String errorCode,
         @Nullable LatsCheckResult latestLatsCheckResult,
-        @Schema(example = Examples.TIME) Instant createdAt) {
+        @Schema(example = Examples.TIME) Instant createdAt,
+        @Schema(example = "false") boolean draft,
+        @Schema(description = "계통의 마지막 검토 수정 이후 생성한 출력", example = "true") boolean current,
+        @Schema(example = Examples.TIME) @Nullable Instant downloadedAt) {
 }

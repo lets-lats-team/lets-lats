@@ -63,6 +63,7 @@ export function fromSummary(s: Schemas['ProjectSummary']): Project {
     state: (a?.state ?? 'DRAFT') as AnalysisState,
     stageLabel: stageLabel(a, !!d),
     updatedAt: a?.createdAt ?? s.createdAt,
+    shdProgress: s.shdProgress ?? null,
   };
 }
 
@@ -81,9 +82,14 @@ export function fromDetail(d: Schemas['ProjectDetail']): Project {
     drawing: drawingSummary ? toDocument(drawingSummary) : null,
     documents: docs.filter((x) => x.role !== 'DRAWING'),
     latestAnalysisId: latest?.analysisId ?? null,
+    analysisMatchesDrawing: latest && drawingSummary ? latest.drawingId === drawingSummary.documentId : undefined,
     errorCode: latest?.errorCode ?? null,
     state: (latest?.state ?? 'DRAFT') as AnalysisState,
     stageLabel: stageLabel(latest, !!drawingSummary),
     updatedAt: latest?.createdAt ?? d.createdAt,
+    latestExports: (latest?.exports ?? []).map(e => ({
+      exportId: e.exportId, systemId: e.systemKey, state: e.state, format: e.format,
+      reviewVersion: e.reviewVersion, current: e.current, downloadedAt: e.downloadedAt,
+    })),
   };
 }

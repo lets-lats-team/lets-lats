@@ -85,6 +85,71 @@ class ProjectListTest {
     }
 
     @Test
+    void countsDownloadedCurrentShdOncePerSystemAndInvalidatesOlderWork() throws Exception {
+        LoginUser me = user(Role.USER);
+        UUID p = project(me, "출력 완료 시험", T0);
+        UUID doc = document(p, T0, "{}");
+        UUID a = analysis(p, doc, "REVIEW", T0.plusSeconds(1));
+        jdbc.update("UPDATE analysis SET stage = NULL, review_version = 3 WHERE id = ?", a);
+        assertThat(progress(me).get("targetSystems").asInt()).isZero();
+        UUID first = graph(a, "SYS-1");
+        UUID second = graph(a, "SYS-2");
+        jdbc.update("UPDATE system_graph SET graph_json = '{\"root\":{}}' WHERE id IN (?, ?)", first, second);
+        UUID pipe = graph(a, "PIPE-1");
+        jdbc.update("UPDATE system_graph SET graph_json = '{\"holdReason\":\"NO_OUTDOOR\",\"candidates\":[],\"nodes\":[],\"terminals\":[]}' WHERE id = ?", pipe);
+        UUID draft = export(a, first, "SHD", "READY", T0.plusSeconds(2));
+        jdbc.update("UPDATE export_run SET snapshot_json = '{\"draftAcknowledged\":true}', downloaded_at = now() WHERE id = ?", draft);
+        UUID duplicate = export(a, first, "SHD", "READY", T0.plusSeconds(3));
+        UUID remaining = export(a, second, "SHD", "READY", T0.plusSeconds(4));
+        assertProgress(me, 2, 2, 1, 1);
+        jdbc.update("UPDATE export_run SET downloaded_at = now() WHERE id = ?", remaining);
+        assertProgress(me, 2, 2, 2, 1);
+        jdbc.update("UPDATE export_run SET downloaded_at = now() WHERE id = ?", duplicate);
+        assertProgress(me, 2, 2, 2, 0);
+        jdbc.update("UPDATE system_graph SET graph_json = '{}' WHERE id = ?", second);
+        assertProgress(me, 2, 1, 1, 0);
+        jdbc.update("UPDATE system_graph SET graph_json = '{\"root\":{}}' WHERE id = ?", second);
+        assertThat(progress(me).get("excludedFragments").asInt()).isEqualTo(1);
+        jdbc.update("UPDATE system_graph SET graph_json = '{\"holdReason\":\"NO_OUTDOOR\",\"candidates\":[{\"kind\":\"INDOOR\"}],\"nodes\":[]}' WHERE id = ?", pipe);
+        assertProgress(me, 3, 2, 2, 0);
+        jdbc.update("UPDATE system_graph SET graph_json = '{\"holdReason\":\"NO_OUTDOOR\",\"candidates\":[],\"nodes\":[],\"terminals\":[]}' WHERE id = ?", pipe);
+        jdbc.update("UPDATE analysis SET review_version = 4 WHERE id = ?", a);
+        revise(me, a, second, 4);
+        assertProgress(me, 2, 1, 1, 0);
+        jdbc.update("UPDATE analysis SET review_version = 5 WHERE id = ?", a);
+        revise(me, a, first, 5);
+        assertProgress(me, 2, 0, 0, 0);
+        UUID latest = analysis(p, doc, "REVIEW", T0.plusSeconds(5));
+        assertThat(progress(me).isNull()).isTrue();
+        jdbc.update("UPDATE analysis SET stage = NULL WHERE id = ?", latest);
+        assertProgress(me, 0, 0, 0, 0);
+        document(p, T0.plusSeconds(6), "{}");
+        assertThat(progress(me).isNull()).isTrue();
+    }
+
+    private void revise(LoginUser me, UUID analysis, UUID system, int revision) {
+        UUID item = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO review_item (id, analysis_id, system_graph_id, target_key, kind, status, original_json)
+                VALUES (?, ?, ?, ?, 'CAD_VALUE', 'PENDING', '{}')""", item, analysis, system, "item:" + item);
+        jdbc.update("""
+                INSERT INTO review_revision (analysis_id, revision_no, item_id, changed_by, before_json, after_json, reason)
+                VALUES (?, ?, ?, ?, '{}', '{}', '도면 확인')""", analysis, revision, item, me.id());
+    }
+
+    private JsonNode progress(LoginUser me) throws Exception {
+        return list(me, "").get("items").get(0).get("shdProgress");
+    }
+
+    private void assertProgress(LoginUser me, int target, int ready, int downloaded, int draft) throws Exception {
+        JsonNode progress = progress(me);
+        assertThat(progress.get("targetSystems").asInt()).isEqualTo(target);
+        assertThat(progress.get("readySystems").asInt()).isEqualTo(ready);
+        assertThat(progress.get("downloadedSystems").asInt()).isEqualTo(downloaded);
+        assertThat(progress.get("draftDownloadedSystems").asInt()).isEqualTo(draft);
+    }
+
+    @Test
     void latestDrawingWithoutAnalysisBreaksTiesByIdAndAllowsNullRevision() throws Exception {
         LoginUser me = user(Role.USER);
         UUID p = project(me, "판독 전 작업", T0);
