@@ -440,7 +440,7 @@ test('설치 높이 안내와 세 가지 일괄 확정 확인', async ({ page, i
       Object.assign(it, { status: 'HELD', holdCode: 'CAD_CONFLICT', original: { ...it.original, lengthM: null } });
     }
   }
-  await page.goto('http://localhost:5175/#summary?p=p');
+  await page.reload();
   await expect(page.locator('.sum-len')).toContainText('보류');
   await expect(page.getByText('원본 길이가 보류된 3개 구간은 길이 합계와 할증에서 제외합니다.')).toBeVisible();
   await page.goto('http://localhost:5175/#table?p=p');
@@ -701,9 +701,11 @@ test.describe('계통 선택 · SHD 값 확인 · 산출물', () => {
     await page.evaluate(() => localStorage.removeItem('letslats-last-export'));
     await page.reload();
     await expect(page.getByLabel('계통 선택')).toBeVisible();
-    await expect(page.getByRole('button', { name: '결과 등록' })).toHaveCount(0);
+    // 현재 작업의 서버 출력은 저장한 로컬 ID가 없어도 복원된다.
+    await expect(page.locator('.verbox').getByRole('button', { name: '결과 등록' })).toBeEnabled();
     await page.getByLabel('출력 ID').fill(exportId);
     await page.getByRole('button', { name: '열기', exact: true }).click();
+    await expect(page.locator('.verbox')).toContainText(exportId);
     await page.getByRole('button', { name: '결과 등록' }).click();
 
     const dialog = page.getByRole('dialog');
