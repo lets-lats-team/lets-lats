@@ -36,16 +36,19 @@ export function PipeLinkPage() {
   const [pick, setPick] = useState<PickRef | null>(null);
   /** 종류를 모르는 장비를 여러 대 골라 한 번에 정한다. 장비를 누를 때마다 넣고 빼며, 끝을 고르면 비운다 */
   const [unitPicks, setUnitPicks] = useState<PickRef[]>([]);
-  const [focus, setFocus] = useState<{ f: number; points?: Point[]; noteId?: string } | null>(null);
+  const [focus, setFocus] = useState<{ f: number; points?: Point[]; noteId?: string; keepView?: boolean } | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [history, setHistory] = useState<TopologyHints[]>([]);
   const [scopeKey, setScopeKey] = useState('');
+  const [scopeFit, setScopeFit] = useState(0);
   /** 층 수를 물어볼 잇기 */
   const [ask, setAsk] = useState<{ from: Point; to: Point; fromLevel?: number | null; toLevel?: number | null; toOutdoor: boolean; label: string; fromLabel: string; toLabel: string } | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const [mtab, setMtab] = useState<'list' | 'draw' | 'recommend' | 'hints'>('draw');
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
   const drawing = useRef<HTMLDivElement>(null);
   /** 실내기 연결이 없는 묶음 접힘. 도면에서 그 묶음을 고르면 연다 */
   const [zeroOpen, setZeroOpen] = useState(false);
@@ -59,6 +62,7 @@ export function PipeLinkPage() {
     setZeroOpen(false);
     const key = new URLSearchParams(location.hash.split('?')[1]).get('system');
     setScopeKey(key ? `open:${key}` : '');
+    setScopeFit(n => n + 1);
     setPreview(null);
     setHistory([]);
     setFocus(null);
@@ -139,6 +143,7 @@ export function PipeLinkPage() {
   };
   const changeScope = (value: string) => {
     setScopeKey(value);
+    setScopeFit(n => n + 1);
     setPick(null);
     setUnitPicks([]);
     setFocus(null);
@@ -179,7 +184,7 @@ export function PipeLinkPage() {
   const canPick = (p: PickRef) => canPickTopology(scope, scopeKey, used, pick, p, hints.links.length);
   const onPick = (p: PickRef) => {
     if (!canPick(p)) return;
-    if (focus?.noteId) setFocus(null);
+    if (focus?.noteId || preview) setFocus(null);
     const fr = frags[p.f];
     if (!fr) return;
     setPreview(null);
@@ -244,6 +249,7 @@ export function PipeLinkPage() {
     setUnitPicks([]);
   };
   const focusOn = (f: number, points?: Point[]) => { setFocus({ f, points }); setMtab('draw'); };
+  const showAssigned = () => { setRightCollapsed(false); setMtab('hints'); };
   const showLinks = (links: TopologyLink[]) => focusOn(-1, links.flatMap((l) => [l.from, l.to]));
   const strong = (links: TopologySuggestion[]) => links.every((l) => !l.candidate?.startsWith('AGENT-') && (l.strong ?? !l.candidate?.startsWith('RISER-')));
   const investigation = a.suggestedInputs?.investigation?.kind === 'LINKS' ? a.suggestedInputs.investigation : null;
@@ -287,7 +293,8 @@ export function PipeLinkPage() {
     setUnitPicks([]);
     const following = recommendations.find(([, group]) => !groupSelected(group.links, next)
       && !choices.has(group.links[0].choiceGroup) && pointsOf(group.links).every((p) => !occupied.has(p)));
-    if (following) showRecommendation(following[0], following[1].links);
+    setFocus(null);
+    if (following) { setPreview(following[0]); setMtab('draw'); }
     else { setPreview(null); setMtab('hints'); }
   };
   const selectedRecommendation = preview ? groups.get(preview)?.links : undefined;
@@ -330,7 +337,7 @@ export function PipeLinkPage() {
   const singleGroup = scopeKey && groups.size === 1 ? [...groups.values()][0] : null;
   const focusDrawing = (f: number) => {
     if (scopeKey && !primary.has(f) && (readOnly || (!related.has(f) && !unknown.has(f)))) return;
-    setFocus({ f });
+    setFocus({ f, keepView: true });
     if (frags[f]?.holdReason !== null && frags[f]?.indoorUnitCount === 0) setZeroOpen(true);
   };
 
@@ -426,8 +433,8 @@ export function PipeLinkPage() {
         ))}
       </div>
 
-      <div className="lk" data-m={mtab}>
-        <aside className="lk-list card" aria-label="못 이은 배관 묶음">
+      <div className="lk" data-m={mtab} data-left-collapsed={leftCollapsed} data-right-collapsed={rightCollapsed}>
+        <aside id="lk-left-panel" className="lk-list card" aria-label="못 이은 배관 묶음">
           <b className="lk-h">이어야 할 묶음 <span className="num">{open.length}</span>개 <span className="mut12">실내기 많은 순</span></b>
           <ul>
             {open.map(({ fr, f }) => <FragmentItem key={f} fr={fr} on={focus?.f === f} used={used} onClick={() => focusOn(f)} />)}
@@ -445,6 +452,10 @@ export function PipeLinkPage() {
           )}
           {!scopeKey && done.length > 0 && <p className="mut12">완성된 계통 {new Set(done.map(({ fr }) => fr.systemKey)).size}개는 도면에 흐리게 보입니다.</p>}
         </aside>
+        <button type="button" className="lk-panel-toggle lk-left-toggle" aria-controls="lk-left-panel" aria-expanded={!leftCollapsed}
+          aria-label={leftCollapsed ? '왼쪽 배관 묶음 펼치기' : '왼쪽 배관 묶음 접기'}
+          title={leftCollapsed ? '왼쪽 배관 묶음 펼치기' : '왼쪽 배관 묶음 접기'}
+          onClick={() => setLeftCollapsed(v => !v)}><Icon name={leftCollapsed ? 'i-right' : 'i-left'} /></button>
 
         <div className="lk-draw" ref={drawing}>
           <div className="lk-step" role="status">
@@ -455,7 +466,7 @@ export function PipeLinkPage() {
               <span><b>{titleOf(selectedRecommendation[0])}</b><br />{selectedRecommendation[0].reason ?? '배관 접속 위치를 확인해 주세요.'}</span>
               <button className="btn b-sec sm" onClick={() => showLinks(selectedRecommendation)}>연결 위치 보기</button>
               <button className="btn b-pri sm" disabled={!canRecommend(selectedRecommendation)} onClick={() => applyRecommendations([preview!])}>잇기</button>
-              <button className="btn b-ghost sm" onClick={() => setPreview(null)}>취소</button>
+              <button className="btn b-ghost sm" onClick={() => { setPreview(null); setFocus(null); }}>취소</button>
             </> : readOnly ? <span>완성된 계통은 조회만 가능합니다.</span>
               : !picked ? <>
                 <span>{canStartLink ? <><b>1.</b> <b>빨간 점</b>을 누르세요. 빨간 점은 아직 이어지지 않은 배관 끝입니다.</>
@@ -464,7 +475,7 @@ export function PipeLinkPage() {
                     : '현재 이을 수 있는 다른 열린 끝이나 실외기가 없습니다. 빨간 점을 선택하면 실외기 직접 지정 여부를 확인할 수 있습니다.'
                   : '현재 선택할 수 있는 열린 끝이 없습니다.'} {unitAvailable && '종류를 모르는 장비(마름모)를 누르면 종류를 정할 수 있습니다.'}</span>
                 {otherAvailable && <button type="button" className="btn b-sec sm" onClick={() => changeScope('')}>전체 계통 보기</button>}
-                {!openAvailable && !unitAvailable && total > 0 && <button type="button" className="btn b-sec sm" onClick={() => setMtab('hints')}>지정한 목록 보기</button>}
+                {!openAvailable && !unitAvailable && total > 0 && <button type="button" className="btn b-sec sm" onClick={showAssigned}>지정한 목록 보기</button>}
               </>
               : pick!.kind === 'terminal' ? <>
                 <span><b>2.</b> <b>{fragmentName(picked.fr)}</b>의 끝을 골랐습니다. {partners.length
@@ -474,7 +485,7 @@ export function PipeLinkPage() {
                   : '현재 이을 수 있는 다른 열린 끝이나 실외기가 없습니다. 기존 연결과 장비 지정을 확인해 주세요.'}</span>
                 {rank.map(({ point, ref }, i) => <button key={`${ref.kind}:${ref.f}:${ref.i}`} type="button" className="btn b-sec sm" onClick={() => focusOn(ref.f, [[point.x, point.y]])}>{i+1}. {point.floor ?? '층 미확인'} {frags[ref.f].systemKey} {ref.kind === 'unit' ? '실외기' : '배관 끝'} 위치 보기</button>)}
                 {outsidePartners.length > 0 && <button type="button" className="btn b-sec sm" onClick={() => { setScopeKey(''); setFocus(null); }}>전체 계통에서 상대 찾기</button>}
-                {!partners.length && !outsidePartners.length && total > 0 && <button type="button" className="btn b-sec sm" onClick={() => setMtab('hints')}>지정한 목록 보기</button>}
+                {!partners.length && !outsidePartners.length && total > 0 && <button type="button" className="btn b-sec sm" onClick={showAssigned}>지정한 목록 보기</button>}
                 {(!scopeKey || primary.has(pick!.f)) && <button type="button" className="btn b-sec sm" onClick={outdoorHere}>여기에 실외기</button>}
                 <button type="button" className="btn b-ghost sm" onClick={() => setPick(null)}>취소 (Esc)</button>
               </> : <>
@@ -487,10 +498,15 @@ export function PipeLinkPage() {
               </>}
           </div>
           <TopologyViewer topology={t} analysisId={a.analysisId} hasBackground={!!a.hasBackground} hints={hints} used={used} pick={pick} picks={unitPicks} focus={focus}
-            preview={selectedRecommendation} previewMembers={preview ? groups.get(preview)?.members : undefined} ranks={rank.map(({ ref }) => ref)} scope={scopeKey ? scope : undefined} canPick={canPick} onPick={onPick} onSelectFragment={focusDrawing} />
+            preview={selectedRecommendation} previewMembers={preview ? groups.get(preview)?.members : undefined} ranks={rank.map(({ ref }) => ref)} scope={scopeKey ? scope : undefined}
+            scopeFit={scopeFit} canPick={canPick} onPick={onPick} onSelectFragment={focusDrawing} />
         </div>
 
-        <aside className="lk-hints card" aria-label="지정한 목록">
+        <button type="button" className="lk-panel-toggle lk-right-toggle" aria-controls="lk-right-panel" aria-expanded={!rightCollapsed}
+          aria-label={rightCollapsed ? '오른쪽 추천 및 지정 펼치기' : '오른쪽 추천 및 지정 접기'}
+          title={rightCollapsed ? '오른쪽 추천 및 지정 펼치기' : '오른쪽 추천 및 지정 접기'}
+          onClick={() => setRightCollapsed(v => !v)}><Icon name={rightCollapsed ? 'i-left' : 'i-right'} /></button>
+        <aside id="lk-right-panel" className="lk-hints card" aria-label="지정한 목록">
           <div className="lk-recommend">
             <b className="lk-h">추천 배관 잇기 {recommendations.length}묶음</b>
             {batch.length > 0 && <button type="button" className="btn b-pri sm" disabled={hints.links.length + batch.reduce((n, [, group]) => n + group.links.length, 0) > 500} onClick={() => applyRecommendations(batch.map(([key]) => key))}>추천 모두 잇기 ({batch.length})</button>}
