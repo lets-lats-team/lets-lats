@@ -1,5 +1,7 @@
 import type { Point, Topology, TopologyFragment, TopologyLink, TopologySuggestion } from '../api/contracts';
 
+export interface PickRef { kind: 'terminal' | 'unit'; f: number; i: number }
+
 export const ptKey = (x: number, y: number) => `${x}:${y}`;
 export const canAddLinks = (count: number, links: TopologyLink[]) => count + links.length <= 500;
 
@@ -78,6 +80,46 @@ export function linkScope(t: Topology, value: string) {
     const count = parts.reduce((n, p) => n + p.indoorUnitCount, 0);
     options.set(key, `${parts[0].systemKey} (${done ? '완성' : '미완성'}, 실내기 ${count}대)`);
   }
+  const targetOwner = new Map<string, number | null>();
+  fragments.forEach((fr, f) => {
+    for (const p of [...fr.terminals.filter(p=>p.kind === 'OPEN'), ...fr.units.filter(p=>p.kind === 'OUTDOOR')]) {
+      const key = ptKey(p.x,p.y);
+      targetOwner.set(key, targetOwner.has(key) && targetOwner.get(key) !== f ? null : f);
+    }
+  });
+  const aliases = new Map<string, string>();
+  fragments.forEach((fr, f) => {
+    if (fr.units.length !== 1 || fr.units[0].kind !== 'OUTDOOR' || fr.terminals.length !== 2) return;
+    const end = fr.terminals.find(p => p.kind === 'OPEN');
+    const root = fr.terminals.find(p => p.kind === 'OUTDOOR');
+    if (!end || !root) return;
+    const start = ptKey(root.x, root.y), finish = ptKey(end.x, end.y);
+    const unit = ptKey(fr.units[0].x, fr.units[0].y);
+    if (start === finish || unit === finish || targetOwner.get(unit) !== f || targetOwner.get(finish) !== f) return;
+    // 분기 없이 이어진 실외기 배관의 열린 끝은 실외기와 같은 접속 위치다.
+    const edges = new Map<string, Set<string>>();
+    for (const pipe of fr.pipes) {
+      for (let i = 1; i < pipe.points.length; i++) {
+        const a = ptKey(...pipe.points[i - 1]), b = ptKey(...pipe.points[i]);
+        if (a === b) continue;
+        if (edges.get(a)?.has(b)) return;
+        if (!edges.has(a)) edges.set(a, new Set());
+        if (!edges.has(b)) edges.set(b, new Set());
+        edges.get(a)!.add(b);
+        edges.get(b)!.add(a);
+      }
+    }
+    if (!edges.has(start) || !edges.has(finish) || [...edges].some(([p, adjacent]) => adjacent.size !== (p === start || p === finish ? 1 : 2))) return;
+    const visited = new Set<string>();
+    let current: string | undefined = start;
+    while (current !== undefined) {
+      visited.add(current);
+      current = [...edges.get(current)!].find(p => !visited.has(p));
+    }
+    if (visited.size !== edges.size || !visited.has(finish)) return;
+    aliases.set(unit, finish);
+    aliases.set(finish, unit);
+  });
   if (unknown.size) options.set('unknown', `소속 미확인 배관 (${unknown.size}묶음)`);
   const primary = value === 'unknown' ? unknown : new Set(byKey.get(value));
   const related = new Set<number>();
@@ -95,7 +137,56 @@ export function linkScope(t: Topology, value: string) {
     if (readOnly || ![...group.members].some((f) => primary.has(f))) groups.delete(key);
     else for (const f of group.members) if (!primary.has(f)) related.add(f);
   }
-  return { topology: { ...t, fragments }, options, primary, related, unknown, groups, readOnly };
+  return { topology: { ...t, fragments }, options, primary, related, unknown, groups, readOnly, targetOwner, aliases };
+}
+
+export function canPickTopology(scope: ReturnType<typeof linkScope>, scopeKey: string, used: Set<string>, pick: PickRef | null, ref: PickRef, linkCount = 0) {
+  const { topology, readOnly, primary, related, unknown, targetOwner, aliases } = scope;
+  const fr = topology.fragments[ref.f];
+  if (!fr || readOnly) return false;
+  const unit = ref.kind === 'unit' ? fr.units[ref.i] : null;
+  const end = ref.kind === 'terminal' ? fr.terminals[ref.i] : null;
+  const point = end ?? unit;
+  if (!point) return false;
+  const key = ptKey(point.x, point.y);
+  const alias = aliases.get(key);
+  const taken = used.has(key) || (alias !== undefined && used.has(alias));
+  if (end && (end.kind !== 'OPEN' || fr.holdReason === null || taken)) return false;
+  if (unit?.kind === 'INDOOR') return false;
+  if (pick?.kind === 'terminal') {
+    const origin = topology.fragments[pick.f]?.terminals[pick.i];
+    if (!origin) return false;
+    if (unit?.kind === 'UNIT') return false;
+    const originKey = ptKey(origin.x, origin.y);
+    if (key === originKey || alias === originKey) return ref.kind === pick.kind && ref.f === pick.f && ref.i === pick.i;
+    if (linkCount >= 500 || targetOwner.get(key) === null) return false;
+    if (origin.level != null && point.level != null && Math.abs(point.level - origin.level) > 100) return false;
+  }
+  if (unit?.kind === 'OUTDOOR') {
+    if (pick?.kind !== 'terminal' || taken) return false;
+    if (fr.terminals.some(t => t.kind === 'EXISTING_PIPE' || t.kind === 'FUTURE_END') &&
+        !fr.terminals.some(t => t.kind === 'OPEN')) return false;
+    if (scopeKey === 'unknown' || (primary.has(pick.f) && unknown.has(pick.f))) return true;
+  }
+  if (!scopeKey) return true;
+  if (fr.holdReason === null) return false;
+  if (unit?.kind === 'UNIT') return primary.has(ref.f);
+  if (pick?.kind !== 'terminal') return primary.has(ref.f) || unknown.has(ref.f);
+  // 한쪽은 반드시 선택한 범위에 있어야 한다.
+  if (!primary.has(pick.f)) return primary.has(ref.f);
+  return scopeKey === 'unknown' || unknown.has(pick.f) || primary.has(ref.f) || unknown.has(ref.f) || related.has(ref.f);
+}
+
+export function connectionPartners(scope: ReturnType<typeof linkScope>, scopeKey: string, used: Set<string>, pick: PickRef | null, linkCount = 0) {
+  if (pick?.kind !== 'terminal') return [];
+  const eligible = scope.topology.fragments.flatMap((fr, f) => [
+    ...fr.terminals.map((point, i) => ({ point, ref: { kind: 'terminal' as const, f, i } })),
+    ...fr.units.map((point, i) => ({ point, ref: { kind: 'unit' as const, f, i } })),
+  ]).filter(({ ref }) => !(ref.kind === pick.kind && ref.f === pick.f && ref.i === pick.i) && canPickTopology(scope, scopeKey, used, pick, ref, linkCount));
+  return [...new Map(eligible.map(item => {
+    const key = ptKey(item.point.x, item.point.y);
+    return [[key, scope.aliases.get(key) ?? key].sort()[0], item] as const;
+  })).values()];
 }
 
 export function groupSelected(group: TopologyLink[], links: TopologyLink[]) {
