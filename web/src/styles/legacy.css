@@ -230,6 +230,7 @@ label.f{display:grid;gap:6px;font-size:13px;font-weight:700}label.f em{font-styl
 .rp h3{font-size:12px;color:var(--t2);margin:0 0 10px;font-weight:700}
 .kv{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;font-size:13px}.kv dt{color:var(--t2)}.kv dd{margin:0;font-weight:700;font-family:var(--n);text-align:right;font-variant-numeric:tabular-nums}.kv dd.mut{color:var(--neu);font-weight:500;font-family:var(--f)}
 .cmp{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.cmp div{padding:10px;border-radius:10px;background:var(--sub)}.cmp div.ad{background:var(--tint)}.cmp small{display:block;font-size:11px;color:var(--t2);font-weight:700}.cmp b{font:700 18px var(--n)}
+.rp .cmp + .info{margin-top:8px}
 .acts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .hist{list-style:none;margin:0;padding:0;display:grid;gap:10px;font-size:12px}.hist li{display:grid;grid-template-columns:10px minmax(0,1fr);gap:10px}.hist li:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--line);margin-top:5px}.hist b{font-weight:700}.hist span{color:var(--t2);display:block}
 .bt{grid-column:1/-1;background:var(--card);border-top:1px solid var(--line);max-height:220px;display:flex;flex-direction:column}
