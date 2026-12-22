@@ -419,6 +419,13 @@ test('설치 높이 안내와 세 가지 일괄 확정 확인', async ({ page, i
   await page.locator('.tree .ti').filter({ hasText: '구간 2' }).click();
   await expect(page.getByLabel('상세 검토')).toContainText('계산된 전체 길이');
   await expect(page.getByLabel('상세 검토')).toContainText('입력한 설치 높이로 계산');
+  const valueBoxes = page.getByLabel('상세 검토').locator('.cmp');
+  const heightNotice = page.getByLabel('상세 검토').locator('.cmp + .info');
+  await expect(valueBoxes).toBeVisible();
+  await expect(heightNotice).toBeVisible();
+  const valueRect = (await valueBoxes.boundingBox())!;
+  const noticeRect = (await heightNotice.boundingBox())!;
+  expect(noticeRect.y - valueRect.y - valueRect.height).toBeGreaterThanOrEqual(8);
   await page.getByRole('button', { name: '계통 일괄 확정' }).click();
   dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('높이 정보가 빠진 구간 1개');
