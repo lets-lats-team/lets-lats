@@ -64,6 +64,17 @@ test('실제 모드 목록은 최신 도면과 개정을 표시하고 삭제 후
   await expect(page.locator('.work-card')).toHaveCount(1);
   await page.getByRole('searchbox', { name: '작업 검색' }).clear();
 
+  // 기존 등록 화면과 신규 작업은 서로 다른 작업 상태로 열린다.
+  await card('판독 전 작업').click();
+  await expect(page.getByLabel('작업명', { exact: true })).toHaveValue('판독 전 작업');
+  await page.evaluate(() => { location.hash = 'register'; });
+  await expect(page.getByLabel('작업명', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('작업명', { exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '작업 만들기', exact: true })).toBeDisabled();
+  await page.goBack();
+  await expect(page.getByLabel('작업명', { exact: true })).toHaveValue('판독 전 작업');
+  await page.evaluate(() => { location.hash = 'projects'; });
+
   for (const [id, fileName, remaining] of [
     [newer.documentId, newer.fileName, '이전.dxf · 개정 R1'],
     [older.documentId, older.fileName, '도면 미등록'],

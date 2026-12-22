@@ -32,13 +32,6 @@ export function DrawingRegistration() {
     await Promise.all([qc.invalidateQueries({ queryKey: qk.project(projectId) }), qc.invalidateQueries({ queryKey: qk.projects })]);
   });
 
-  useEffect(() => {
-    if (opened && opened !== projectId) {
-      setProjectId(opened); uploader.clear();
-      setFile(null); setObjectKey(''); setDocumentId(''); setAnalysisId('');
-      setLastFailedAnalysisId('');
-    }
-  }, [opened]); // eslint-disable-line react-hooks/exhaustive-deps
   const [objectKey, setObjectKey] = useState('');
   /** 등록된 도면의 documentId. 이것이 있으면 문서를 올리고 판독을 요청할 수 있다 */
   const [documentId, setDocumentId] = useState('');

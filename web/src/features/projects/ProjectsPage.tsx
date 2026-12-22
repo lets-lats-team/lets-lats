@@ -38,14 +38,13 @@ function nextView(p: Project): View {
 
 export function ProjectsPage() {
   const q = useProjects();
-  const { currentProjectId, setProject, notify } = useUi();
+  const { currentProjectId, notify } = useUi();
   const last = useLastWork();
   const qc = useQueryClient();
   const sample = useMutation({
     mutationFn: () => api.createProject({ name: '새 작업', aiEnabled: true }),
     onSuccess: (p) => {
       void qc.invalidateQueries({ queryKey: qk.projects });
-      setProject(p.projectId);
       go('register', p.projectId);
     },
     onError: (e) => notify(e.message),
@@ -53,10 +52,7 @@ export function ProjectsPage() {
   const [text, setText] = useState('');
   const [tab, setTab] = useState<Tab>('all');
 
-  const open = (p: Project) => {
-    setProject(p.projectId);
-    go(nextView(p), p.projectId);
-  };
+  const open = (p: Project) => go(nextView(p), p.projectId);
 
   // 휴지통에 넣은 작업은 목록에서 뺀다(서버에는 남아 있고 휴지통에서 되돌릴 수 있다)
   const userKey = useUserKey();

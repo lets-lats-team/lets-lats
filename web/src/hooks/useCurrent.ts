@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { useRoute } from '../lib/router';
 import { useUi } from '../store/uiStore';
 import { useAnalysis, useProject } from './queries';
@@ -10,11 +9,7 @@ import { useAnalysis, useProject } from './queries';
 export function useCurrent(enabled = true) {
   const route = useRoute();
   const stored = useUi((s) => s.currentProjectId);
-  const setProject = useUi((s) => s.setProject);
   const projectId = enabled ? route.projectId ?? stored : null;
-  useEffect(() => {
-    if (route.projectId && route.projectId !== stored) setProject(route.projectId);
-  }, [route.projectId, stored, setProject]);
   const project = useProject(projectId);
   const latest = project.data?.latestAnalysisId ?? null;
   const systemKey = useUi((s) => (latest ? s.systemOf[latest] ?? null : null));

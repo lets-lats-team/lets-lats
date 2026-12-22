@@ -34,6 +34,7 @@ test('산출물 화면에서 도면 관련 데이터를 지운다. [취소]는 �
   await expect(page).toHaveURL(/#projects$/);
   await expect(page.locator('#toast')).toContainText('삭제했습니다');
   await expect(page.getByText(DONE)).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('letslats-ui')!).state.currentProjectId)).toBeNull();
   await page.reload();
   await expect(page.getByRole('heading', { name: '내 작업' }).first()).toBeVisible();
   await expect(page.getByText(DONE)).toHaveCount(0);

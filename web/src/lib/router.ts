@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 
 /**
  * 기존 웹사이트와 같은 해시 URL을 유지합니다 (#projects, #register, #review …).
@@ -25,14 +25,16 @@ export function go(view: View | string, projectId?: string | null, system?: stri
   location.hash = projectId ? `${view}?p=${encodeURIComponent(projectId)}${system ? `&system=${encodeURIComponent(system)}` : ''}` : view;
 }
 
+function subscribeHash(onChange: () => void) {
+  addEventListener('hashchange', onChange);
+  return () => removeEventListener('hashchange', onChange);
+}
+
+const readHash = () => location.hash;
+
 export function useRoute(): Route {
-  const [r, setR] = useState(parseHash);
-  useEffect(() => {
-    const on = () => setR(parseHash());
-    addEventListener('hashchange', on);
-    return () => removeEventListener('hashchange', on);
-  }, []);
-  return r;
+  const hash = useSyncExternalStore(subscribeHash, readHash);
+  return useMemo(() => parseHash(hash), [hash]);
 }
 
 export const VIEW_LABEL: Record<View, string> = {
